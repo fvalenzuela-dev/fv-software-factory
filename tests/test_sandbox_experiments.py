@@ -856,3 +856,64 @@ def test_e7_fails_when_the_resumed_call_has_no_readable_output(tmp_path: Path):
     entry = results_by_id(tmp_path)["E7"]
     assert entry["status"] == "failed"
     assert "exit code 2" in entry["detail"]
+
+
+@pytest.mark.parametrize("bad_option", [["--timeout", "0"], ["--budget", "-1"], ["--image", "bad image"]])
+def test_an_invalid_setting_leaves_no_run_folder_behind(tmp_path: Path, bad_option: List[str]):
+    runner = FakeRunner()
+
+    code = run_main(tmp_path, runner, bad_option)
+
+    assert code == 2
+    assert runner.calls == []
+    assert not (tmp_path / "out" / RUN_ID).exists()
+
+
+def test_an_invalid_toy_repo_leaves_no_run_folder_behind(tmp_path: Path):
+    runner = FakeRunner()
+
+    code = experiments.main(
+        ["--toy-repo", str(tmp_path / "missing"), "--output-dir", str(tmp_path / "out")],
+        runner=runner,
+        environ=ENVIRON,
+        now=lambda: FIXED_NOW,
+    )
+
+    assert code == 2
+    assert not (tmp_path / "out" / RUN_ID).exists()
+
+
+def test_an_unexpected_exception_fails_only_that_experiment_and_the_run_still_saves_and_rescues(
+    tmp_path: Path,
+):
+    def handler(args: List[str], stdin: Optional[str]) -> experiments.CommandOutput:
+        if "--json-schema" in args:
+            raise RuntimeError(f"boom {CLAUDE_VALUE}")
+        return default_handler(args, stdin)
+
+    runner = FakeRunner(handler=handler)
+
+    code = run_main(tmp_path, runner)
+
+    assert code == 0
+    results = results_by_id(tmp_path)
+    assert results["E6"]["status"] == "failed"
+    assert "RuntimeError" in results["E6"]["detail"] and "boom" in results["E6"]["detail"]
+    for key in ("E1", "E2", "E5", "E7", "E8"):
+        assert results[key]["status"] == "passed"
+    text = (tmp_path / "out" / RUN_ID / "results.json").read_text(encoding="utf-8")
+    assert CLAUDE_VALUE not in text
+    assert runner.has(lambda args: args[:2] == ["docker", "rm"])
+
+
+def test_an_unexpected_exception_in_a_shared_unit_fails_all_its_ids(tmp_path: Path):
+    def handler(args: List[str], stdin: Optional[str]) -> experiments.CommandOutput:
+        raise RuntimeError("boom")
+
+    runner = FakeRunner(handler=handler)
+
+    run_main(tmp_path, runner, ["--only", "E1,E5"])
+
+    results = results_by_id(tmp_path)
+    assert {results[key]["status"] for key in ("E1", "E5")} == {"failed"}
+    assert "boom" in results["E5"]["detail"]
