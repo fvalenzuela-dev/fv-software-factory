@@ -919,3 +919,17 @@ def test_an_unexpected_exception_in_a_shared_unit_fails_all_its_ids(tmp_path: Pa
     results = results_by_id(tmp_path)
     assert {results[key]["status"] for key in ("E1", "E5")} == {"failed"}
     assert "boom" in results["E5"]["detail"]
+
+
+def test_the_github_token_value_is_masked_in_the_unexpected_exception_path(tmp_path: Path):
+    def handler(args: List[str], stdin: Optional[str]) -> experiments.CommandOutput:
+        raise RuntimeError(f"boom {GITHUB_VALUE}")
+
+    runner = FakeRunner(handler=handler)
+
+    run_main(tmp_path, runner, ["--only", "E2"])
+
+    entry = results_by_id(tmp_path)["E2"]
+    text = (tmp_path / "out" / RUN_ID / "results.json").read_text(encoding="utf-8")
+    assert entry["status"] == "failed" and "boom" in entry["detail"]
+    assert GITHUB_VALUE not in text and CLAUDE_VALUE not in text
