@@ -189,6 +189,25 @@ def test_load_domains_rejects_empty_list(tmp_path, content):
         firewall.load_domains(path)
 
 
+def test_load_domains_accepts_numeric_inner_label_when_the_last_label_has_letters(tmp_path):
+    path = write_text(tmp_path, "domains.txt", "sub.1.example.com\n")
+
+    domains = firewall.load_domains(path)
+
+    assert domains == ["sub.1.example.com"]
+
+
+def test_load_domains_rejects_name_whose_last_label_is_numeric(tmp_path):
+    path = write_text(tmp_path, "domains.txt", "github.123\n")
+
+    with pytest.raises(ValueError, match="line 1"):
+        firewall.load_domains(path)
+
+
+def test_default_domains_path_points_to_the_shipped_list():
+    assert firewall.DEFAULT_DOMAINS_PATH.resolve() == REAL_DOMAINS_FILE
+
+
 def test_shipped_allowed_domains_file_matches_the_plan():
     domains = firewall.load_domains(REAL_DOMAINS_FILE)
 
@@ -561,7 +580,7 @@ def test_main_fails_with_a_message_when_the_domain_list_is_invalid(tmp_path, cap
         runner=forbidden_runner,
     )
 
-    assert code != 0
+    assert code == 1
     assert "line 1" in capsys.readouterr().err
 
 
