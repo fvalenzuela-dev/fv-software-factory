@@ -217,14 +217,15 @@ def test_rescue_backup_command_runs_as_factory_with_the_container_paths(config, 
     backup = docker.calls[0]
     assert backup[:4] == ["docker", "exec", "-u", docker_command.FACTORY_USER]
     assert "-e" not in backup
-    assert backup[backup.index("backup") - 2 :] == [
-        "rescue.py",
+    assert backup[-6:] == [
+        f"{docker_command.PLUGIN_MOUNT_POINT}/sandbox/rescue.py",
         "backup",
         "--src",
         f"{docker_command.HARNESS_DIR}/traces.db",
         "--dest",
         rescue.CONTAINER_RESCUE_PATH,
     ]
+    assert backup[-7] == rescue.CONTAINER_PYTHON
 
 
 def test_rescue_copies_from_the_container_path(config, valid_copy):
