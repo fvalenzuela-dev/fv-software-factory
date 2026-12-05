@@ -287,3 +287,10 @@ def test_agent_role_fails_on_error():
 )
 def test_worst_status_picks_the_most_severe(statuses: list, expected: str):
     assert experiment_checks.worst_status(statuses) == expected
+
+
+def test_validate_schema_reports_an_unsupported_schema_type():
+    errors = experiment_checks.validate_schema("x", {"type": "null"})
+
+    assert len(errors) == 1
+    assert "null" in errors[0]

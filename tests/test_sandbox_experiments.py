@@ -108,7 +108,7 @@ class FakeRunner:
         self,
         handler: Handler = default_handler,
         fail_when: Optional[Predicate] = None,
-        raise_when: Optional[Predicate] = None,
+        raise_when: Optional[Callable[[List[str], Optional[str]], bool]] = None,
         uid_output: str = "1000\n",
     ) -> None:
         self.handler = handler
@@ -129,7 +129,7 @@ class FakeRunner:
         arguments = list(args)
         call = Call(arguments, stdin, timeout, dict(env))
         self.calls.append(call)
-        if self.raise_when is not None and self.raise_when(arguments):
+        if self.raise_when is not None and self.raise_when(arguments, stdin):
             raise subprocess.TimeoutExpired(arguments, timeout or 0)
         if self.fail_when is not None and self.fail_when(arguments):
             return experiments.CommandOutput(FAILED_CODE, "", "simulated failure")
@@ -193,8 +193,8 @@ def is_backup(args: List[str]) -> bool:
     return args[:2] == ["docker", "exec"] and "backup" in args
 
 
-def is_explorer(args: List[str]) -> bool:
-    return "harness:explorer" in args
+def is_auth_prompt(args: List[str], stdin: Optional[str]) -> bool:
+    return stdin == experiments.AUTH_PROMPT
 
 
 PREPARATION_STEPS = [is_archive, is_tar, is_run, is_firewall, is_clone, is_mkdir]
@@ -566,7 +566,7 @@ def test_an_unreadable_claude_output_fails_the_experiment_with_the_exit_code(tmp
 
 
 def test_a_host_timeout_fails_that_experiment_and_the_others_continue(tmp_path: Path):
-    runner = FakeRunner(raise_when=is_explorer)
+    runner = FakeRunner(raise_when=is_auth_prompt)
 
     code = run_main(tmp_path, runner)
 
@@ -819,3 +819,40 @@ def test_system_runner_raises_on_timeout():
 def test_the_secret_word_is_deterministic():
     assert experiments.make_secret_word() == experiments.make_secret_word()
     assert experiments.make_secret_word() != experiments.make_secret_word(seed=experiments.WORD_SEED + 1)
+
+
+def test_a_preparation_step_that_times_out_aborts_without_launching_agents(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    runner = FakeRunner(raise_when=lambda args, stdin: is_firewall(args))
+
+    code = run_main(tmp_path, runner)
+
+    assert code == 1
+    assert runner.claude_calls() == []
+    assert "firewall" in capsys.readouterr().err
+
+
+def test_e1_fails_when_the_uid_command_fails(tmp_path: Path):
+    runner = FakeRunner(fail_when=lambda args: "id" in args and "-u" in args)
+
+    run_main(tmp_path, runner, ["--only", "E1"])
+
+    entry = results_by_id(tmp_path)["E1"]
+    assert entry["status"] == "failed"
+    assert "id -u failed" in entry["detail"]
+
+
+def test_e7_fails_when_the_resumed_call_has_no_readable_output(tmp_path: Path):
+    def handler(args: List[str], stdin: Optional[str]) -> experiments.CommandOutput:
+        if "--resume" in args:
+            return experiments.CommandOutput(2, "garbage", "")
+        return default_handler(args, stdin)
+
+    runner = FakeRunner(handler=handler)
+
+    run_main(tmp_path, runner, ["--only", "E7"])
+
+    entry = results_by_id(tmp_path)["E7"]
+    assert entry["status"] == "failed"
+    assert "exit code 2" in entry["detail"]
