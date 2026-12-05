@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`), la imagen (`sandbox/Dockerfile`), el rescate de `traces.db` (`sandbox/rescue.py`) y el visor accesible desde el contenedor (`board/trace_server.py --bind all`).
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`), la imagen (`sandbox/Dockerfile`), el rescate de `traces.db` (`sandbox/rescue.py`) y el visor accesible desde el contenedor (`board/trace_server.py --bind all`) y el script de experimentos con Claude (`sandbox/experiments.py`).
 
 ### Imagen base y quién corre los experimentos
 
@@ -93,6 +93,33 @@ El visor del tablero (`board/trace_server.py`) escucha por defecto solo en `127.
 - **Qué no cambia con `all`:** el chequeo de `Host` (solo `127.0.0.1:<P>` o `localhost:<P>`, si no `403`), la lista blanca de rutas (`/traces.db*`, `planes/` y el resto dan `404`), el solo `GET` y la base abierta en solo lectura. Las pruebas de `tests/test_trace_server.py` repiten con `all` los casos que ya había con `loopback`.
 - **Límite del chequeo de `Host`:** protege contra DNS rebinding desde un navegador, pero no contra un cliente que se conecta directo por la red (puede enviar el `Host` que quiera). Por eso `--bind all` nunca se usa en el host: solo dentro del contenedor, con el puerto publicado en `127.0.0.1`, de modo que ninguna otra máquina llega al visor.
 - **Uso:** solo dentro del contenedor del sandbox; en el host se sigue usando `/harness:tablero`, que nunca pasa `--bind all`.
+
+### Cómo correr los experimentos
+
+`sandbox/experiments.py` corre E1, E2 y E5 a E8 (los que necesitan Claude Code). Los experimentos de seguridad e infraestructura (E3, E4, E9 a E12) son de otra etapa. Lo corre la persona en su propia terminal; ningún agente lo ejecuta.
+
+Prerrequisitos:
+
+1. Docker corriendo y la imagen construida: `docker build -t fabrica-sandbox sandbox/`. El script no la construye.
+2. `CLAUDE_CODE_OAUTH_TOKEN` exportado en esa terminal (se genera con `claude setup-token`). El script no necesita `GH_TOKEN`: nunca lo pasa a ningún proceso.
+3. Un clon del repo de juguete en el host, que se monta en solo lectura.
+4. Que no exista un contenedor `fabrica-sandbox-run` de una corrida anterior (si quedó uno para inspección, `docker rm -f fabrica-sandbox-run`).
+
+Comando (desde cualquier carpeta; las rutas del repo de la fábrica se resuelven desde la ubicación del script):
+
+```
+python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7]
+```
+
+Opciones: `--only` (ids separados por comas; un id desconocido da código 2 sin tocar Docker), `--output-dir` (por defecto `<repo>/.harness/sandbox`), `--image`, `--timeout` (segundos por llamada, 600) y `--budget` (USD por llamada, 0,50).
+
+Qué hace, en orden: `git archive HEAD` del repo de la fábrica a `<salida>/<aaaammdd-hhmmss>/plugin-snapshot` (incluye `sandbox/rescue.py`, que el rescate ejecuta dentro del contenedor), `docker run`, el cortafuegos como root, el clonado como `factory`, los experimentos elegidos, `results.json` y el rescate de `traces.db`, que al terminar bien detiene y elimina el contenedor.
+
+- **Si falla la preparación** (incluido el cortafuegos, que si falla su primera regla deja el contenedor abierto): no se lanza ningún agente, el contenedor y la instantánea quedan para inspeccionarlos y el código de salida es 1.
+- **Tokens:** solo las llamadas a `claude` reciben `CLAUDE_CODE_OAUTH_TOKEN`, por nombre (`docker exec -e CLAUDE_CODE_OAUTH_TOKEN`), y el prompt va por la entrada estándar (`docker exec -i`), nunca como argumento. Ni la preparación ni el rescate reciben tokens. Las llamadas corren desde `/workspace/repo` (`env -C`) para que el hook de trazas encuentre `.harness/`.
+- **Resultados:** `<salida>/<id>/results.json` guarda, por experimento, `id`, `name`, `status` (`passed`, `failed` o `partial`), `detail`, `duration_s` y `tokens` (contadores y costo que reporta Claude Code; `null` si faltan). Nunca guarda el entorno ni valores de tokens: los detalles se enmascaran antes de escribirse. La copia de `traces.db` queda al lado, en `<salida>/<id>/traces.db`; un `.partial` viejo se borra antes del rescate sin seguir enlaces.
+- **Experimentos:** E1 y E5 comparten una llamada (agente `harness:explorer`, "responde OK"; además `id -u` debe dar 1000); E2 usa `harness:implementer` y queda `partial` si la respuesta no nombra su rol (la carga del plugin no se confirma); E6 envía un esquema chico y lo valida con un validador mínimo propio; E7 pide recordar una palabra (semilla fija), reanuda con `--resume` y busca la palabra; E8 usa `--max-budget-usd 0.01` con una tarea de varios pasos y, si no se corta, queda `failed` con la nota "the cap stays only in Python".
+- **Costo aproximado:** 6 llamadas cortas a Claude por corrida completa (E1+E5, E2, E6, E7 dos, E8); `--only` repite solo lo que falló. El tiempo máximo del host por llamada es el timeout interno más 60 s.
 
 ## Experimentos
 
