@@ -63,7 +63,7 @@ harness/
 
 ## Seguridad
 
-El harness bloquea, mediante hooks, el acceso de los agentes a archivos con secretos (`.env`, `web.config`, llaves, credenciales…) y a cualquier base de datos que no sea SQLite local. Detalle en [AGENTS.md → Reglas de seguridad](./AGENTS.md#reglas-de-seguridad-obligatorias-aplicadas-por-hooks).
+El harness bloquea, mediante hooks, el acceso de los agentes a archivos con secretos (`.env`, `web.config`, llaves, credenciales…) y a cualquier base de datos que no sea SQLite local, y les impide leer por nombre los tokens del entorno (`GH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`…) o inspeccionar contenedores con `docker inspect`; pasar una variable a un contenedor con `docker run -e NOMBRE` sigue permitido. Detalle en [AGENTS.md → Reglas de seguridad](./AGENTS.md#reglas-de-seguridad-obligatorias-aplicadas-por-hooks).
 
 Requisito: `python3` (3.9 o superior) disponible en el `PATH`.
 

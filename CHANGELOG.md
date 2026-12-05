@@ -4,6 +4,9 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Cambiado
+- `S-02` (`hooks/scripts/protect_secrets.py`): además de volcar el entorno, el hook bloquea leer por nombre las variables sensibles `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` y `ANTHROPIC_API_KEY` (expansiones `$NOMBRE` y `${NOMBRE…}`, `printenv NOMBRE`, `os.environ`, `getenv` o `process.env` con el nombre, `/proc/<pid>/environ`) y todo `docker inspect`. Pasar la variable solo por nombre (`docker run -e NOMBRE`, `docker exec -e NOMBRE`) sigue permitido. Pruebas nuevas en `tests/test_protect_secrets_env_names.py`.
+
 ## [0.14.0] - 2026-12-05
 
 ### Agregado

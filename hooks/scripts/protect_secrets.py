@@ -65,6 +65,22 @@ ENVIRONMENT_DUMP_PATTERNS = [
     r"(^|[;&|(]\s*|^\s*)export\s+-p\b",
 ]
 
+SENSITIVE_VARIABLE_NAMES = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "ANTHROPIC_API_KEY",
+]
+SENSITIVE_NAMES_GROUP = "(?:" + "|".join(SENSITIVE_VARIABLE_NAMES) + ")"
+
+SENSITIVE_VARIABLE_PATTERNS = [
+    r"\$\{?[!#]?" + SENSITIVE_NAMES_GROUP + r"\b",
+    r"(^|[\s;&|(])printenv\s+(\S+\s+)*" + SENSITIVE_NAMES_GROUP + r"\b",
+    r"\b(environ|getenv|process\.env)\b.*\b" + SENSITIVE_NAMES_GROUP + r"\b",
+    r"/proc/[^/\s]+/environ\b",
+    r"(^|[\s;&|(])docker\s+(container\s+)?inspect\b",
+]
+
 PATH_INPUT_KEYS = ["file_path", "notebook_path", "path", "pattern", "glob"]
 
 TOKEN_SEPARATORS = re.compile(r"[\s'\"<>|;&()=`,]+")
@@ -81,6 +97,9 @@ COMPILED_PATH_PATTERNS = [
 COMPILED_ENVIRONMENT_DUMP_PATTERNS = [
     re.compile(pattern) for pattern in ENVIRONMENT_DUMP_PATTERNS
 ]
+COMPILED_SENSITIVE_VARIABLE_PATTERNS = [
+    re.compile(pattern) for pattern in SENSITIVE_VARIABLE_PATTERNS
+]
 
 BLOCKED_FILE_MESSAGE = (
     "Bloqueado por el harness: '{target}' puede contener secretos "
@@ -93,6 +112,13 @@ BLOCKED_ENVIRONMENT_MESSAGE = (
     "Bloqueado por el harness: volcar las variables de entorno puede exponer "
     "secretos. Si necesitas una variable concreta, pide al usuario que confirme "
     "su nombre (no su valor)."
+)
+BLOCKED_SENSITIVE_VARIABLE_MESSAGE = (
+    "Bloqueado por el harness: el comando lee variables sensibles por nombre "
+    "(tokens y claves de API), el entorno de un proceso o la configuración de un "
+    "contenedor con docker inspect. Para pasar una variable a un contenedor use "
+    "solo su nombre (docker run -e NOMBRE o docker exec -e NOMBRE), sin expandir "
+    "su valor."
 )
 
 
@@ -147,6 +173,18 @@ def dumps_environment(command):
     )
 
 
+def reads_sensitive_variable(command):
+    """Return True when the command reads a sensitive variable or container config.
+
+    Covers shell expansions, ``printenv NAME``, ``os.environ``/``getenv`` lookups,
+    ``/proc/<pid>/environ`` and ``docker inspect``. Passing a variable by name
+    (``docker run -e NAME``) is not a read and stays allowed.
+    """
+    return any(
+        pattern.search(command) for pattern in COMPILED_SENSITIVE_VARIABLE_PATTERNS
+    )
+
+
 def block(message):
     """Print the reason for Claude and stop the tool call."""
     print(message, file=sys.stderr)
@@ -170,6 +208,8 @@ def main():
             block(BLOCKED_FILE_MESSAGE.format(target=secret_target))
         if dumps_environment(command):
             block(BLOCKED_ENVIRONMENT_MESSAGE)
+        if reads_sensitive_variable(command):
+            block(BLOCKED_SENSITIVE_VARIABLE_MESSAGE)
 
     sys.exit(ALLOW_EXIT_CODE)
 
