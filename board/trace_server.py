@@ -64,7 +64,8 @@ BIND_ERROR_MESSAGE = "Cannot listen on {address}:{port}: {detail}"
 UNKNOWN_BIND_MESSAGE = "bind must be one of {modes}, got: {value}"
 BIND_ALL_WARNING = (
     "warning: listening on " + ALL_INTERFACES_ADDRESS + " (every interface); use --bind all only inside the "
-    "sandbox container and publish its port on " + HOST + " of the host"
+    "sandbox container and publish its port on " + HOST + " of the host; the Host check stops DNS rebinding "
+    "from a browser but not a client that connects directly over the network, so never use it on the host"
 )
 
 JSON_TYPE = "application/json; charset=utf-8"

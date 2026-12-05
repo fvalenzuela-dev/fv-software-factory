@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`), la imagen (`sandbox/Dockerfile`) y el rescate de `traces.db` (`sandbox/rescue.py`) y el visor accesible desde el contenedor (`board/trace_server.py --bind all`).
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`), la imagen (`sandbox/Dockerfile`), el rescate de `traces.db` (`sandbox/rescue.py`) y el visor accesible desde el contenedor (`board/trace_server.py --bind all`).
 
 ### Imagen base y quién corre los experimentos
 
@@ -91,6 +91,7 @@ El visor del tablero (`board/trace_server.py`) escucha por defecto solo en `127.
 - **Dentro del contenedor:** `python3 -I -u /factory/board/trace_server.py --root /workspace/repo --port <P> --bind all` (como `factory`). Con `all` escucha en `0.0.0.0` e imprime un aviso en `stderr`.
 - **Puerto publicado:** `run_args` publica `127.0.0.1:<P>:<P>` (mismo puerto dentro y fuera), de modo que el visor solo se alcanza desde el `127.0.0.1` del host y el navegador envía `Host: 127.0.0.1:<P>`.
 - **Qué no cambia con `all`:** el chequeo de `Host` (solo `127.0.0.1:<P>` o `localhost:<P>`, si no `403`), la lista blanca de rutas (`/traces.db*`, `planes/` y el resto dan `404`), el solo `GET` y la base abierta en solo lectura. Las pruebas de `tests/test_trace_server.py` repiten con `all` los casos que ya había con `loopback`.
+- **Límite del chequeo de `Host`:** protege contra DNS rebinding desde un navegador, pero no contra un cliente que se conecta directo por la red (puede enviar el `Host` que quiera). Por eso `--bind all` nunca se usa en el host: solo dentro del contenedor, con el puerto publicado en `127.0.0.1`, de modo que ninguna otra máquina llega al visor.
 - **Uso:** solo dentro del contenedor del sandbox; en el host se sigue usando `/harness:tablero`, que nunca pasa `--bind all`.
 
 ## Experimentos
