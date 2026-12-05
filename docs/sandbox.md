@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`) la llamada a Claude (`sandbox/claude_command.py`) y el cortafuegos (`sandbox/firewall.py`). Pendientes: imagen, rescate y visor.
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`) y el cortafuegos (`sandbox/firewall.py`). Pendientes: imagen, rescate y visor.
 
 ### Imagen base y quién corre los experimentos
 
