@@ -17,6 +17,14 @@ EVENT_TIME = "2026-12-05T00:00:00.000Z"
 RUN_ID = "run-1"
 FAILED_CODE = 3
 NOT_A_DATABASE = b"this is not a sqlite database" * 100
+PAGE_SIZE = 4096
+INDEX_NAME = "large_value"
+INDEXED_VALUE = b"value-00005"
+DAMAGED_PREFIX = b"VALUE"
+LARGE_TABLE_ROWS = 20
+LARGE_TABLE_SQL = "CREATE TABLE large (id INTEGER PRIMARY KEY, value TEXT)"
+LARGE_INDEX_SQL = "CREATE INDEX " + INDEX_NAME + " ON large (value)"
+INDEX_ROOT_SQL = "SELECT rootpage FROM sqlite_master WHERE name = ?"
 UNRELATED_TABLE_SQL = "CREATE TABLE unrelated (id INTEGER)"
 
 
@@ -109,6 +117,39 @@ def test_verification_rejects_a_corrupt_copy(tmp_path):
     copy.write_bytes(NOT_A_DATABASE)
 
     with pytest.raises(rescue.RescueError):
+        rescue.verify_copy(copy)
+
+
+def make_damaged_database(path: Path) -> None:
+    """Write a valid SQLite file whose index page was altered on disk.
+
+    The index leaf page is overwritten so one indexed value no longer matches its
+    table row. The file still opens and queries fine, and ``PRAGMA integrity_check``
+    reports an error row instead of raising, which is the case ``verify_copy`` must reject.
+    """
+    conn = sqlite3.connect(str(path))
+    conn.execute(LARGE_TABLE_SQL)
+    conn.execute(LARGE_INDEX_SQL)
+    rows = [("value-%05d" % number,) for number in range(LARGE_TABLE_ROWS)]
+    conn.executemany("INSERT INTO large (value) VALUES (?)", rows)
+    conn.commit()
+    root_page = conn.execute(INDEX_ROOT_SQL, (INDEX_NAME,)).fetchone()[0]
+    conn.close()
+    data = bytearray(path.read_bytes())
+    page_start = (root_page - 1) * PAGE_SIZE
+    value_start = page_start + data[page_start : page_start + PAGE_SIZE].index(INDEXED_VALUE)
+    data[value_start : value_start + len(DAMAGED_PREFIX)] = DAMAGED_PREFIX
+    path.write_bytes(bytes(data))
+
+
+def test_verification_rejects_a_valid_sqlite_copy_with_a_damaged_inner_page(tmp_path):
+    copy = tmp_path / "traces.db"
+    make_damaged_database(copy)
+    conn = sqlite3.connect(str(copy))
+    assert [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]
+    conn.close()
+
+    with pytest.raises(rescue.RescueError, match="integrity_check failed"):
         rescue.verify_copy(copy)
 
 
@@ -215,6 +256,20 @@ def test_rescue_backup_command_runs_as_factory_with_the_container_paths(config, 
     rescue.rescue_container(config, RUN_ID, runner=docker)
 
     backup = docker.calls[0]
+    expected = docker_command.exec_args(
+        config,
+        [
+            rescue.CONTAINER_PYTHON,
+            f"{docker_command.PLUGIN_MOUNT_POINT}/sandbox/rescue.py",
+            "backup",
+            "--src",
+            f"{docker_command.HARNESS_DIR}/traces.db",
+            "--dest",
+            rescue.CONTAINER_RESCUE_PATH,
+        ],
+        user=docker_command.FACTORY_USER,
+    )
+    assert backup == expected
     assert backup[:4] == ["docker", "exec", "-u", docker_command.FACTORY_USER]
     assert "-e" not in backup
     assert backup[-6:] == [
