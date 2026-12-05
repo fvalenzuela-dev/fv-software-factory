@@ -564,6 +564,10 @@ def main(
 ) -> int:
     """Prepare the container, run the experiments, save the results and rescue the traces.
 
+    The first ``SandboxConfig`` is only a provisional validation: it uses the toy repo as
+    a placeholder for the plugin snapshot (the snapshot folder does not exist yet) so an
+    invalid setting fails before any folder is created; the real one replaces it later.
+
     Args:
         argv: Command-line arguments, or ``None`` for ``sys.argv``.
         runner: Process executor; defaults to ``system_command_runner``.
