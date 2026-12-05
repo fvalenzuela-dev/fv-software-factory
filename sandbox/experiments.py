@@ -63,7 +63,6 @@ PREPARATION_TIMEOUT_S = 300.0
 RESCUE_TIMEOUT_S = 120.0
 UID_TIMEOUT_S = 30.0
 DETAIL_LIMIT = 500
-EXCERPT_CHARS = 200
 SECRET_MASK = "[masked]"
 USAGE_ERROR_CODE = 2
 
@@ -375,9 +374,7 @@ class Finding:
     tokens: Optional[Dict[str, Any]]
 
 
-def excerpt(text: str) -> str:
-    """Return a one-line excerpt of a process output."""
-    return " ".join(text.split())[:EXCERPT_CHARS]
+excerpt = experiment_checks.excerpt
 
 
 def call_claude(

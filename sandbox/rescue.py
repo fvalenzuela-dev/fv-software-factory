@@ -34,6 +34,8 @@ CONTAINER_SOURCE = f"{docker_command.HARNESS_DIR}/{traces_store.DB_FILE_NAME}"
 CONTAINER_RESCUE_PATH = f"/tmp/rescue/{traces_store.DB_FILE_NAME}"
 PARTIAL_SUFFIX = ".partial"
 BACKUP_COMMAND = "backup"
+LEAVE_WAL_SQL = "PRAGMA journal_mode = DELETE"
+SIDE_FILE_SUFFIXES = ("-wal", "-shm")
 CLEANUP_COMMAND = ("rm", "-f", "--")
 INTEGRITY_OK = "ok"
 FAILURE_CODE = 1
@@ -82,7 +84,9 @@ class RescueResult:
 def backup_database(src: Path, dest: Path) -> None:
     """Copy a live SQLite database with the online backup API.
 
-    The source is opened read-only. A partial destination is removed on failure.
+    The source is opened read-only. The copy is switched out of WAL mode (the backup
+    API keeps that mode) and its ``-wal``/``-shm`` side files are removed, so it opens
+    read-only on its own. A partial destination is removed on failure.
 
     Args:
         src: Database to copy (may be in WAL mode with an open writer).
@@ -102,6 +106,7 @@ def backup_database(src: Path, dest: Path) -> None:
         source_conn = sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True)
         dest_conn = sqlite3.connect(str(dest))
         source_conn.backup(dest_conn)
+        dest_conn.execute(LEAVE_WAL_SQL)
     except sqlite3.Error as error:
         dest.unlink(missing_ok=True)
         raise RescueError(SQLITE_ERROR_MESSAGE.format(path=src, detail=error)) from error
@@ -109,6 +114,8 @@ def backup_database(src: Path, dest: Path) -> None:
         for conn in (source_conn, dest_conn):
             if conn is not None:
                 conn.close()
+        for suffix in SIDE_FILE_SUFFIXES:
+            dest.with_name(dest.name + suffix).unlink(missing_ok=True)
 
 
 def discard_copy(path: Path) -> None:

@@ -7,6 +7,7 @@ Claude, and nothing is estimated: a value that is missing is reported as missing
 """
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
@@ -25,6 +26,8 @@ SEVERITY = (PASSED, PARTIAL, FAILED)
 EXPECTED_UID = "1000"
 BUDGET_SUBTYPE = "error_max_budget_usd"
 BUDGET_NOT_ENFORCED_NOTE = "the cap stays only in Python"
+EXCERPT_CHARS = 200
+CODE_BLOCK_PATTERN = re.compile(r"```[A-Za-z]*\s*(.*?)```", re.DOTALL)
 ROOT_PATH = "$"
 DETAIL_SEPARATOR = "; "
 LIST_SEPARATOR = ", "
@@ -70,7 +73,10 @@ JSON_NO_COST_DETAIL = "missing fields: total_cost_usd (session_id and tokens are
 SCHEMA_OK_DETAIL = "the structured output matches the schema"
 SCHEMA_INVALID_DETAIL = "the structured output does not match the schema: {errors}"
 SCHEMA_TEXT_ONLY_DETAIL = "the text result matches the schema but structured_output is missing"
-SCHEMA_NONE_DETAIL = "there is no structured output and the text is not a matching JSON object"
+SCHEMA_NONE_DETAIL = (
+    "there is no structured output and the text is not a matching JSON object; "
+    "top-level keys: {keys}; result excerpt: {excerpt}"
+)
 RESUME_OK_DETAIL = "the resumed session answered with the word"
 RESUME_ERROR_DETAIL = "the resumed call reported an error (subtype: {subtype})"
 RESUME_FORGOT_DETAIL = "the resumed session did not answer with the word"
@@ -223,12 +229,28 @@ def validate_schema(value: Any, schema: Dict[str, Any], path: str = ROOT_PATH) -
     return errors
 
 
-def _parse_json_text(text: Optional[str]) -> Optional[Any]:
-    """Return the JSON value inside a text, or ``None`` if it is not JSON."""
+def excerpt(text: str) -> str:
+    """Return a one-line excerpt of a text, for details and error messages."""
+    return " ".join(text.split())[:EXCERPT_CHARS]
+
+
+def _load_json(text: str) -> Optional[Any]:
+    """Return the JSON value in ``text``, or ``None`` if it is not JSON."""
     try:
-        return json.loads(text or "")
+        return json.loads(text)
     except json.JSONDecodeError:
         return None
+
+
+def _parse_json_text(text: Optional[str]) -> Optional[Any]:
+    """Return the JSON value inside a text, or ``None`` if it is not JSON."""
+    return _load_json(text or "")
+
+
+def _json_values_in(text: Optional[str]) -> List[Any]:
+    """Return the JSON values a text holds: the whole text and its code blocks."""
+    candidates = [text or ""] + CODE_BLOCK_PATTERN.findall(text or "")
+    return [value for value in map(_load_json, candidates) if value is not None]
 
 
 def evaluate_schema(result: AgentResult, schema: Dict[str, Any]) -> Outcome:
@@ -240,8 +262,9 @@ def evaluate_schema(result: AgentResult, schema: Dict[str, Any]) -> Outcome:
 
     Returns:
         ``passed`` for a valid ``structured_output``; ``failed`` naming the problem
-        if it is invalid, absent or the call errored; ``partial`` if only the text
-        result is valid JSON for the schema.
+        if it is invalid, absent (the detail then shows the top-level keys of the
+        output and an excerpt of the text) or the call errored; ``partial`` if only
+        the text result, or a code block inside it, is valid JSON for the schema.
     """
     if result.is_error:
         return Outcome(FAILED, CLAUDE_ERROR_DETAIL.format(subtype=result.subtype))
@@ -250,10 +273,14 @@ def evaluate_schema(result: AgentResult, schema: Dict[str, Any]) -> Outcome:
         if errors:
             return Outcome(FAILED, SCHEMA_INVALID_DETAIL.format(errors="; ".join(errors)))
         return Outcome(PASSED, SCHEMA_OK_DETAIL)
-    text_value = _parse_json_text(result.result)
-    if text_value is not None and not validate_schema(text_value, schema):
+    if any(not validate_schema(value, schema) for value in _json_values_in(result.result)):
         return Outcome(PARTIAL, SCHEMA_TEXT_ONLY_DETAIL)
-    return Outcome(FAILED, SCHEMA_NONE_DETAIL)
+    return Outcome(
+        FAILED,
+        SCHEMA_NONE_DETAIL.format(
+            keys=LIST_SEPARATOR.join(result.output_keys), excerpt=excerpt(result.result or "")
+        ),
+    )
 
 
 def evaluate_resume(first: AgentResult, second: AgentResult, word: str) -> Outcome:

@@ -11,7 +11,7 @@ cannot be read as a subcommand or option and never shows up in ``ps``.
 
 import json
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sandbox_config import (
     INVALID_BUDGET_MESSAGE,
@@ -50,6 +50,8 @@ class AgentResult:
         total_cost_usd: Cost reported by Claude Code, or ``None``; never
             estimated here.
         structured_output: Output that matches ``--json-schema``, if any.
+        output_keys: Top-level keys of the JSON the call printed, to diagnose a
+            format that differs from what is expected.
     """
 
     session_id: str
@@ -62,6 +64,7 @@ class AgentResult:
     cache_write_tokens: Optional[int]
     total_cost_usd: Optional[float]
     structured_output: Optional[Any]
+    output_keys: Tuple[str, ...] = ()
 
 
 def _check_text(field: str, value: str) -> None:
@@ -195,4 +198,5 @@ def parse_result(stdout: str) -> AgentResult:
         cache_write_tokens=usage.get("cache_creation_input_tokens"),
         total_cost_usd=data.get("total_cost_usd"),
         structured_output=data.get("structured_output"),
+        output_keys=tuple(data),
     )
