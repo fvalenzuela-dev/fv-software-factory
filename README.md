@@ -69,7 +69,7 @@ Requisito: `python3` (3.9 o superior) disponible en el `PATH`.
 
 ## Sandbox (Fase 0)
 
-La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`.
+La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`. La imagen se construye con `docker build -t fabrica-sandbox sandbox/`.
 
 ## Instalación
 

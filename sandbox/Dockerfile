@@ -1,0 +1,35 @@
+# Sandbox image for the factory (Phase 0). Build context: sandbox/ only.
+FROM python:3.15-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# System packages: git, sqlite3, iptables and coreutils (timeout) for the
+# factory, nodejs/npm to install Claude Code, and the GitHub CLI from the
+# official GitHub apt repository. No sudo, so the factory user cannot escalate.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends git sqlite3 gh iptables coreutils nodejs npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# Claude Code CLI, pinned to the version validated in Phase 0.
+RUN npm install -g @anthropic-ai/claude-code@2.1.337 \
+    && npm cache clean --force
+
+# Test runner for the toy project.
+RUN pip install --no-cache-dir "pytest>=7"
+
+# Unprivileged user (uid 1000) that owns the working folder.
+RUN useradd -u 1000 -m -s /bin/bash factory \
+    && mkdir -p /workspace \
+    && chown factory:factory /workspace
+
+WORKDIR /workspace
+USER factory
+
+# The container only waits: the launcher runs every command with docker exec.
+CMD ["sleep", "infinity"]

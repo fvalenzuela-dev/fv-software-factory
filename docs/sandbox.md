@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`) y el cortafuegos (`sandbox/firewall.py`). Pendientes: imagen, rescate y visor.
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`) el cortafuegos (`sandbox/firewall.py`) y la imagen (`sandbox/Dockerfile`). Pendientes: rescate y visor.
 
 ### Imagen base y quién corre los experimentos
 
@@ -55,6 +55,18 @@ El cortafuegos (`sandbox/firewall.py`) se ejecuta como root con `docker exec -u 
 - **Dominios que no resuelven:** se omiten y se informan en `stderr`; si ninguno resuelve no se aplica ninguna regla y el script sale con error.
 - **IP que rotan:** las IP se resuelven una sola vez al iniciar. GitHub y Anthropic usan CDN y sus IP cambian, así que en corridas largas las reglas pueden quedar viejas. En la Fase 3 se evalúa refrescarlas o usar los rangos de `api.github.com/meta`.
 - **Sin argumentos de shell:** cada regla es una lista de argumentos para `subprocess` sin shell, y toda dirección se valida como IPv4 antes de armarla.
+
+### Imagen
+
+La imagen `fabrica-sandbox` se construye desde `sandbox/Dockerfile` con el contexto `sandbox/` y nada más: `sandbox/.dockerignore` excluye todo salvo el propio `Dockerfile`, así que ningún archivo del repo (secretos, trazas, `.venv`) entra al contexto. Se construye con `docker build -t fabrica-sandbox sandbox/` (`build_args` arma esa misma llamada).
+
+- **Base:** `python:3.15-slim` (etiqueta fija, nunca `latest`). No se pudo comprobar que la etiqueta exista porque Docker no estaba corriendo al escribir la imagen; si falla el `docker build` por eso, se usa la última versión estable de Python con etiqueta fija y se anota aquí.
+- **Paquetes:** `git`, `sqlite3`, `iptables` y `coreutils` (`timeout`) de Debian; `nodejs` y `npm` para instalar Claude Code; `gh` desde el repositorio apt oficial de GitHub; `pytest` para el juguete. **No se instala `sudo`** ni se agregan binarios con capacidades de archivo, de modo que `NET_ADMIN` solo sirve para quien entra como root con `docker exec -u root` (el cortafuegos).
+- **Claude Code:** `npm install -g @anthropic-ai/claude-code@2.1.337`, versión fija.
+- **Usuario:** `factory` (uid 1000) es el `USER` final; `WORKDIR /workspace`. El proceso principal es `sleep infinity`: el lanzador ejecuta todo con `docker exec`.
+- **Sin secretos:** ningún `ENV` ni `ARG` nombra tokens, claves ni contraseñas; los tokens llegan solo por `docker exec -e NOMBRE`.
+- **Clonado:** como el montaje de `/src` es de otro dueño, git lo rechazaría. `clone_args` arma dos comandos que corren como `factory`: `git -c safe.directory=/src clone /src /workspace/repo` (la opción vale solo para `/src`, nunca global) y `mkdir -p /workspace/repo/.harness`, porque el hook de trazas solo escribe si el proyecto ya tiene `.harness/`.
+- **Manifiesto del plugin:** `.claude-plugin/plugin.json` declara `name: "harness"` y `version`; `--plugin-dir /factory` lo necesita. El nombre se mantiene para que `settings.json` y `--agent harness:<agente>` sigan valiendo; renombrarlo a `fabrica` es de la Fase 1.
 
 ## Experimentos
 

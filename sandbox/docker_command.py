@@ -19,6 +19,11 @@ NETWORK_CAPABILITIES = ("NET_ADMIN", "NET_RAW")
 NO_NEW_PRIVILEGES = "no-new-privileges"
 PLAIN_ENVIRONMENT = ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",)
 ALLOWED_SECRET_NAMES = ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")
+FACTORY_USER = "factory"
+WORKSPACE_REPO = "/workspace/repo"
+HARNESS_DIR = f"{WORKSPACE_REPO}/.harness"
+SAFE_DIRECTORY_OPTION = f"safe.directory={REPO_MOUNT_POINT}"
+BUILD_CONTEXT = "sandbox/"
 
 USER_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?")
 
@@ -147,3 +152,38 @@ def remove_args(config: SandboxConfig) -> List[str]:
         The argument list.
     """
     return ["docker", "rm", config.container_name]
+
+
+def clone_args(config: SandboxConfig) -> List[List[str]]:
+    """Build the commands that prepare the working clone inside the container.
+
+    Both run as the unprivileged factory user. ``safe.directory`` is set only
+    for the read-only ``/src`` mount (it belongs to another owner, so git would
+    refuse to read it), never globally. The second command creates the
+    ``.harness/`` folder that the trace hook needs before any agent runs.
+
+    Args:
+        config: Validated sandbox settings.
+
+    Returns:
+        Two argument lists to run in order: the clone and the ``mkdir``.
+    """
+    clone = exec_args(
+        config,
+        ["git", "-c", SAFE_DIRECTORY_OPTION, "clone", REPO_MOUNT_POINT, WORKSPACE_REPO],
+        user=FACTORY_USER,
+    )
+    make_harness = exec_args(config, ["mkdir", "-p", HARNESS_DIR], user=FACTORY_USER)
+    return [clone, make_harness]
+
+
+def build_args(config: SandboxConfig) -> List[str]:
+    """Build the ``docker build`` arguments for the sandbox image.
+
+    Args:
+        config: Validated sandbox settings.
+
+    Returns:
+        The argument list; the build context is ``sandbox/`` only.
+    """
+    return ["docker", "build", "-t", config.image, BUILD_CONTEXT]
