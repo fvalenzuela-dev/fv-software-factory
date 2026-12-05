@@ -542,7 +542,7 @@ def test_main_reports_a_port_in_use(project, capsys):
         exit_code = trace_server.main(["--root", str(root), "--port", str(port)])
 
         assert exit_code == 2
-        assert trace_server.BIND_ERROR_MESSAGE.format(port=port, detail="").split("{")[0] in capsys.readouterr().err
+        assert trace_server.BIND_ERROR_MESSAGE.format(address=LOOPBACK, port=port, detail="").split("{")[0] in capsys.readouterr().err
     finally:
         first.server_close()
 
