@@ -496,6 +496,21 @@ def test_rescue_refuses_a_partial_that_is_a_link_and_leaves_its_target_alone(con
     assert valid_copy.is_file()
 
 
+def test_rescue_removes_a_partial_link_to_a_folder_without_touching_the_folder(config, tmp_path):
+    target = tmp_path / "target-folder"
+    target.mkdir()
+    (target / "keep.txt").write_bytes(b"keep me")
+    docker = FakeDocker(on_copy=link_to(target))
+
+    result = attempt_rescue(config, docker)
+
+    partial = rescued_path(config).with_name("traces.db.partial")
+    assert isinstance(result, rescue.RescueResult), f"rescue crashed: {result!r}"
+    assert result.returncode != 0
+    assert not os.path.lexists(partial)
+    assert (target / "keep.txt").read_bytes() == b"keep me"
+
+
 def test_rescue_refuses_a_partial_that_is_a_folder_and_removes_it(config):
     docker = FakeDocker(on_copy=make_directory_with_a_file)
 

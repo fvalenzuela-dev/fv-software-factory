@@ -482,6 +482,17 @@ def test_main_binds_to_loopback_by_default_without_a_warning(project, monkeypatc
     assert capsys.readouterr().err == ""
 
 
+def test_main_without_bind_listens_on_loopback_without_a_warning(project, monkeypatch, capsys):
+    root, _ = project
+    served = []
+    monkeypatch.setattr(trace_server.ThreadingHTTPServer, "serve_forever", lambda self: served.append(self.server_address))
+
+    trace_server.main(["--root", str(root), "--port", "0"])
+
+    assert served[0][0] == LOOPBACK
+    assert capsys.readouterr().err == ""
+
+
 def test_main_bind_all_listens_on_every_interface_and_warns_on_stderr(project, monkeypatch, capsys):
     root, _ = project
     served = []
