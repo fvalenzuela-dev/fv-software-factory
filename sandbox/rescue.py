@@ -12,6 +12,7 @@ Two parts share this module:
 
 import argparse
 import re
+import shutil
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -19,7 +20,8 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 BOARD_DIR = Path(__file__).resolve().parent.parent / "board"
-sys.path.insert(0, str(BOARD_DIR))
+if str(BOARD_DIR) not in sys.path:
+    sys.path.insert(0, str(BOARD_DIR))
 
 import docker_command  # noqa: E402
 import traces_store  # noqa: E402
@@ -32,6 +34,7 @@ CONTAINER_SOURCE = f"{docker_command.HARNESS_DIR}/{traces_store.DB_FILE_NAME}"
 CONTAINER_RESCUE_PATH = f"/tmp/rescue/{traces_store.DB_FILE_NAME}"
 PARTIAL_SUFFIX = ".partial"
 BACKUP_COMMAND = "backup"
+CLEANUP_COMMAND = ("rm", "-f", "--")
 INTEGRITY_OK = "ok"
 FAILURE_CODE = 1
 RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -43,9 +46,11 @@ INVALID_RUN_ID_MESSAGE = "run_id must be a plain name without '/', spaces or '..
 SOURCE_MISSING_MESSAGE = "source database does not exist: {path}"
 DEST_EXISTS_MESSAGE = "destination already exists and will not be overwritten: {path}"
 COPY_MISSING_MESSAGE = "copy does not exist: {path}"
+COPY_NOT_REGULAR_MESSAGE = "copy is not a regular file: {path}"
 SQLITE_ERROR_MESSAGE = "SQLite error on {path}: {detail}"
 INTEGRITY_FAILED_MESSAGE = "integrity_check failed on {path}: {detail}"
 MISSING_TABLES_MESSAGE = "copy is missing trace tables: {tables}"
+CLEANUP_FAILED_MESSAGE = "removing the previous copy inside the container failed with exit code {code}; the container was kept"
 BACKUP_FAILED_MESSAGE = "backup inside the container failed with exit code {code}; the container was kept"
 COPY_FAILED_MESSAGE = "docker cp failed with exit code {code}; the container was kept"
 VERIFY_FAILED_MESSAGE = "the copy failed verification ({detail}); the container was kept"
@@ -106,6 +111,19 @@ def backup_database(src: Path, dest: Path) -> None:
                 conn.close()
 
 
+def discard_copy(path: Path) -> None:
+    """Remove a rejected copy without following links.
+
+    Args:
+        path: Regular file, symbolic link (only the link is removed, never its
+            target), folder or nothing at all.
+    """
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def verify_copy(path: Path) -> None:
     """Check that a copy is a healthy ``traces.db``.
 
@@ -113,9 +131,12 @@ def verify_copy(path: Path) -> None:
         path: Copy to verify.
 
     Raises:
-        RescueError: If the file is missing, ``PRAGMA integrity_check`` is not
-            ``ok`` or any table of the trace schema is absent.
+        RescueError: If the file is missing, is a symbolic link or not a regular
+            file, ``PRAGMA integrity_check`` is not ``ok`` or any table of the
+            trace schema is absent.
     """
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise RescueError(COPY_NOT_REGULAR_MESSAGE.format(path=path))
     if not path.is_file():
         raise RescueError(COPY_MISSING_MESSAGE.format(path=path))
     conn = None
@@ -154,9 +175,10 @@ def rescue_container(
 ) -> RescueResult:
     """Rescue ``traces.db`` from the container, then stop and remove it.
 
-    The container is only stopped and removed after the copy was brought to
-    ``<rescue_dir>/<run_id>/traces.db`` and passed ``verify_copy``. Any earlier
-    failure leaves the container running. An existing rescue is never overwritten.
+    A copy left in the container by an earlier attempt is removed first, so a retry
+    works. The container is only stopped and removed after the copy was brought to
+    ``<rescue_dir>/<run_id>/traces.db`` and passed ``verify_copy`` (which also rejects
+    a link or a folder). Any earlier failure leaves the container running. An existing rescue is never overwritten.
 
     Args:
         config: Validated sandbox settings.
@@ -177,6 +199,11 @@ def rescue_container(
         return RescueResult(FAILURE_CODE, DEST_EXISTS_MESSAGE.format(path=dest))
     partial = dest.with_name(dest.name + PARTIAL_SUFFIX)
 
+    cleanup_command = [*CLEANUP_COMMAND, CONTAINER_RESCUE_PATH]
+    code = runner(docker_command.exec_args(config, cleanup_command, user=docker_command.FACTORY_USER))
+    if code:
+        return RescueResult(FAILURE_CODE, CLEANUP_FAILED_MESSAGE.format(code=code))
+
     backup_command = [
         CONTAINER_PYTHON,
         CONTAINER_SCRIPT,
@@ -193,12 +220,12 @@ def rescue_container(
     dest.parent.mkdir(parents=True, exist_ok=True)
     code = runner(["docker", "cp", f"{config.container_name}:{CONTAINER_RESCUE_PATH}", str(partial)])
     if code:
-        partial.unlink(missing_ok=True)
+        discard_copy(partial)
         return RescueResult(FAILURE_CODE, COPY_FAILED_MESSAGE.format(code=code))
     try:
         verify_copy(partial)
     except RescueError as error:
-        partial.unlink(missing_ok=True)
+        discard_copy(partial)
         return RescueResult(FAILURE_CODE, VERIFY_FAILED_MESSAGE.format(detail=error))
     partial.replace(dest)
 

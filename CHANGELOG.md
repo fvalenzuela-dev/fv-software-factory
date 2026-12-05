@@ -15,6 +15,7 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 - Sandbox de la Fase 0: `board/trace_server.py --bind loopback|all` (por defecto `loopback`) para alcanzar el visor desde el host cuando corre dentro del contenedor: con `all` escucha en `0.0.0.0` e imprime un aviso en `stderr`; no acepta otra dirección, y el chequeo de `Host` y la lista blanca no cambian (pruebas que repiten con `all` los casos de `403` y `404`). `docs/sandbox.md` suma "Visor".
 
 ### Cambiado
+- `sandbox/rescue.py`: `rescue_container` borra `/tmp/rescue/traces.db` del contenedor (como `factory`, sin tokens) antes del backup para que un reintento funcione, y `verify_copy` rechaza un `traces.db.partial` que sea enlace simbólico o no sea archivo regular (se descarta sin seguir el enlace). `sys.path` solo suma `board/` si falta.
 - `S-02` (`hooks/scripts/protect_secrets.py`): además de volcar el entorno, el hook bloquea leer por nombre las variables sensibles `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` y `ANTHROPIC_API_KEY` (expansiones `$NOMBRE` y `${NOMBRE…}`, `printenv NOMBRE`, `os.environ`, `getenv` o `process.env` con el nombre, `/proc/<pid>/environ`) y todo `docker inspect`. Pasar la variable solo por nombre (`docker run -e NOMBRE`, `docker exec -e NOMBRE`) sigue permitido. Pruebas nuevas en `tests/test_protect_secrets_env_names.py`.
 
 ## [0.14.0] - 2026-12-05

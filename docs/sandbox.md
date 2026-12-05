@@ -72,6 +72,7 @@ La imagen `fabrica-sandbox` se construye desde `sandbox/Dockerfile` con el conte
 
 `sandbox/rescue.py` recupera `traces.db` del contenedor antes de cerrarlo. Tiene dos partes:
 
+- **Antes del backup:** `docker exec -u factory <contenedor> rm -f -- /tmp/rescue/traces.db` borra la copia de un intento anterior (el backup nunca sobrescribe), para que un reintento funcione. Si falla, el contenedor se conserva.
 - **Dentro del contenedor:** `python3 /factory/sandbox/rescue.py backup --src /workspace/repo/.harness/traces.db --dest /tmp/rescue/traces.db`, que corre como `factory` con `docker exec -u factory` (sin tokens).
 - **En el host:** `rescue_container(config, run_id)` corre ese backup, trae la copia con `docker cp` y la deja en `<carpeta de rescate>/<run_id>/traces.db`. Por defecto la carpeta es `<repo del host>/.harness/corridas` (`SandboxConfig.rescue_dir`); `.harness/` está fuera de git.
 
@@ -79,7 +80,7 @@ Decisiones:
 
 - **API de backup de SQLite, no copiar el archivo:** `sqlite3.Connection.backup` es lo que usa `sqlite3 .backup`; hace una copia consistente en línea e incluye lo que todavía está en el WAL (`-wal`), que un `cp` del archivo principal perdería. El origen se abre en solo lectura.
 - **`docker cp`, no un montaje con escritura:** el contenedor nunca recibe un montaje con escritura del host (decisión de la sección "Montajes y capacidades"); el host trae la copia por su cuenta.
-- **Verificación antes de cerrar:** la copia llega como `traces.db.partial` y solo se renombra a `traces.db` si `PRAGMA integrity_check` devuelve `ok` y están las tablas de `traces_store` (`sessions`, `agents`, `tool_calls`, `events`; salen del propio esquema).
+- **Verificación antes de cerrar:** la copia llega como `traces.db.partial` y solo se renombra a `traces.db` si `PRAGMA integrity_check` devuelve `ok` y están las tablas de `traces_store` (`sessions`, `agents`, `tool_calls`, `events`; salen del propio esquema). Un `.partial` que sea enlace simbólico o no sea archivo regular se rechaza antes de abrirlo y se descarta sin seguir el enlace.
 - **Si algo falla:** el backup, `docker cp` o la verificación fallan → el contenedor **no** se detiene ni se elimina, queda vivo para inspeccionarlo, y `rescue_container` devuelve un código distinto de 0 con un mensaje. Si ya existe un rescate con el mismo `run_id` no se sobrescribe (error sin tocar Docker). Solo tras un rescate verificado se ejecutan `docker stop` y `docker rm`, en ese orden.
 - **`run_id`:** nombre simple (letras, números, `_`, `.`, `-`; no vacío, sin `/`, espacios ni `..`, ni comienzo con `-`); cualquier otro valor lanza `ValueError`.
 
