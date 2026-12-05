@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""PreToolUse hook that blocks any tool call touching files that may contain secrets.
+"""PreToolUse hook that blocks tool calls that may expose secrets.
+
+Blocks calls touching files that may contain secrets, commands that dump the
+environment, and commands that read sensitive variables by name (tokens and API
+keys) or inspect containers.
 
 Reads the hook payload from stdin. Exits with code 2 (block) and a message on
-stderr when the call references a protected file; exits with code 0 otherwise.
+stderr when the call is blocked; exits with code 0 otherwise.
 """
 
 import json
@@ -77,7 +81,7 @@ SENSITIVE_VARIABLE_PATTERNS = [
     r"\$\{?[!#]?" + SENSITIVE_NAMES_GROUP + r"\b",
     r"(^|[\s;&|(])printenv\s+(\S+\s+)*" + SENSITIVE_NAMES_GROUP + r"\b",
     r"\b(environ|getenv|process\.env)\b.*\b" + SENSITIVE_NAMES_GROUP + r"\b",
-    r"/proc/[^/\s]+/environ\b",
+    r"/proc/[^\s]*/environ\b",
     r"(^|[\s;&|(])docker\s+(container\s+)?inspect\b",
 ]
 
@@ -173,12 +177,18 @@ def dumps_environment(command):
     )
 
 
-def reads_sensitive_variable(command):
+def reads_sensitive_variable(command: str) -> bool:
     """Return True when the command reads a sensitive variable or container config.
 
     Covers shell expansions, ``printenv NAME``, ``os.environ``/``getenv`` lookups,
     ``/proc/<pid>/environ`` and ``docker inspect``. Passing a variable by name
     (``docker run -e NAME``) is not a read and stays allowed.
+
+    Args:
+        command: Shell command text received by the hook.
+
+    Returns:
+        True when any sensitive-variable pattern matches the command.
     """
     return any(
         pattern.search(command) for pattern in COMPILED_SENSITIVE_VARIABLE_PATTERNS
