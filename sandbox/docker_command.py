@@ -1,0 +1,136 @@
+"""Pure builders of the ``docker`` argument lists used by the sandbox.
+
+Every function returns a list of strings meant for ``subprocess`` without a
+shell. Nothing here runs Docker, and no token value ever appears in the
+arguments: secrets are passed to ``docker exec`` by name only.
+"""
+
+from typing import List, Optional, Sequence
+
+from sandbox_config import SandboxConfig
+
+PIDS_LIMIT = 512
+REPO_MOUNT_POINT = "/src"
+PLUGIN_MOUNT_POINT = "/factory"
+READ_ONLY_SUFFIX = "ro"
+VIEWER_BIND_ADDRESS = "127.0.0.1"
+NETWORK_CAPABILITIES = ("NET_ADMIN", "NET_RAW")
+NO_NEW_PRIVILEGES = "no-new-privileges"
+PLAIN_ENVIRONMENT = ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",)
+ALLOWED_SECRET_NAMES = ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")
+
+EMPTY_COMMAND_MESSAGE = "command must not be empty"
+INVALID_SECRET_MESSAGE = "secret name is not allowed: {name}"
+
+
+def run_args(config: SandboxConfig) -> List[str]:
+    """Build the ``docker run`` arguments that start the sandbox container.
+
+    The container is detached, has no ``--rm`` (so a failed rescue leaves it
+    alive), mounts the repo and the plugin snapshot read-only, drops every
+    capability except the network ones the firewall needs, and receives no
+    tokens.
+
+    Args:
+        config: Validated sandbox settings.
+
+    Returns:
+        The argument list, starting with ``docker run -d`` and ending with the
+        image name.
+    """
+    args = [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        config.container_name,
+        "--cpus",
+        str(config.cpus),
+        "--memory",
+        config.memory,
+        "--memory-swap",
+        config.memory,
+        "--pids-limit",
+        str(PIDS_LIMIT),
+        "--cap-drop",
+        "ALL",
+    ]
+    for capability in NETWORK_CAPABILITIES:
+        args += ["--cap-add", capability]
+    args += ["--security-opt", NO_NEW_PRIVILEGES]
+    args += [
+        "-v",
+        f"{config.repo_path}:{REPO_MOUNT_POINT}:{READ_ONLY_SUFFIX}",
+        "-v",
+        f"{config.plugin_snapshot}:{PLUGIN_MOUNT_POINT}:{READ_ONLY_SUFFIX}",
+    ]
+    for assignment in PLAIN_ENVIRONMENT:
+        args += ["-e", assignment]
+    if config.viewer_port is not None:
+        port = config.viewer_port
+        args += ["-p", f"{VIEWER_BIND_ADDRESS}:{port}:{port}"]
+    args.append(config.image)
+    return args
+
+
+def exec_args(
+    config: SandboxConfig,
+    command: Sequence[str],
+    user: Optional[str] = None,
+    secret_names: Sequence[str] = (),
+) -> List[str]:
+    """Build the ``docker exec`` arguments that run a command in the container.
+
+    Secrets are forwarded by name only (``-e NAME``): Docker reads the value
+    from the caller's environment, so it never appears in the arguments.
+
+    Args:
+        config: Validated sandbox settings.
+        command: Command and arguments to run inside the container.
+        user: Optional user for ``-u`` (for example ``root``).
+        secret_names: Names of the secrets to forward; each must be in
+            ``ALLOWED_SECRET_NAMES`` and must not contain ``=``.
+
+    Returns:
+        The argument list.
+
+    Raises:
+        ValueError: If the command is empty or a secret name is not allowed.
+    """
+    if not command:
+        raise ValueError(EMPTY_COMMAND_MESSAGE)
+    for name in secret_names:
+        if name not in ALLOWED_SECRET_NAMES:
+            raise ValueError(INVALID_SECRET_MESSAGE.format(name=name))
+    args = ["docker", "exec"]
+    if user:
+        args += ["-u", user]
+    for name in secret_names:
+        args += ["-e", name]
+    args.append(config.container_name)
+    args += list(command)
+    return args
+
+
+def stop_args(config: SandboxConfig) -> List[str]:
+    """Build the ``docker stop`` arguments for the sandbox container.
+
+    Args:
+        config: Validated sandbox settings.
+
+    Returns:
+        The argument list.
+    """
+    return ["docker", "stop", config.container_name]
+
+
+def remove_args(config: SandboxConfig) -> List[str]:
+    """Build the ``docker rm`` arguments for the sandbox container.
+
+    Args:
+        config: Validated sandbox settings.
+
+    Returns:
+        The argument list.
+    """
+    return ["docker", "rm", config.container_name]

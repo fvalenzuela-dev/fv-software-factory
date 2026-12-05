@@ -4,7 +4,36 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Pendiente: se completa en las etapas 3 a 8 (recursos y topes, montajes, capacidades, tokens, permisos de Claude, red, imagen, rescate y visor).
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`). Pendientes: permisos de Claude, red, imagen, rescate y visor.
+
+### Imagen base y quién corre los experimentos
+
+- **Imagen base:** `python:3.15-slim`. Si esa etiqueta no existe cuando se construya la imagen, se usa la última versión estable fija y se anota aquí. La imagen resultante se llama `fabrica-sandbox`.
+- **Quién corre los experimentos:** la persona, en su propia terminal y con los tokens exportados solo ahí (no en la sesión de Claude Code). El agente solo lee y documenta `results.json`.
+
+### Recursos y topes
+
+Todos los topes son parámetros de `SandboxConfig` con validación; los valores por defecto son provisionales y los definitivos salen de la medición de 0.3.
+
+| Parámetro | Por defecto | Validación |
+|---|---|---|
+| CPU | 2 | mayor que 0 y como máximo 8 |
+| Memoria | `4g` | formato `512m` o `4g`; se usa también como tope de swap (`--memory-swap` igual a `--memory`) |
+| Timeout por agente | 600 s | mayor que 0 |
+| Presupuesto por llamada | 0,50 USD | mayor que 0 |
+| Puerto del visor | sin visor | 1024 a 65535; se publica solo en `127.0.0.1` del host, con el mismo puerto dentro y fuera |
+| Procesos | 512 (`--pids-limit`) | constante |
+
+### Montajes y capacidades
+
+- El repo del host se monta en `/src` y la instantánea del plugin en `/factory`, ambos **solo lectura** (`:ro`): el contenedor nunca recibe un montaje con escritura.
+- `--cap-drop ALL` y solo `NET_ADMIN` y `NET_RAW` (las necesita el cortafuegos, que se aplica con `docker exec -u root`); `--security-opt no-new-privileges`; nunca `--privileged`.
+- La única variable de entorno del `docker run` es `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+
+### Tokens y ciclo de vida del contenedor
+
+- **Los tokens van en `docker exec`, no en `docker run`:** los valores de `docker run -e` quedan en el `docker inspect` del contenedor; los de `docker exec` no quedan en su configuración. Cada `exec` que los necesita los recibe por nombre (`-e NOMBRE`, sin `=`); `exec_args` solo acepta nombres de una lista permitida (`CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`) y rechaza `NOMBRE=valor`. Nada de esto se escribe en la imagen, archivos ni trazas.
+- **Sin `--rm`:** el contenedor se cierra solo después de un rescate correcto de `traces.db`; si el rescate falla, queda vivo para inspeccionarlo.
 
 ## Experimentos
 
