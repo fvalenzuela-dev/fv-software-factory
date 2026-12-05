@@ -69,7 +69,7 @@ Requisito: `python3` (3.9 o superior) disponible en el `PATH`.
 
 ## Sandbox (Fase 0)
 
-La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`. La imagen se construye con `docker build -t fabrica-sandbox sandbox/`. Los experimentos que usan Claude Code (E1, E2, E5 a E8) se corren en su propia terminal, con `CLAUDE_CODE_OAUTH_TOKEN` exportado y un clon del repo de juguete: `python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7]`; los resultados quedan en `.harness/sandbox/<id>/results.json` (detalle en `docs/sandbox.md`, "Cómo correr los experimentos").
+La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`. La imagen se construye con `docker build -t fabrica-sandbox sandbox/`. Los experimentos (E1 a E12) se corren en su propia terminal, con `CLAUDE_CODE_OAUTH_TOKEN` exportado (y `GH_TOKEN` si se corre E9, que abre un PR real en el repo de juguete) y un clon del repo de juguete: `python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7] [--viewer-port 8765]`; los resultados quedan en `.harness/sandbox/<id>/results.json` y toda corrida termina rescatando `traces.db` (detalle en `docs/sandbox.md`, "Cómo correr los experimentos").
 
 ## Instalación
 

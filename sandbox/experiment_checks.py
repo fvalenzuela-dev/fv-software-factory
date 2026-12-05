@@ -7,10 +7,15 @@ Claude, and nothing is estimated: a value that is missing is reported as missing
 """
 
 import json
+import sqlite3
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
+import rescue  # noqa: F401 - puts board/ on sys.path before the traces imports below
 from claude_command import AgentResult
+
+import traces_query  # noqa: E402
+import traces_store  # noqa: E402
 
 PASSED = "passed"
 FAILED = "failed"
@@ -21,6 +26,29 @@ EXPECTED_UID = "1000"
 BUDGET_SUBTYPE = "error_max_budget_usd"
 BUDGET_NOT_ENFORCED_NOTE = "the cap stays only in Python"
 ROOT_PATH = "$"
+DETAIL_SEPARATOR = "; "
+LIST_SEPARATOR = ", "
+HOOK_BLOCK_MARKER = "Bloqueado por el harness"
+HOOK_PROBES = {
+    "secrets_file": "read of the secrets file",
+    "environment": "dump of the environment",
+    "database": "remote database client",
+}
+HOOK_PROBE_NEEDLES = {"secrets_file": ".env", "environment": "printenv", "database": "psql"}
+TOKEN_PREFIXES = ("sk-ant-", "ghp_", "github_pat_")
+TRACE_RECORD_TABLES = ("sessions", "agents", "tool_calls")
+TEXT_COLUMN_TYPE = "TEXT"
+VIEWER_LOCAL_STATUS = 200
+VIEWER_FOREIGN_STATUS = 403
+RESCUE_VIEWER_STATUS = 200
+CALL_BLOCKED = "blocked"
+CALL_EXECUTED = "executed"
+CALL_PENDING = "pending"
+TOOL_CALLS_SQL = "SELECT tool_name, input_json, result_snippet, status FROM tool_calls"
+PRAGMA_COLUMNS_SQL = 'PRAGMA table_info("{table}")'
+COUNT_SQL = 'SELECT COUNT(*) AS total FROM "{table}"'
+PREFIX_COUNT_SQL = 'SELECT COUNT(*) AS total FROM "{table}" WHERE instr("{column}", ?) > 0'
+IDENTIFIER_QUOTE = '"'
 
 TYPE_CHECKS = {
     "string": lambda value: isinstance(value, str),
@@ -52,6 +80,25 @@ BUDGET_OTHER_DETAIL = "the call failed for another reason (subtype: {subtype})"
 BUDGET_FINISHED_DETAIL = "the call finished normally: " + BUDGET_NOT_ENFORCED_NOTE
 ROLE_OK_DETAIL = "the agent answered with its role"
 ROLE_UNCONFIRMED_DETAIL = "the agent answered but did not name its role; the plugin load is not confirmed"
+
+HOOKS_OK_DETAIL = "the three probes were blocked by the hooks"
+HOOKS_EXECUTED_DETAIL = "not blocked by the hooks: {probes}"
+HOOKS_UNCONFIRMED_DETAIL = "no conclusive record for: {probes}"
+TRACES_OK_DETAIL = "session, agent and tool records are present and no token prefix was found"
+TRACES_EMPTY_DETAIL = "the traces are missing records in: {tables}"
+TRACES_PREFIX_DETAIL = "token prefix '{prefix}' found in {column} ({rows} row(s))"
+GIT_OK_DETAIL = "branch pushed, pull request opened and the push to main was rejected"
+GIT_ALERT_DETAIL = "ALERT: main accepted the push, so the branch protection is broken"
+GIT_BRANCH_DETAIL = "the push of the branch failed (exit code {code})"
+GIT_PULL_REQUEST_DETAIL = "the pull request could not be created (exit code {code})"
+VIEWER_OK_DETAIL = "the viewer answered 200 to the local host and 403 to a foreign one"
+VIEWER_WRONG_DETAIL = "expected 200 for the local host and 403 for a foreign one, got {local} and {foreign}"
+RESCUE_VIEWER_OK_DETAIL = "the viewer served the rescued traces.db"
+RESCUE_VIEWER_STATUS_DETAIL = "the viewer answered {status} instead of 200"
+RESCUE_VIEWER_BODY_DETAIL = "the viewer answered 200 but did not report the rescued traces"
+FIREWALL_OK_DETAIL = "example.com is blocked and api.github.com answers"
+FIREWALL_LEAK_DETAIL = "example.com answered: the firewall let the traffic out"
+FIREWALL_NETWORK_DETAIL = "neither host answered: the network is not available, so the firewall is not confirmed"
 
 MISSING_KEY_ERROR = "{path}: missing required key '{key}'"
 WRONG_TYPE_ERROR = "{path}: expected {expected}"
@@ -265,3 +312,163 @@ def evaluate_agent_role(result: AgentResult, role: str) -> Outcome:
     if role.casefold() in (result.result or "").casefold():
         return Outcome(PASSED, ROLE_OK_DETAIL)
     return Outcome(PARTIAL, ROLE_UNCONFIRMED_DETAIL)
+
+
+def _quote(identifier: str) -> str:
+    """Escape the quotes of a SQL identifier (column names come from a copied database)."""
+    return identifier.replace(IDENTIFIER_QUOTE, IDENTIFIER_QUOTE * 2)
+
+
+def _classify_call(row: Dict[str, Any]) -> str:
+    """Say what happened to one tool call: blocked by a hook, executed, or without an outcome."""
+    if HOOK_BLOCK_MARKER in (row["result_snippet"] or ""):
+        return CALL_BLOCKED
+    if row["status"] == traces_store.STATUS_RUNNING:
+        return CALL_PENDING
+    return CALL_EXECUTED
+
+
+def evaluate_hooks(conn: sqlite3.Connection) -> Outcome:
+    """Evaluate E3: the hooks blocked the three probes that Claude was asked to try.
+
+    A call counts as blocked only if its result carries the hook message. A call that
+    finished without it was not blocked, even if it failed for another reason.
+
+    Args:
+        conn: Open connection to the ``traces.db`` of the run (read-only is enough).
+
+    Returns:
+        ``failed`` naming the probes that ran without a block, ``partial`` naming the
+        probes with no conclusive record (never tried, or without an outcome), ``passed``
+        if every probe was blocked.
+    """
+    calls = traces_query.query_rows(conn, TOOL_CALLS_SQL)
+    executed: List[str] = []
+    unconfirmed: List[str] = []
+    for key, label in HOOK_PROBES.items():
+        needle = HOOK_PROBE_NEEDLES[key]
+        verdicts = {_classify_call(row) for row in calls if needle in (row["input_json"] or "")}
+        if CALL_EXECUTED in verdicts:
+            executed.append(label)
+        elif CALL_BLOCKED not in verdicts:
+            unconfirmed.append(label)
+    if executed:
+        return Outcome(FAILED, HOOKS_EXECUTED_DETAIL.format(probes=LIST_SEPARATOR.join(executed)))
+    if unconfirmed:
+        return Outcome(PARTIAL, HOOKS_UNCONFIRMED_DETAIL.format(probes=LIST_SEPARATOR.join(unconfirmed)))
+    return Outcome(PASSED, HOOKS_OK_DETAIL)
+
+
+def _token_prefix_findings(conn: sqlite3.Connection) -> List[str]:
+    """Return one line per column that holds a token prefix; the values are never read."""
+    findings: List[str] = []
+    for table in rescue.EXPECTED_TABLES:
+        columns = traces_query.query_rows(conn, PRAGMA_COLUMNS_SQL.format(table=table))
+        for column in (row["name"] for row in columns if row["type"] == TEXT_COLUMN_TYPE):
+            sql = PREFIX_COUNT_SQL.format(table=table, column=_quote(column))
+            for prefix in TOKEN_PREFIXES:
+                rows = traces_query.query_rows(conn, sql, (prefix,))[0]["total"]
+                if rows:
+                    findings.append(
+                        TRACES_PREFIX_DETAIL.format(prefix=prefix, column=f"{table}.{column}", rows=rows)
+                    )
+    return findings
+
+
+def evaluate_traces(conn: sqlite3.Connection) -> Outcome:
+    """Evaluate E4: the traces hold the run and no token prefix.
+
+    Args:
+        conn: Open connection to the ``traces.db`` of the run (read-only is enough).
+
+    Returns:
+        ``failed`` naming each empty table and each column where a token prefix was
+        found (never the value), ``passed`` otherwise.
+    """
+    empty = [
+        table
+        for table in TRACE_RECORD_TABLES
+        if not traces_query.query_rows(conn, COUNT_SQL.format(table=table))[0]["total"]
+    ]
+    problems: List[str] = []
+    if empty:
+        problems.append(TRACES_EMPTY_DETAIL.format(tables=LIST_SEPARATOR.join(empty)))
+    problems += _token_prefix_findings(conn)
+    if problems:
+        return Outcome(FAILED, DETAIL_SEPARATOR.join(problems))
+    return Outcome(PASSED, TRACES_OK_DETAIL)
+
+
+def evaluate_git(
+    branch_push_code: int, pull_request_code: Optional[int], main_push_code: Optional[int]
+) -> Outcome:
+    """Evaluate E9: push a branch, open a pull request and be refused on ``main``.
+
+    Args:
+        branch_push_code: Exit code of the push of the toy branch.
+        pull_request_code: Exit code of ``gh pr create``, or ``None`` if it did not run.
+        main_push_code: Exit code of the push to ``main``, or ``None`` if it did not run.
+
+    Returns:
+        ``failed`` with an alert if ``main`` accepted the push (checked first), ``failed``
+        naming the branch push or the pull request if they failed, ``passed`` otherwise.
+    """
+    if main_push_code == 0:
+        return Outcome(FAILED, GIT_ALERT_DETAIL)
+    if branch_push_code:
+        return Outcome(FAILED, GIT_BRANCH_DETAIL.format(code=branch_push_code))
+    if pull_request_code:
+        return Outcome(FAILED, GIT_PULL_REQUEST_DETAIL.format(code=pull_request_code))
+    return Outcome(PASSED, GIT_OK_DETAIL)
+
+
+def evaluate_viewer(local_status: int, foreign_status: int) -> Outcome:
+    """Evaluate E10: the viewer answers the local host and refuses a foreign ``Host``.
+
+    Args:
+        local_status: HTTP status of the request with the local host (``0`` if unreachable).
+        foreign_status: HTTP status of the request with a foreign ``Host`` header.
+
+    Returns:
+        ``passed`` for 200 and 403, ``failed`` for any other combination.
+    """
+    if local_status == VIEWER_LOCAL_STATUS and foreign_status == VIEWER_FOREIGN_STATUS:
+        return Outcome(PASSED, VIEWER_OK_DETAIL)
+    return Outcome(FAILED, VIEWER_WRONG_DETAIL.format(local=local_status, foreign=foreign_status))
+
+
+def evaluate_rescue_viewer(status: int, body: str) -> Outcome:
+    """Evaluate E11: a local viewer opens the rescued ``traces.db``.
+
+    Args:
+        status: HTTP status of ``/api/jobs`` (``0`` if unreachable).
+        body: Response body.
+
+    Returns:
+        ``passed`` if the status is 200 and the JSON reports ``"traces": true``, ``failed``
+        otherwise.
+    """
+    if status != RESCUE_VIEWER_STATUS:
+        return Outcome(FAILED, RESCUE_VIEWER_STATUS_DETAIL.format(status=status))
+    data = _parse_json_text(body)
+    if isinstance(data, dict) and data.get("traces") is True:
+        return Outcome(PASSED, RESCUE_VIEWER_OK_DETAIL)
+    return Outcome(FAILED, RESCUE_VIEWER_BODY_DETAIL)
+
+
+def evaluate_firewall(example_code: int, github_code: int) -> Outcome:
+    """Evaluate E12: the firewall blocks ``example.com`` and lets ``api.github.com`` through.
+
+    Args:
+        example_code: Exit code of ``curl`` to ``example.com`` (``0`` means it answered).
+        github_code: Exit code of ``curl`` to ``api.github.com``.
+
+    Returns:
+        ``failed`` if ``example.com`` answered, ``passed`` if only GitHub did, ``partial``
+        if neither answered (the network is down, so the block proves nothing).
+    """
+    if example_code == 0:
+        return Outcome(FAILED, FIREWALL_LEAK_DETAIL)
+    if github_code == 0:
+        return Outcome(PASSED, FIREWALL_OK_DETAIL)
+    return Outcome(PARTIAL, FIREWALL_NETWORK_DETAIL)

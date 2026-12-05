@@ -88,6 +88,7 @@ def exec_args(
     user: Optional[str] = None,
     secret_names: Sequence[str] = (),
     interactive: bool = False,
+    detach: bool = False,
 ) -> List[str]:
     """Build the ``docker exec`` arguments that run a command in the container.
 
@@ -103,6 +104,8 @@ def exec_args(
             ``ALLOWED_SECRET_NAMES`` and must not contain ``=``.
         interactive: Keep stdin open (``-i``) so the caller can pipe input,
             such as the prompt of a ``claude -p`` call.
+        detach: Return as soon as the command starts (``-d``), for a server that keeps
+            running inside the container.
 
     Returns:
         The argument list.
@@ -121,6 +124,8 @@ def exec_args(
     args = ["docker", "exec"]
     if interactive:
         args.append("-i")
+    if detach:
+        args.append("-d")
     if user:
         args += ["-u", user]
     for name in secret_names:

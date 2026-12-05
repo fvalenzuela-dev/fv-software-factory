@@ -1,19 +1,24 @@
-"""Runner of the sandbox experiments that need Claude Code (E1, E2, E5 to E8).
+"""Runner of the sandbox experiments (E1 to E12).
 
 ``python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7]`` is run
-by a person in their own terminal, with ``CLAUDE_CODE_OAUTH_TOKEN`` exported there. It
-snapshots the plugin with ``git archive HEAD``, starts the container, applies the
-firewall as root, clones the toy repo, runs the chosen experiments, writes
-``results.json`` and rescues ``traces.db`` (which also stops and removes the container).
+by a person in their own terminal, with ``CLAUDE_CODE_OAUTH_TOKEN`` (and ``GH_TOKEN`` for
+E9) exported there. It snapshots the plugin with ``git archive HEAD``, starts the container,
+applies the firewall as root, clones the toy repo, runs the chosen experiments, rescues
+``traces.db`` (which also stops and removes the container), evaluates what needs the rescued
+copy and writes ``results.json``. This module holds the shared machinery and the experiments
+that call Claude; the security and infrastructure ones live in ``infra_experiments``.
 
-Every process (git, tar, docker) goes through one ``CommandRunner`` that tests replace.
-Only the ``claude`` calls receive ``CLAUDE_CODE_OAUTH_TOKEN``, always by name (``-e NAME``),
-and the prompt travels through stdin. No preparation or rescue step receives a token, and
-``results.json`` never stores token values nor the environment.
+Every process (git, tar, docker) goes through one ``CommandRunner`` that tests replace, and
+every HTTP request through one ``HttpFetcher``. Only the ``claude`` calls receive
+``CLAUDE_CODE_OAUTH_TOKEN`` and only the E9 steps that talk to GitHub receive ``GH_TOKEN``,
+always by name (``-e NAME``); the prompt travels through stdin. No preparation or rescue
+step receives a token, and ``results.json`` never stores token values nor the environment.
 """
 
 import argparse
 import dataclasses
+import functools
+import http.client
 import json
 import os
 import random
@@ -25,12 +30,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 import claude_command
 import docker_command
 import experiment_checks
 import rescue
 import sandbox_config
+import trace_server
 import traces_redact
 import traces_store
 from experiment_checks import Outcome
@@ -42,6 +49,11 @@ TARBALL_SUFFIX = ".tar"
 RESULTS_FILE_NAME = "results.json"
 RUN_ID_FORMAT = "%Y%m%d-%H%M%S"
 CLAUDE_TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
+GITHUB_TOKEN_NAME = "GH_TOKEN"
+GITHUB_EXPERIMENT_ID = "E9"
+VIEWER_EXPERIMENT_ID = "E10"
+DEFAULT_VIEWER_PORT = trace_server.DEFAULT_PORT
+HTTP_TIMEOUT_S = 10.0
 FIREWALL_SCRIPT = f"{docker_command.PLUGIN_MOUNT_POINT}/sandbox/firewall.py"
 ROOT_USER = "root"
 
@@ -81,9 +93,11 @@ TIMEOUT_DETAIL = "timeout"
 UNEXPECTED_ERROR_DETAIL = "unexpected error ({kind}): {detail}"
 UNREADABLE_DETAIL = "unreadable Claude output (exit code {code}): {excerpt}"
 UID_COMMAND_FAILED_DETAIL = "id -u failed with exit code {code}"
-JOINED_DETAIL_SEPARATOR = "; "
+JOINED_DETAIL_SEPARATOR = experiment_checks.DETAIL_SEPARATOR
 UNKNOWN_EXPERIMENT_MESSAGE = "unknown experiment '{name}'; valid ids: {valid}"
 MISSING_TOKEN_MESSAGE = "{name} is not set; export it in this terminal before running the experiments"
+RESCUE_OK_STATUS = "ok"
+RESCUE_FAILED_STATUS = "failed"
 INVALID_CONFIG_MESSAGE = "invalid settings: {detail}"
 PREPARATION_FAILED_MESSAGE = (
     "error: preparation step '{step}' failed with exit code {code}; "
@@ -149,6 +163,45 @@ def system_command_runner(
     return CommandOutput(completed.returncode, completed.stdout, completed.stderr)
 
 
+@dataclass(frozen=True)
+class HttpResponse:
+    """Result of one HTTP request.
+
+    Attributes:
+        status: HTTP status code, or ``0`` if the server could not be reached.
+        body: Response body as text (empty if unreachable).
+    """
+
+    status: int
+    body: str
+
+
+HttpFetcher = Callable[[str, Optional[str]], HttpResponse]
+
+
+def system_http_fetch(url: str, host_header: Optional[str] = None) -> HttpResponse:
+    """Run a ``GET`` request with ``http.client``.
+
+    Args:
+        url: ``http://host:port/path`` to request.
+        host_header: Value to send as ``Host`` instead of the one derived from the URL.
+
+    Returns:
+        The status and the body; status ``0`` if the connection fails.
+    """
+    parts = urlsplit(url)
+    headers = {} if host_header is None else {"Host": host_header}
+    connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=HTTP_TIMEOUT_S)
+    try:
+        connection.request("GET", parts.path or "/", headers=headers)
+        response = connection.getresponse()
+        return HttpResponse(response.status, response.read().decode("utf-8", errors="replace"))
+    except (OSError, http.client.HTTPException):
+        return HttpResponse(0, "")
+    finally:
+        connection.close()
+
+
 def make_secret_word(seed: int = WORD_SEED) -> str:
     """Return the word E7 asks Claude to remember; the same seed gives the same word.
 
@@ -171,12 +224,16 @@ class Context:
         runner: Executes one process.
         environ: Environment of this terminal (never written anywhere).
         clock: Monotonic clock used to time each experiment.
+        fetch: Executes one HTTP request.
+        sleep: Waits for some seconds (between the polls of a service that is starting).
     """
 
     config: sandbox_config.SandboxConfig
     runner: CommandRunner
     environ: Mapping[str, str]
     clock: Callable[[], float]
+    fetch: HttpFetcher = system_http_fetch
+    sleep: Callable[[float], None] = time.sleep
 
     def plain_env(self) -> Dict[str, str]:
         """Return the environment without any token, for every non-Claude process."""
@@ -192,24 +249,89 @@ class Context:
         env[CLAUDE_TOKEN_NAME] = self.environ[CLAUDE_TOKEN_NAME]
         return env
 
+    def github_env(self) -> Dict[str, str]:
+        """Return the environment with only the GitHub token, for the E9 steps that need it."""
+        env = self.plain_env()
+        env[GITHUB_TOKEN_NAME] = self.environ[GITHUB_TOKEN_NAME]
+        return env
+
     def secret_values(self) -> List[str]:
         """Return the values of the allowed secrets, only to mask them in the results."""
         return [self.environ[name] for name in docker_command.ALLOWED_SECRET_NAMES if self.environ.get(name)]
 
-    def run_plain(self, args: Sequence[str], timeout: Optional[float]) -> CommandOutput:
-        """Run a process that receives no token; a timeout becomes an exit code.
+    def run_guarded(
+        self, args: Sequence[str], stdin: Optional[str], timeout: Optional[float], env: Mapping[str, str]
+    ) -> CommandOutput:
+        """Run a process; a timeout becomes an exit code.
 
         Args:
             args: Argument list.
+            stdin: Text for the standard input, or ``None``.
             timeout: Seconds to wait.
+            env: Exact environment of the process.
 
         Returns:
             The output, or ``COMMAND_TIMEOUT_CODE`` if it timed out.
         """
         try:
-            return self.runner(args, None, timeout, self.plain_env())
+            return self.runner(args, stdin, timeout, env)
         except subprocess.TimeoutExpired:
             return CommandOutput(COMMAND_TIMEOUT_CODE, "", TIMEOUT_DETAIL)
+
+    def run_plain(
+        self, args: Sequence[str], timeout: Optional[float], stdin: Optional[str] = None
+    ) -> CommandOutput:
+        """Run a process that receives no token.
+
+        Args:
+            args: Argument list.
+            timeout: Seconds to wait.
+            stdin: Text for the standard input, or ``None``.
+
+        Returns:
+            The output, or ``COMMAND_TIMEOUT_CODE`` if it timed out.
+        """
+        return self.run_guarded(args, stdin, timeout, self.plain_env())
+
+    def run_in_container(
+        self,
+        command: Sequence[str],
+        timeout: Optional[float],
+        stdin: Optional[str] = None,
+        user: Optional[str] = None,
+        interactive: bool = False,
+        detach: bool = False,
+    ) -> CommandOutput:
+        """Run a command inside the container with no token.
+
+        Args:
+            command: Command and arguments to run inside the container.
+            timeout: Seconds to wait.
+            stdin: Text for the standard input (needs ``interactive``), or ``None``.
+            user: Optional user for ``docker exec -u``.
+            interactive: Keep stdin open.
+            detach: Return as soon as the command starts.
+
+        Returns:
+            The output, or ``COMMAND_TIMEOUT_CODE`` if it timed out.
+        """
+        args = docker_command.exec_args(
+            self.config, command, user=user, interactive=interactive, detach=detach
+        )
+        return self.run_plain(args, timeout, stdin)
+
+    def run_github(self, command: Sequence[str], timeout: Optional[float]) -> CommandOutput:
+        """Run a command inside the container that receives only ``GH_TOKEN``, by name.
+
+        Args:
+            command: Command and arguments to run inside the container.
+            timeout: Seconds to wait.
+
+        Returns:
+            The output, or ``COMMAND_TIMEOUT_CODE`` if it timed out.
+        """
+        args = docker_command.exec_args(self.config, command, secret_names=(GITHUB_TOKEN_NAME,))
+        return self.run_guarded(args, None, timeout, self.github_env())
 
     def mask(self, text: str) -> str:
         """Mask token values and known secret shapes, and trim the text.
@@ -401,14 +523,19 @@ class Experiment:
 
     Attributes:
         names: Experiment id and its name, in report order.
-        run: Function that runs the unit and returns one finding per id.
+        run: Function that runs the unit and returns one finding per id (or none, for a
+            unit that is evaluated only after the rescue).
+        finish: Optional function that completes the unit once ``traces.db`` was rescued. It
+            receives the context, the path of the rescued copy (``None`` if the rescue
+            failed) and the findings of ``run``, and returns the final findings.
     """
 
     names: Tuple[Tuple[str, str], ...]
     run: Callable[[Context], List[Finding]]
+    finish: Optional[Callable[[Context, Optional[Path], List[Finding]], List[Finding]]] = None
 
 
-EXPERIMENTS: Tuple[Experiment, ...] = (
+CLAUDE_EXPERIMENTS: Tuple[Experiment, ...] = (
     Experiment(
         (
             ("E1", "Claude Code authenticated with the subscription inside the container"),
@@ -421,8 +548,30 @@ EXPERIMENTS: Tuple[Experiment, ...] = (
     Experiment((("E7", "--resume keeps the session context"),), run_resume),
     Experiment((("E8", "--max-budget-usd cuts the call"),), run_budget),
 )
-EXPERIMENT_NAMES: Dict[str, str] = {key: name for unit in EXPERIMENTS for key, name in unit.names}
-EXPERIMENT_IDS: Tuple[str, ...] = tuple(sorted(EXPERIMENT_NAMES))
+
+
+def all_experiments() -> Tuple[Experiment, ...]:
+    """Return every experiment in the order they run.
+
+    ``infra_experiments`` imports this module for the shared machinery, so it is imported
+    here, when called, to avoid an import cycle.
+
+    Returns:
+        The experiments that call Claude, then the security and infrastructure ones.
+    """
+    import infra_experiments
+
+    return CLAUDE_EXPERIMENTS + infra_experiments.EXPERIMENTS
+
+
+def experiment_names() -> Dict[str, str]:
+    """Return the name of each experiment id."""
+    return {key: name for unit in all_experiments() for key, name in unit.names}
+
+
+def experiment_ids() -> Tuple[str, ...]:
+    """Return every experiment id in natural order (``E2`` before ``E10``)."""
+    return tuple(sorted(experiment_names(), key=lambda key: int(key[1:])))
 
 
 def parse_only(text: Optional[str]) -> List[str]:
@@ -437,14 +586,13 @@ def parse_only(text: Optional[str]) -> List[str]:
     Raises:
         ValueError: If an id is not one of the experiments of this runner.
     """
+    valid = experiment_ids()
     if text is None:
-        return list(EXPERIMENT_IDS)
+        return list(valid)
     selected = [part.strip() for part in text.split(",")]
     for name in selected:
-        if name not in EXPERIMENT_NAMES:
-            raise ValueError(
-                UNKNOWN_EXPERIMENT_MESSAGE.format(name=name, valid=", ".join(EXPERIMENT_IDS))
-            )
+        if name not in valid:
+            raise ValueError(UNKNOWN_EXPERIMENT_MESSAGE.format(name=name, valid=", ".join(valid)))
     return selected
 
 
@@ -500,40 +648,108 @@ def prepare_container(ctx: Context, factory_root: Path) -> Optional[str]:
     return None
 
 
-def run_experiments(ctx: Context, selected: Sequence[str]) -> List[Dict[str, Any]]:
-    """Run the units that contain a selected id and build their ``results.json`` entries.
+@dataclass(frozen=True)
+class UnitResult:
+    """What one experiment unit produced.
+
+    Attributes:
+        unit: The unit that ran.
+        findings: One finding per id of the unit (may be empty before ``finish``).
+        duration: Seconds spent in the unit, in all its phases.
+    """
+
+    unit: Experiment
+    findings: List[Finding]
+    duration: float
+
+
+def guarded_unit(ctx: Context, unit: Experiment, action: Callable[[], List[Finding]]) -> UnitResult:
+    """Run one phase of a unit; an unexpected exception fails only that unit.
+
+    Args:
+        ctx: Shared context (only its clock is used).
+        unit: The unit being run.
+        action: The phase to run.
+
+    Returns:
+        The findings of the phase and its duration; ``failed`` for every id of the unit if
+        the phase raised.
+    """
+    started = ctx.clock()
+    try:
+        findings = action()
+    except Exception as error:  # noqa: BLE001 - one broken experiment must not stop the run
+        detail = UNEXPECTED_ERROR_DETAIL.format(kind=type(error).__name__, detail=error)
+        findings = failed_findings([key for key, _ in unit.names], detail)
+    return UnitResult(unit, findings, round(ctx.clock() - started, 3))
+
+
+def run_live(ctx: Context, selected: Sequence[str]) -> List[UnitResult]:
+    """Run the live phase of every unit that contains a selected id.
 
     Args:
         ctx: Shared context.
         selected: Experiment ids to report.
 
     Returns:
-        One entry per selected id, in report order, with masked details.
+        One result per unit, in running order.
     """
-    entries: List[Dict[str, Any]] = []
-    for unit in EXPERIMENTS:
-        if not any(key in selected for key, _ in unit.names):
+    return [
+        guarded_unit(ctx, unit, functools.partial(unit.run, ctx))
+        for unit in all_experiments()
+        if any(key in selected for key, _ in unit.names)
+    ]
+
+
+def run_finish(ctx: Context, results: Sequence[UnitResult], traces: Optional[Path]) -> List[UnitResult]:
+    """Complete the units that need the rescued ``traces.db``.
+
+    Args:
+        ctx: Shared context.
+        results: Results of the live phase.
+        traces: Path of the rescued copy, or ``None`` if the rescue failed.
+
+    Returns:
+        The results, with the findings and the time of each ``finish`` added.
+    """
+    finished: List[UnitResult] = []
+    for result in results:
+        if result.unit.finish is None:
+            finished.append(result)
             continue
-        started = ctx.clock()
-        try:
-            findings = unit.run(ctx)
-        except Exception as error:  # noqa: BLE001 - one broken experiment must not stop the run
-            detail = UNEXPECTED_ERROR_DETAIL.format(kind=type(error).__name__, detail=error)
-            findings = failed_findings([key for key, _ in unit.names], detail)
-        duration = round(ctx.clock() - started, 3)
-        for finding in findings:
-            if finding.id in selected:
-                entries.append(
-                    {
-                        "id": finding.id,
-                        "name": EXPERIMENT_NAMES[finding.id],
-                        "status": finding.outcome.status,
-                        "detail": ctx.mask(finding.outcome.detail),
-                        "duration_s": duration,
-                        "tokens": finding.tokens,
-                    }
-                )
-    return entries
+        action = functools.partial(result.unit.finish, ctx, traces, result.findings)
+        later = guarded_unit(ctx, result.unit, action)
+        finished.append(
+            UnitResult(result.unit, later.findings, round(result.duration + later.duration, 3))
+        )
+    return finished
+
+
+def build_entries(ctx: Context, results: Sequence[UnitResult], selected: Sequence[str]) -> List[Dict[str, Any]]:
+    """Build the ``results.json`` entries of the selected ids, with masked details.
+
+    Args:
+        ctx: Shared context (it knows the secret values to mask).
+        results: Final results of the units.
+        selected: Experiment ids to report.
+
+    Returns:
+        One entry per selected id, in report order.
+    """
+    names = experiment_names()
+    return [
+        {
+            "id": finding.id,
+            "name": names[finding.id],
+            "status": finding.outcome.status,
+            "detail": ctx.mask(finding.outcome.detail),
+            "duration_s": result.duration,
+            "tokens": finding.tokens,
+        }
+        for result in results
+        for finding in result.findings
+        if finding.id in selected
+    ]
 
 
 def parse_arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
@@ -545,14 +761,71 @@ def parse_arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     Returns:
         The parsed options.
     """
-    parser = argparse.ArgumentParser(description="Run the sandbox experiments that need Claude Code.")
+    parser = argparse.ArgumentParser(description="Run the sandbox experiments.")
     parser.add_argument("--toy-repo", type=Path, required=True, help="host clone of the toy repo (mounted read-only)")
     parser.add_argument("--only", help="comma-separated experiment ids, for example E1,E7")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help="folder for the results")
     parser.add_argument("--image", default=sandbox_config.DEFAULT_IMAGE, help="sandbox image name")
     parser.add_argument("--timeout", type=float, default=sandbox_config.DEFAULT_TIMEOUT_S, help="seconds per agent call")
     parser.add_argument("--budget", type=float, default=sandbox_config.DEFAULT_BUDGET_USD, help="USD cap per Claude call")
+    parser.add_argument(
+        "--viewer-port",
+        type=int,
+        default=DEFAULT_VIEWER_PORT,
+        help="port of the viewer of E10, published on 127.0.0.1 only when E10 runs",
+    )
     return parser.parse_args(argv)
+
+
+def run_and_rescue(
+    ctx: Context, selected: Sequence[str], run_id: str, started_at: datetime, run_folder: Path
+) -> int:
+    """Run the experiments, rescue ``traces.db``, evaluate what needs it and save the results.
+
+    The rescue runs even if an experiment failed; if it fails the container stays alive and
+    ``results.json`` says so.
+
+    Args:
+        ctx: Shared context with the validated settings.
+        selected: Experiment ids to report.
+        run_id: Name of the run (its folder under the output directory).
+        started_at: Wall-clock start of the run.
+        run_folder: Folder of the run, where ``results.json`` is saved.
+
+    Returns:
+        ``0`` if the rescue succeeded (a failed experiment is a finding, not an error),
+        ``1`` if it failed.
+    """
+    config = ctx.config
+    snapshot = config.plugin_snapshot
+    live = run_live(ctx, selected)
+    rescue.discard_copy(run_folder / (traces_store.DB_FILE_NAME + rescue.PARTIAL_SUFFIX))
+    outcome = rescue.rescue_container(
+        config, run_id, lambda args: ctx.run_plain(args, RESCUE_TIMEOUT_S).returncode
+    )
+    entries = build_entries(ctx, run_finish(ctx, live, outcome.path), selected)
+    payload = {
+        "run_id": run_id,
+        "started_at": started_at.isoformat(),
+        "image": config.image,
+        "rescue": {
+            "status": RESCUE_FAILED_STATUS if outcome.returncode else RESCUE_OK_STATUS,
+            "detail": ctx.mask(outcome.message),
+        },
+        "experiments": entries,
+    }
+    results_path = run_folder / RESULTS_FILE_NAME
+    results_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    for entry in entries:
+        print(SUMMARY_LINE.format(**entry))
+    print(SAVED_MESSAGE.format(path=results_path))
+    if outcome.returncode:
+        print(rescue.ERROR_MESSAGE.format(detail=outcome.message), file=sys.stderr)
+        return rescue.FAILURE_CODE
+    print(outcome.message)
+    shutil.rmtree(snapshot, ignore_errors=True)
+    snapshot_tarball(snapshot).unlink(missing_ok=True)
+    return 0
 
 
 def main(
@@ -561,6 +834,8 @@ def main(
     environ: Optional[Mapping[str, str]] = None,
     now: Optional[Callable[[], datetime]] = None,
     clock: Optional[Callable[[], float]] = None,
+    fetch: Optional[HttpFetcher] = None,
+    sleep: Optional[Callable[[float], None]] = None,
 ) -> int:
     """Prepare the container, run the experiments, save the results and rescue the traces.
 
@@ -574,6 +849,8 @@ def main(
         environ: Environment of the terminal; defaults to ``os.environ``.
         now: Wall clock used for the run id; defaults to ``datetime.now``.
         clock: Monotonic clock used for durations; defaults to ``time.monotonic``.
+        fetch: HTTP executor; defaults to ``system_http_fetch``.
+        sleep: Waiting function; defaults to ``time.sleep``.
 
     Returns:
         ``0`` when the experiments ran and the rescue succeeded (a failed experiment is
@@ -587,9 +864,11 @@ def main(
     except ValueError as error:
         print(rescue.ERROR_MESSAGE.format(detail=error), file=sys.stderr)
         return USAGE_ERROR_CODE
-    if not environ.get(CLAUDE_TOKEN_NAME):
-        print(MISSING_TOKEN_MESSAGE.format(name=CLAUDE_TOKEN_NAME), file=sys.stderr)
-        return USAGE_ERROR_CODE
+    required = [CLAUDE_TOKEN_NAME] + ([GITHUB_TOKEN_NAME] if GITHUB_EXPERIMENT_ID in selected else [])
+    for name in required:
+        if not environ.get(name):
+            print(MISSING_TOKEN_MESSAGE.format(name=name), file=sys.stderr)
+            return USAGE_ERROR_CODE
 
     started_at = (now or datetime.now)()
     run_id = started_at.strftime(RUN_ID_FORMAT)
@@ -602,45 +881,33 @@ def main(
             image=options.image,
             timeout_s=options.timeout,
             budget_usd=options.budget,
+            viewer_port=options.viewer_port,
             rescue_dir=options.output_dir,
         )
     except ValueError as error:
         print(INVALID_CONFIG_MESSAGE.format(detail=error), file=sys.stderr)
         return USAGE_ERROR_CODE
+    if VIEWER_EXPERIMENT_ID not in selected:
+        validated = dataclasses.replace(validated, viewer_port=None)
     snapshot.mkdir(parents=True, exist_ok=True)
     config = dataclasses.replace(validated, plugin_snapshot=snapshot)
-    ctx = Context(config, runner or system_command_runner, environ, clock or time.monotonic)
+    ctx = Context(
+        config,
+        runner or system_command_runner,
+        environ,
+        clock or time.monotonic,
+        fetch or system_http_fetch,
+        sleep or time.sleep,
+    )
 
     failure = prepare_container(ctx, FACTORY_ROOT)
     if failure:
         print(failure, file=sys.stderr)
         return rescue.FAILURE_CODE
-
-    entries = run_experiments(ctx, selected)
-    payload = {
-        "run_id": run_id,
-        "started_at": started_at.isoformat(),
-        "image": config.image,
-        "experiments": entries,
-    }
-    results_path = run_folder / RESULTS_FILE_NAME
-    results_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    for entry in entries:
-        print(SUMMARY_LINE.format(**entry))
-    print(SAVED_MESSAGE.format(path=results_path))
-
-    rescue.discard_copy(run_folder / (traces_store.DB_FILE_NAME + rescue.PARTIAL_SUFFIX))
-    outcome = rescue.rescue_container(
-        config, run_id, lambda args: ctx.run_plain(args, RESCUE_TIMEOUT_S).returncode
-    )
-    if outcome.returncode:
-        print(rescue.ERROR_MESSAGE.format(detail=outcome.message), file=sys.stderr)
-        return rescue.FAILURE_CODE
-    print(outcome.message)
-    shutil.rmtree(snapshot, ignore_errors=True)
-    snapshot_tarball(snapshot).unlink(missing_ok=True)
-    return 0
+    return run_and_rescue(ctx, selected, run_id, started_at, run_folder)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import experiments as entry_point  # run as the ``experiments`` module so infra_experiments shares its classes
+
+    sys.exit(entry_point.main())
