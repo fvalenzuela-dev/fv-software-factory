@@ -1,0 +1,136 @@
+"""Structural tests of the sandbox Dockerfile, its ignore file and the plugin manifest."""
+
+import json
+import re
+from pathlib import Path
+from typing import List
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DOCKERFILE = REPO_ROOT / "sandbox" / "Dockerfile"
+DOCKERIGNORE = REPO_ROOT / "sandbox" / ".dockerignore"
+MANIFEST = REPO_ROOT / ".claude-plugin" / "plugin.json"
+
+PRIVILEGED_USERS = ("root", "0")
+SECRET_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
+CLAUDE_CODE_VERSION = "2.1.337"
+CLAUDE_PACKAGE = "@anthropic-ai/claude-code"
+REQUIRED_PACKAGES = ("git", "sqlite3", "gh", "iptables", "coreutils")
+FORBIDDEN_PACKAGE = "sudo"
+FACTORY_UID = "1000"
+PLUGIN_NAME = "harness"
+FLOATING_TAG = "latest"
+FROM_PATTERN = re.compile(r"^FROM\s+(\S+)", re.IGNORECASE)
+WORD_BOUNDARY = r"(?<![A-Za-z0-9_-]){word}(?![A-Za-z0-9_-])"
+
+
+def read_artifact(path: Path) -> str:
+    """Return the text of ``path`` after asserting the stage created it."""
+    assert path.is_file(), f"missing file: {path.relative_to(REPO_ROOT)}"
+    return path.read_text(encoding="utf-8")
+
+
+def instructions() -> List[str]:
+    """Return the Dockerfile instructions with continuation lines joined and comments dropped."""
+    joined = read_artifact(DOCKERFILE).replace("\\\n", " ")
+    lines = [line.strip() for line in joined.splitlines()]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def instructions_named(name: str) -> List[str]:
+    """Return the instructions whose keyword is ``name`` (case-insensitive)."""
+    return [line for line in instructions() if line.split()[0].upper() == name]
+
+
+def mentions(word: str, text: str) -> bool:
+    """Return whether ``word`` appears in ``text`` as a whole token."""
+    return re.search(WORD_BOUNDARY.format(word=re.escape(word)), text) is not None
+
+
+def test_last_user_is_not_root():
+    users = instructions_named("USER")
+
+    assert users, "the image must set a USER"
+    assert users[-1].split()[1].split(":")[0] not in PRIVILEGED_USERS
+
+
+def test_factory_user_has_uid_1000():
+    text = " ".join(instructions())
+
+    assert f"-u {FACTORY_UID}" in text
+    assert "factory" in text
+
+
+def test_final_user_is_factory():
+    assert instructions_named("USER")[-1].split()[1] == "factory"
+
+
+def test_env_and_arg_never_name_secrets():
+    declared = instructions_named("ENV") + instructions_named("ARG")
+
+    offenders = [
+        line for line in declared if any(word in line.upper() for word in SECRET_WORDS)
+    ]
+
+    assert offenders == []
+
+
+def test_from_uses_a_fixed_tag():
+    sources = [FROM_PATTERN.match(line).group(1) for line in instructions_named("FROM")]
+
+    assert sources
+    for source in sources:
+        assert ":" in source
+        assert source.split(":")[1] != FLOATING_TAG
+
+
+def test_claude_code_is_installed_with_the_pinned_version():
+    installs = [line for line in instructions() if CLAUDE_PACKAGE in line]
+
+    assert installs
+    assert all(f"{CLAUDE_PACKAGE}@{CLAUDE_CODE_VERSION}" in line for line in installs)
+
+
+@pytest.mark.parametrize("package", REQUIRED_PACKAGES)
+def test_required_packages_are_installed(package):
+    installs = " ".join(line for line in instructions() if "install" in line)
+
+    assert mentions(package, installs)
+
+
+def test_python_is_available_from_the_base_image():
+    first_from = instructions_named("FROM")[0]
+
+    assert "python" in first_from
+
+
+def test_sudo_is_not_installed():
+    assert not any(mentions(FORBIDDEN_PACKAGE, line) for line in instructions())
+
+
+def test_no_copy_of_the_whole_build_context_and_no_add_of_urls():
+    copies = instructions_named("COPY")
+    adds = instructions_named("ADD")
+
+    assert not [line for line in copies if line.split()[1] in (".", "./")]
+    assert not [line for line in adds if "://" in line]
+
+
+def test_workdir_and_idle_main_process():
+    assert instructions_named("WORKDIR")[-1].split()[1] == "/workspace"
+    assert "sleep" in instructions()[-1]
+    assert "infinity" in instructions()[-1]
+
+
+def test_dockerignore_excludes_everything_by_default():
+    lines = read_artifact(DOCKERIGNORE).splitlines()
+
+    assert lines[0] == "*"
+
+
+def test_plugin_manifest_is_valid_json_with_name_and_version():
+    manifest = json.loads(read_artifact(MANIFEST))
+
+    assert manifest["name"] == PLUGIN_NAME
+    assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])

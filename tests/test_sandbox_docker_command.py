@@ -240,3 +240,58 @@ def test_remove_args_targets_the_container(dirs):
     config = make_config(dirs)
 
     assert docker_command.remove_args(config) == ["docker", "rm", config.container_name]
+
+
+def test_clone_args_clones_src_as_factory_with_safe_directory_only_for_src(dirs):
+    config = make_config(dirs)
+
+    clone, _ = docker_command.clone_args(config)
+
+    assert clone == [
+        "docker",
+        "exec",
+        "-u",
+        "factory",
+        config.container_name,
+        "git",
+        "-c",
+        "safe.directory=/src",
+        "clone",
+        "/src",
+        "/workspace/repo",
+    ]
+
+
+def test_clone_args_then_creates_the_harness_folder_as_factory(dirs):
+    config = make_config(dirs)
+
+    _, make_harness = docker_command.clone_args(config)
+
+    assert make_harness == [
+        "docker",
+        "exec",
+        "-u",
+        "factory",
+        config.container_name,
+        "mkdir",
+        "-p",
+        "/workspace/repo/.harness",
+    ]
+
+
+def test_clone_args_are_lists_of_strings_without_tokens_or_root(dirs):
+    commands = docker_command.clone_args(make_config(dirs))
+
+    for command in commands:
+        assert all(isinstance(item, str) for item in command)
+        assert "-e" not in command
+        assert "root" not in command
+        assert not any(name in command for name in TOKEN_NAMES)
+
+
+def test_build_args_builds_the_image_from_the_sandbox_folder(dirs):
+    config = make_config(dirs, image="mi-imagen")
+
+    args = docker_command.build_args(config)
+
+    assert args == ["docker", "build", "-t", "mi-imagen", "sandbox/"]
