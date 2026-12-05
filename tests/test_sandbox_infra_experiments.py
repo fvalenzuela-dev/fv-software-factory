@@ -224,7 +224,8 @@ def test_e4_fails_on_a_token_prefix_without_printing_the_value(tmp_path: Path):
 
     entry = results_by_id(tmp_path)["E4"]
     assert entry["status"] == "failed"
-    assert "ghp_" in entry["detail"]
+    assert "GitHub" in entry["detail"]
+    assert "ghp_" not in entry["detail"]
     assert "secretSUFFIX" not in json.dumps(read_results(tmp_path))
 
 

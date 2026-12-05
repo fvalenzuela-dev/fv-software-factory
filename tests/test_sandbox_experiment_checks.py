@@ -454,15 +454,15 @@ def test_traces_fail_naming_only_the_table_that_is_empty(conn: sqlite3.Connectio
 
 
 @pytest.mark.parametrize(
-    "prefix,fake_value",
+    "provider,prefix,fake_value",
     [
-        ("sk-ant-", "sk-ant-api03-ZZsecretSUFFIX1"),
-        ("ghp_", "ghp_ZZsecretSUFFIX2"),
-        ("github_pat_", "github_pat_ZZsecretSUFFIX3"),
+        ("Anthropic", "sk-ant-", "sk-ant-api03-ZZsecretSUFFIX1"),
+        ("GitHub", "ghp_", "ghp_ZZsecretSUFFIX2"),
+        ("GitHub", "github_pat_", "github_pat_ZZsecretSUFFIX3"),
     ],
 )
-def test_traces_fail_on_a_token_prefix_without_printing_the_value(
-    conn: sqlite3.Connection, prefix: str, fake_value: str
+def test_traces_fail_naming_the_token_provider_without_printing_the_prefix_or_value(
+    conn: sqlite3.Connection, provider: str, prefix: str, fake_value: str
 ):
     seed_healthy(conn)
     traces_store.append_event(
@@ -472,7 +472,8 @@ def test_traces_fail_on_a_token_prefix_without_printing_the_value(
     outcome = experiment_checks.evaluate_traces(conn)
 
     assert outcome.status == experiment_checks.FAILED
-    assert prefix in outcome.detail
+    assert provider in outcome.detail
+    assert prefix not in outcome.detail
     assert "events.detail_json" in outcome.detail
     assert "secretSUFFIX" not in outcome.detail
 
