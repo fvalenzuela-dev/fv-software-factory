@@ -490,6 +490,8 @@ def test_the_snapshot_archive_uses_the_absolute_factory_root_whatever_the_cwd(
 
 
 def test_the_real_git_archive_of_head_includes_the_rescue_script():
+    if not (experiments.FACTORY_ROOT / ".git").exists():
+        pytest.skip("the factory folder is not a git repository, so there is no HEAD to archive")
     result = subprocess.run(
         ["git", "-C", str(experiments.FACTORY_ROOT), "archive", "--format=tar", "HEAD"],
         check=True,

@@ -294,3 +294,11 @@ def test_validate_schema_reports_an_unsupported_schema_type():
 
     assert len(errors) == 1
     assert "null" in errors[0]
+
+
+def test_schema_fails_when_the_text_is_valid_json_but_does_not_match_the_schema():
+    result = make_result(result='{"answer": "ok"}')
+
+    outcome = experiment_checks.evaluate_schema(result, SCHEMA)
+
+    assert outcome.status == experiment_checks.FAILED
