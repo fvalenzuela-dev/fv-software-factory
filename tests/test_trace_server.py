@@ -29,6 +29,32 @@ BOARD_JSON = '{"schema_version": 1, "jobs": []}'
 VERDICT_URL = "/trabajos/%s/veredictos/t1-i1-reviewer.md" % JOB
 NOTE_URL = "/trabajos/%s/notas/20261204T100000Z.md" % JOB
 AGENT_ID = "a-impl"
+ALL_INTERFACES = "0.0.0.0"
+LOOPBACK = "127.0.0.1"
+FOREIGN_HOSTS = ["evil.com", "10.0.0.5", "0.0.0.0", "evil.com:%d", "10.0.0.5:%d", "0.0.0.0:%d", "[::1]:%d"]
+
+
+NOT_FOUND_PATHS = [
+    "/traces.db",
+    "/traces.db-wal",
+    "/traces.db-shm",
+    "/planes/x.md",
+    "/index.html",
+    "/secret.txt",
+    "/../README.md",
+    "/%2e%2e/README.md",
+    "/%2E%2E/README.md",
+    "/trabajos/%s/veredictos/../../board.json" % JOB,
+    "/trabajos/%s/veredictos/%%2e%%2e/%%2e%%2e/board.json" % JOB,
+    "/trabajos/%s/veredictos/..%%2fnotas/20261204T100000Z.md" % JOB,
+    "/trabajos/%s/notas/link.md" % JOB,
+    "/trabajos/%s/notas/inner.md" % JOB,
+    "/trabajos/%s/otro/x.md" % JOB,
+    "/trabajos/%s/notas/missing.md" % JOB,
+    "/trabajos/%s/notas" % JOB,
+    "/trabajos/%s/notas/" % JOB,
+    "/trabajos/..%%2fplanes/notas/x.md",
+]
 
 
 def build_project(tmp_path):
@@ -78,9 +104,9 @@ def project(tmp_path):
 def start_server(project):
     servers = []
 
-    def start():
+    def start(**options):
         root, web = project
-        server = trace_server.create_server(str(root), 0, str(web))
+        server = trace_server.create_server(str(root), 0, str(web), **options)
         thread = threading.Thread(target=server.serve_forever, args=(POLL_INTERVAL,), daemon=True)
         thread.start()
         servers.append(server)
@@ -95,6 +121,12 @@ def start_server(project):
 @pytest.fixture
 def server(start_server):
     return start_server()
+
+
+@pytest.fixture
+def all_server(start_server):
+    """Start a server bound with ``--bind all`` semantics (every interface)."""
+    return start_server(bind="all")
 
 
 @pytest.fixture
@@ -254,30 +286,7 @@ def test_whitelisted_paths_are_served(server, path, body, content_type):
     assert response.getheader("X-Content-Type-Options") == "nosniff"
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/traces.db",
-        "/traces.db-wal",
-        "/traces.db-shm",
-        "/planes/x.md",
-        "/index.html",
-        "/secret.txt",
-        "/../README.md",
-        "/%2e%2e/README.md",
-        "/%2E%2E/README.md",
-        "/trabajos/%s/veredictos/../../board.json" % JOB,
-        "/trabajos/%s/veredictos/%%2e%%2e/%%2e%%2e/board.json" % JOB,
-        "/trabajos/%s/veredictos/..%%2fnotas/20261204T100000Z.md" % JOB,
-        "/trabajos/%s/notas/link.md" % JOB,
-        "/trabajos/%s/notas/inner.md" % JOB,
-        "/trabajos/%s/otro/x.md" % JOB,
-        "/trabajos/%s/notas/missing.md" % JOB,
-        "/trabajos/%s/notas" % JOB,
-        "/trabajos/%s/notas/" % JOB,
-        "/trabajos/..%%2fplanes/notas/x.md",
-    ],
-)
+@pytest.mark.parametrize("path", NOT_FOUND_PATHS)
 def test_everything_else_is_not_found(server, path):
     status, _, body = get(server, path)
 
@@ -458,6 +467,72 @@ def test_main_serves_until_interrupted(project, monkeypatch):
     assert served[0][0] == "127.0.0.1"
 
 
+def test_main_binds_to_loopback_by_default_without_a_warning(project, monkeypatch, capsys):
+    root, _ = project
+    served = []
+    monkeypatch.setattr(trace_server.ThreadingHTTPServer, "serve_forever", lambda self: served.append(self.server_address))
+
+    trace_server.main(["--root", str(root), "--port", "0", "--bind", "loopback"])
+
+    assert served[0][0] == LOOPBACK
+    assert capsys.readouterr().err == ""
+
+
+def test_main_bind_all_listens_on_every_interface_and_warns_on_stderr(project, monkeypatch, capsys):
+    root, _ = project
+    served = []
+    monkeypatch.setattr(trace_server.ThreadingHTTPServer, "serve_forever", lambda self: served.append(self.server_address))
+
+    exit_code = trace_server.main(["--root", str(root), "--port", "0", "--bind", "all"])
+
+    assert exit_code == 0
+    assert served[0][0] == ALL_INTERFACES
+    captured = capsys.readouterr()
+    assert trace_server.BIND_ALL_WARNING in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("value", ["10.0.0.5", "0.0.0.0", "127.0.0.1", "ALL", ""])
+def test_main_rejects_any_bind_value_that_is_not_a_mode(project, value, capsys):
+    root, _ = project
+
+    with pytest.raises(SystemExit) as stop:
+        trace_server.main(["--root", str(root), "--port", "0", "--bind", value])
+
+    assert stop.value.code == 2
+    assert "--bind: invalid choice" in capsys.readouterr().err
+
+
+def test_create_server_rejects_an_unknown_bind_mode(project):
+    root, _ = project
+
+    with pytest.raises(ValueError, match="10.0.0.5"):
+        trace_server.create_server(str(root), 0, bind="10.0.0.5")
+
+
+def test_create_server_binds_to_loopback_by_default(project):
+    root, _ = project
+    server = trace_server.create_server(str(root), 0)
+    try:
+        assert server.server_address[0] == LOOPBACK
+    finally:
+        server.server_close()
+
+
+def test_main_reports_the_address_it_could_not_bind_with_bind_all(project, capsys):
+    root, _ = project
+    first = trace_server.create_server(str(root), 0, bind="all")
+    try:
+        port = first.server_address[1]
+
+        exit_code = trace_server.main(["--root", str(root), "--port", str(port), "--bind", "all"])
+
+        assert exit_code == 2
+        assert "Cannot listen on %s:%d" % (ALL_INTERFACES, port) in capsys.readouterr().err
+    finally:
+        first.server_close()
+
+
 def test_main_reports_a_port_in_use(project, capsys):
     root, _ = project
     first = trace_server.create_server(str(root), 0)
@@ -583,3 +658,70 @@ def test_a_payload_that_cannot_be_serialized_returns_500(seeded_server, monkeypa
 
     assert status == SERVER_ERROR
     assert json.loads(body.decode("utf-8")) == {"error": trace_server.INTERNAL_ERROR_MESSAGE}
+
+
+def test_bind_all_listens_on_every_interface(all_server):
+    assert all_server.server_address[0] == ALL_INTERFACES
+
+
+@pytest.mark.parametrize("host", FOREIGN_HOSTS)
+def test_bind_all_keeps_forbidding_a_foreign_host(all_server, host):
+    port = all_server.server_address[1]
+
+    status, _, body = get(all_server, "/board.json", headers={"Host": host.replace("%d", str(port))})
+
+    assert status == FORBIDDEN
+    assert b"schema_version" not in body
+
+
+@pytest.mark.parametrize("name", ["127.0.0.1", "localhost"])
+def test_bind_all_keeps_accepting_the_loopback_host_of_the_published_port(all_server, name):
+    port = all_server.server_address[1]
+
+    status, _, body = get(all_server, "/board.json", headers={"Host": "%s:%d" % (name, port)})
+
+    assert status == OK
+    assert body.decode("utf-8") == BOARD_JSON
+
+
+@pytest.mark.parametrize("path", NOT_FOUND_PATHS)
+def test_bind_all_keeps_the_same_whitelist(all_server, path):
+    status, _, body = get(all_server, path)
+
+    assert status == NOT_FOUND
+    assert b"secret" not in body
+
+
+@pytest.mark.parametrize(
+    "path, content_type",
+    [("/", "text/html; charset=utf-8"), ("/traces.js", "application/javascript; charset=utf-8"), (VERDICT_URL, "text/markdown; charset=utf-8")],
+)
+def test_bind_all_keeps_serving_the_whitelisted_files(all_server, path, content_type):
+    status, response, _ = get(all_server, path)
+
+    assert status == OK
+    assert response.getheader("Content-Type") == content_type
+
+
+def test_bind_all_keeps_the_api_and_the_read_only_database(project, start_server):
+    seed_traces(project[0])
+    server = start_server(bind="all")
+
+    status, _, payload = get_json(server, "/api/jobs")
+
+    assert status == OK
+    assert payload["traces"] is True
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "HEAD"])
+def test_bind_all_keeps_allowing_only_get(all_server, method):
+    status, response, _ = get(all_server, "/api/jobs", method=method)
+
+    assert status == METHOD_NOT_ALLOWED
+    assert response.getheader("Allow") == "GET"
+
+
+def test_bind_all_keeps_the_forbidden_host_ahead_of_the_method(all_server):
+    status, _, _ = get(all_server, "/api/jobs", method="POST", headers={"Host": "evil.com"})
+
+    assert status == FORBIDDEN
