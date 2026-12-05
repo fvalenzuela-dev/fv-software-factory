@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`), la imagen (`sandbox/Dockerfile`) y el rescate de `traces.db` (`sandbox/rescue.py`). Pendiente: visor.
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`), la imagen (`sandbox/Dockerfile`) y el rescate de `traces.db` (`sandbox/rescue.py`) y el visor accesible desde el contenedor (`board/trace_server.py --bind all`).
 
 ### Imagen base y quién corre los experimentos
 
@@ -82,6 +82,15 @@ Decisiones:
 - **Verificación antes de cerrar:** la copia llega como `traces.db.partial` y solo se renombra a `traces.db` si `PRAGMA integrity_check` devuelve `ok` y están las tablas de `traces_store` (`sessions`, `agents`, `tool_calls`, `events`; salen del propio esquema).
 - **Si algo falla:** el backup, `docker cp` o la verificación fallan → el contenedor **no** se detiene ni se elimina, queda vivo para inspeccionarlo, y `rescue_container` devuelve un código distinto de 0 con un mensaje. Si ya existe un rescate con el mismo `run_id` no se sobrescribe (error sin tocar Docker). Solo tras un rescate verificado se ejecutan `docker stop` y `docker rm`, en ese orden.
 - **`run_id`:** nombre simple (letras, números, `_`, `.`, `-`; no vacío, sin `/`, espacios ni `..`, ni comienzo con `-`); cualquier otro valor lanza `ValueError`.
+
+### Visor
+
+El visor del tablero (`board/trace_server.py`) escucha por defecto solo en `127.0.0.1`, y dentro de un contenedor eso no es alcanzable desde el host aunque se publique el puerto. Para el sandbox existe la opción `--bind loopback|all` (por defecto `loopback`; ningún otro valor, nunca una dirección libre):
+
+- **Dentro del contenedor:** `python3 -I -u /factory/board/trace_server.py --root /workspace/repo --port <P> --bind all` (como `factory`). Con `all` escucha en `0.0.0.0` e imprime un aviso en `stderr`.
+- **Puerto publicado:** `run_args` publica `127.0.0.1:<P>:<P>` (mismo puerto dentro y fuera), de modo que el visor solo se alcanza desde el `127.0.0.1` del host y el navegador envía `Host: 127.0.0.1:<P>`.
+- **Qué no cambia con `all`:** el chequeo de `Host` (solo `127.0.0.1:<P>` o `localhost:<P>`, si no `403`), la lista blanca de rutas (`/traces.db*`, `planes/` y el resto dan `404`), el solo `GET` y la base abierta en solo lectura. Las pruebas de `tests/test_trace_server.py` repiten con `all` los casos que ya había con `loopback`.
+- **Uso:** solo dentro del contenedor del sandbox; en el host se sigue usando `/harness:tablero`, que nunca pasa `--bind all`.
 
 ## Experimentos
 

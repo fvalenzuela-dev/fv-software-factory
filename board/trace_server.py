@@ -4,7 +4,8 @@
 It replaces the static ``http.server`` of the first board: a plain file server cannot query
 SQLite and would expose the whole ``.harness`` folder. This server:
 
-* listens only on ``127.0.0.1`` and accepts only ``GET``;
+* listens only on ``127.0.0.1`` (``--bind all`` is an opt-in for the sandbox container: it listens on
+  ``0.0.0.0`` and prints a warning, with the same ``Host`` check and whitelist) and accepts only ``GET``;
 * rejects any ``Host`` header that is not ``127.0.0.1:<port>`` or ``localhost:<port>``
   (protection against DNS rebinding);
 * serves **only** a whitelist of files: the plugin page ``/``, ``/traces.js``, ``/stats.js``,
@@ -35,6 +36,11 @@ import traces_store  # noqa: E402
 
 HOST = "127.0.0.1"
 LOCAL_HOST_NAMES = (HOST, "localhost")
+ALL_INTERFACES_ADDRESS = "0.0.0.0"
+BIND_LOOPBACK = "loopback"
+BIND_ALL = "all"
+BIND_ADDRESSES = {BIND_LOOPBACK: HOST, BIND_ALL: ALL_INTERFACES_ADDRESS}
+DEFAULT_BIND = BIND_LOOPBACK
 DEFAULT_PORT = 8765
 DB_TIMEOUT_SECONDS = 1
 READ_ONLY_URI_TEMPLATE = "file:{path}?mode=ro"
@@ -54,7 +60,12 @@ FORBIDDEN_HOST_MESSAGE = "Host not allowed"
 NOT_FOUND_MESSAGE = "Not found"
 METHOD_NOT_ALLOWED_MESSAGE = "Only GET is allowed"
 INTERNAL_ERROR_MESSAGE = "Internal server error"
-BIND_ERROR_MESSAGE = "Cannot listen on " + HOST + ":{port}: {detail}"
+BIND_ERROR_MESSAGE = "Cannot listen on {address}:{port}: {detail}"
+UNKNOWN_BIND_MESSAGE = "bind must be one of {modes}, got: {value}"
+BIND_ALL_WARNING = (
+    "warning: listening on " + ALL_INTERFACES_ADDRESS + " (every interface); use --bind all only inside the "
+    "sandbox container and publish its port on " + HOST + " of the host"
+)
 
 JSON_TYPE = "application/json; charset=utf-8"
 CONTENT_TYPES = {
@@ -377,21 +388,27 @@ class TraceRequestHandler(BaseHTTPRequestHandler):
         self._send(STATUS_OK, content_type, body)
 
 
-def create_server(root: str, port: int, web_dir: Optional[str] = None) -> ThreadingHTTPServer:
-    """Create the server bound to loopback (not started).
+def create_server(
+    root: str, port: int, web_dir: Optional[str] = None, bind: str = DEFAULT_BIND
+) -> ThreadingHTTPServer:
+    """Create the server (not started), bound to loopback unless ``bind`` says otherwise.
 
     Args:
         root: Project root; the database and the board live in its ``.harness`` folder.
         port: Port to listen on (``0`` picks a free one).
         web_dir: Folder with the plugin web files; the folder of this module by default.
+        bind: ``loopback`` (``127.0.0.1``) or ``all`` (``0.0.0.0``); never a free address.
 
     Returns:
         The server with ``root``, ``harness_dir`` and ``web_dir`` attached for the handler.
 
     Raises:
+        ValueError: If ``bind`` is not one of the two modes.
         OSError: If the port cannot be bound.
     """
-    server = ThreadingHTTPServer((HOST, port), TraceRequestHandler)
+    if bind not in BIND_ADDRESSES:
+        raise ValueError(UNKNOWN_BIND_MESSAGE.format(modes=", ".join(BIND_ADDRESSES), value=bind))
+    server = ThreadingHTTPServer((BIND_ADDRESSES[bind], port), TraceRequestHandler)
     server.root = root
     server.harness_dir = os.path.join(root, traces_store.HARNESS_DIR_NAME)
     server.web_dir = web_dir or BOARD_DIR
@@ -407,12 +424,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Local read-only server of the harness board.")
     parser.add_argument("--root", default=os.getcwd(), help="Project root.")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--bind",
+        choices=tuple(BIND_ADDRESSES),
+        default=DEFAULT_BIND,
+        help="Listen on loopback only (default) or on every interface (sandbox container only).",
+    )
     args = parser.parse_args(argv)
     try:
-        server = create_server(os.path.abspath(args.root), args.port)
+        server = create_server(os.path.abspath(args.root), args.port, bind=args.bind)
     except OSError as error:
-        print(BIND_ERROR_MESSAGE.format(port=args.port, detail=error), file=sys.stderr)
+        print(
+            BIND_ERROR_MESSAGE.format(address=BIND_ADDRESSES[args.bind], port=args.port, detail=error),
+            file=sys.stderr,
+        )
         return EXIT_BIND_ERROR
+    if args.bind == BIND_ALL:
+        print(BIND_ALL_WARNING, file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
