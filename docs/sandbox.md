@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`) y la imagen (`sandbox/Dockerfile`). Pendientes: rescate y visor.
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`), la imagen (`sandbox/Dockerfile`) y el rescate de `traces.db` (`sandbox/rescue.py`). Pendiente: visor.
 
 ### Imagen base y quién corre los experimentos
 
@@ -67,6 +67,21 @@ La imagen `fabrica-sandbox` se construye desde `sandbox/Dockerfile` con el conte
 - **Sin secretos:** ningún `ENV` ni `ARG` nombra tokens, claves ni contraseñas; los tokens llegan solo por `docker exec -e NOMBRE`.
 - **Clonado:** como el montaje de `/src` es de otro dueño, git lo rechazaría. `clone_args` arma dos comandos que corren como `factory`: `git -c safe.directory=/src clone /src /workspace/repo` (la opción vale solo para `/src`, nunca global) y `mkdir -p /workspace/repo/.harness`, porque el hook de trazas solo escribe si el proyecto ya tiene `.harness/`.
 - **Manifiesto del plugin:** `.claude-plugin/plugin.json` declara `name: "harness"` y `version`; `--plugin-dir /factory` lo necesita. El nombre se mantiene para que `settings.json` y `--agent harness:<agente>` sigan valiendo; renombrarlo a `fabrica` es de la Fase 1.
+
+### Rescate
+
+`sandbox/rescue.py` recupera `traces.db` del contenedor antes de cerrarlo. Tiene dos partes:
+
+- **Dentro del contenedor:** `python3 /factory/sandbox/rescue.py backup --src /workspace/repo/.harness/traces.db --dest /tmp/rescue/traces.db`, que corre como `factory` con `docker exec -u factory` (sin tokens).
+- **En el host:** `rescue_container(config, run_id)` corre ese backup, trae la copia con `docker cp` y la deja en `<carpeta de rescate>/<run_id>/traces.db`. Por defecto la carpeta es `<repo del host>/.harness/corridas` (`SandboxConfig.rescue_dir`); `.harness/` está fuera de git.
+
+Decisiones:
+
+- **API de backup de SQLite, no copiar el archivo:** `sqlite3.Connection.backup` es lo que usa `sqlite3 .backup`; hace una copia consistente en línea e incluye lo que todavía está en el WAL (`-wal`), que un `cp` del archivo principal perdería. El origen se abre en solo lectura.
+- **`docker cp`, no un montaje con escritura:** el contenedor nunca recibe un montaje con escritura del host (decisión de la sección "Montajes y capacidades"); el host trae la copia por su cuenta.
+- **Verificación antes de cerrar:** la copia llega como `traces.db.partial` y solo se renombra a `traces.db` si `PRAGMA integrity_check` devuelve `ok` y están las tablas de `traces_store` (`sessions`, `agents`, `tool_calls`, `events`; salen del propio esquema).
+- **Si algo falla:** el backup, `docker cp` o la verificación fallan → el contenedor **no** se detiene ni se elimina, queda vivo para inspeccionarlo, y `rescue_container` devuelve un código distinto de 0 con un mensaje. Si ya existe un rescate con el mismo `run_id` no se sobrescribe (error sin tocar Docker). Solo tras un rescate verificado se ejecutan `docker stop` y `docker rm`, en ese orden.
+- **`run_id`:** nombre simple (letras, números, `_`, `.`, `-`; no vacío, sin `/`, espacios ni `..`, ni comienzo con `-`); cualquier otro valor lanza `ValueError`.
 
 ## Experimentos
 
