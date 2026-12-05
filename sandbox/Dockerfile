@@ -23,6 +23,9 @@ RUN npm install -g @anthropic-ai/claude-code@2.1.337 \
 # Test runner for the toy project.
 RUN pip install --no-cache-dir "pytest>=7"
 
+# Drop the setuid and setgid bits of every file so nothing can raise privileges.
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+
 # Unprivileged user (uid 1000) that owns the working folder.
 RUN useradd -u 1000 -m -s /bin/bash factory \
     && mkdir -p /workspace \

@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`) el cortafuegos (`sandbox/firewall.py`) y la imagen (`sandbox/Dockerfile`). Pendientes: rescate y visor.
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`), la llamada a Claude (`sandbox/claude_command.py`), el cortafuegos (`sandbox/firewall.py`) y la imagen (`sandbox/Dockerfile`). Pendientes: rescate y visor.
 
 ### Imagen base y quién corre los experimentos
 
@@ -61,7 +61,7 @@ El cortafuegos (`sandbox/firewall.py`) se ejecuta como root con `docker exec -u 
 La imagen `fabrica-sandbox` se construye desde `sandbox/Dockerfile` con el contexto `sandbox/` y nada más: `sandbox/.dockerignore` excluye todo salvo el propio `Dockerfile`, así que ningún archivo del repo (secretos, trazas, `.venv`) entra al contexto. Se construye con `docker build -t fabrica-sandbox sandbox/` (`build_args` arma esa misma llamada).
 
 - **Base:** `python:3.15-slim` (etiqueta fija, nunca `latest`). No se pudo comprobar que la etiqueta exista porque Docker no estaba corriendo al escribir la imagen; si falla el `docker build` por eso, se usa la última versión estable de Python con etiqueta fija y se anota aquí.
-- **Paquetes:** `git`, `sqlite3`, `iptables` y `coreutils` (`timeout`) de Debian; `nodejs` y `npm` para instalar Claude Code; `gh` desde el repositorio apt oficial de GitHub; `pytest` para el juguete. **No se instala `sudo`** ni se agregan binarios con capacidades de archivo, de modo que `NET_ADMIN` solo sirve para quien entra como root con `docker exec -u root` (el cortafuegos).
+- **Paquetes:** `git`, `sqlite3`, `iptables` y `coreutils` (`timeout`) de Debian; `nodejs` y `npm` para instalar Claude Code; `gh` desde el repositorio apt oficial de GitHub; `pytest` para el juguete. **No se instala `sudo`** ni se agregan binarios con capacidades de archivo, de modo que `NET_ADMIN` solo sirve para quien entra como root con `docker exec -u root` (el cortafuegos). Además, el `Dockerfile` quita los bits setuid y setgid de todos los archivos (`find / -xdev -perm /6000 -type f -exec chmod a-s {} +`) antes del `USER` final; esa garantía también depende de `--security-opt no-new-privileges` en `docker run`, que impide ganar privilegios aunque quedara algún binario con esos bits.
 - **Claude Code:** `npm install -g @anthropic-ai/claude-code@2.1.337`, versión fija.
 - **Usuario:** `factory` (uid 1000) es el `USER` final; `WORKDIR /workspace`. El proceso principal es `sleep infinity`: el lanzador ejecuta todo con `docker exec`.
 - **Sin secretos:** ningún `ENV` ni `ARG` nombra tokens, claves ni contraseñas; los tokens llegan solo por `docker exec -e NOMBRE`.
