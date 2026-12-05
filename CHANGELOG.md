@@ -4,6 +4,9 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Agregado
+- Sandbox de la Fase 0: `sandbox/toy_project/` (contenido del repo de juguete: `slugify` con sus pruebas pytest y `pyproject.toml`) y el esqueleto de `docs/sandbox.md` (decisiones del contenedor, experimentos E1 a E12 pendientes, preguntas de medición y proyecto de juguete). `pytest.ini` suma las pruebas y la ruta del juguete.
+
 ### Cambiado
 - `S-02` (`hooks/scripts/protect_secrets.py`): además de volcar el entorno, el hook bloquea leer por nombre las variables sensibles `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` y `ANTHROPIC_API_KEY` (expansiones `$NOMBRE` y `${NOMBRE…}`, `printenv NOMBRE`, `os.environ`, `getenv` o `process.env` con el nombre, `/proc/<pid>/environ`) y todo `docker inspect`. Pasar la variable solo por nombre (`docker run -e NOMBRE`, `docker exec -e NOMBRE`) sigue permitido. Pruebas nuevas en `tests/test_protect_secrets_env_names.py`.
 

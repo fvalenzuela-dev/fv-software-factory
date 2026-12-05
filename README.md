@@ -67,6 +67,10 @@ El harness bloquea, mediante hooks, el acceso de los agentes a archivos con secr
 
 Requisito: `python3` (3.9 o superior) disponible en el `PATH`.
 
+## Sandbox (Fase 0)
+
+La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`.
+
 ## Instalación
 
 Este repositorio es a la vez el **plugin** (`.claude-plugin/plugin.json`) y su **marketplace** (`.claude-plugin/marketplace.json`). Al instalarlo con scope `user` (el valor por defecto), queda disponible en **todos los proyectos** de esa persona.

@@ -240,3 +240,4 @@ Devuelve un resumen con: hallazgos, archivos relevantes (ruta:línea) y dudas ab
 - Al añadir o modificar un agente, actualiza el catálogo de este archivo.
 - Mantén la documentación al día según `R-09`.
 - Idioma de la documentación y los prompts: **español**.
+- `sandbox/` guarda el código de la Fase 0 (sandbox Docker); su documentación está en [`docs/sandbox.md`](./docs/sandbox.md). `sandbox/toy_project/` es contenido del repo de juguete (`kuroroluzbell/fabrica-juguete`), no parte del harness: sus pruebas corren en la suite de este repo vía `pytest.ini`.

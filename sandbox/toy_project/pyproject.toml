@@ -1,0 +1,9 @@
+[project]
+name = "fabrica-juguete"
+version = "0.1.0"
+description = "Toy project used to exercise the software factory sandbox."
+requires-python = ">=3.15"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
