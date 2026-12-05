@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`) y la llamada a Claude (`sandbox/claude_command.py`). Pendientes: red, imagen, rescate y visor.
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`) la llamada a Claude (`sandbox/claude_command.py`) y el cortafuegos (`sandbox/firewall.py`). Pendientes: imagen, rescate y visor.
 
 ### Imagen base y quién corre los experimentos
 
@@ -43,6 +43,18 @@ Todos los topes son parámetros de `SandboxConfig` con validación; los valores 
 - **El prompt va por stdin, no como argumento:** la CLI es `claude [opciones] [comando] [prompt]`, así que un prompt igual a un subcomando (`install`, `purge`, `update`, `doctor`) podría despacharse como subcomando, y `purge` borra datos. Por stdin además se acepta un prompt que empiece con `-` y no aparece en `ps`. Por eso `claude_args` no recibe el prompt y `exec_args(..., interactive=True)` agrega `-i` (por defecto no lo agrega) para que quien llama lo envíe por la entrada estándar.
 - **Doble tope:** Claude Code no tiene `--max-turns`, así que el gasto se acota con `--max-budget-usd` y el tiempo con un `timeout` interno (con `--kill-after` para matar lo que no responda a la señal). Presupuesto y timeout deben ser números finitos mayores que 0: `inf`, `nan` y booleanos se rechazan, también en `SandboxConfig`. El host espera más (`host_timeout`: timeout interno + `kill-after` + un margen), de modo que el tope interno siempre dispare primero.
 - **Salida:** `parse_result` lee el JSON (`session_id`, `is_error`, `subtype`, tokens de entrada, salida y caché, `total_cost_usd` y salida estructurada). Lo que Claude Code no informa queda en `None`; el costo nunca se estima aquí.
+
+### Red
+
+El cortafuegos (`sandbox/firewall.py`) se ejecuta como root con `docker exec -u root` tras arrancar el contenedor y antes de cualquier agente. Lee `sandbox/allowed_domains.txt` (un dominio por línea, `#` para comentarios), resuelve cada dominio y arma reglas `iptables` / `ip6tables`. Con `--dry-run` solo imprime las reglas y no necesita privilegios: `python3 sandbox/firewall.py --dry-run`.
+
+- **Lista permitida:** `api.anthropic.com`, `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `uploads.github.com`, `pypi.org`, `files.pythonhosted.org` y `registry.npmjs.org`. La lista rechaza comodines (`*.github.com`), IP, esquemas, puertos, espacios, nombres sin punto y duplicados, con un error que nombra la línea; una lista vacía también es un error.
+- **Política:** salida `DROP` por defecto en IPv4 y en IPv6. Se permiten `lo`, las conexiones establecidas o relacionadas, DNS (UDP y TCP 53) y TCP 443 hacia las IP resueltas de la lista. IPv6 de salida queda bloqueado entero (no hay ninguna regla `ACCEPT` en `ip6tables`). La entrada no se toca: el visor responde por conexiones establecidas.
+- **Orden de las reglas:** primero las políticas `DROP` y después las excepciones, de modo que si una regla falla a la mitad el contenedor queda cerrado, no abierto. `apply` se detiene en la primera regla que falla y el script sale con el código de esa regla.
+- **DNS solo hacia el resolutor:** el puerto 53 se abre únicamente hacia los servidores `nameserver` IPv4 de `/etc/resolv.conf` (los IPv6 se ignoran porque su salida está bloqueada), no hacia cualquier destino; así un agente no puede usar un resolutor propio. El riesgo aceptado en la Fase 0 es que las consultas DNS al resolutor permiten exfiltrar datos codificados en nombres de dominio.
+- **Dominios que no resuelven:** se omiten y se informan en `stderr`; si ninguno resuelve no se aplica ninguna regla y el script sale con error.
+- **IP que rotan:** las IP se resuelven una sola vez al iniciar. GitHub y Anthropic usan CDN y sus IP cambian, así que en corridas largas las reglas pueden quedar viejas. En la Fase 3 se evalúa refrescarlas o usar los rangos de `api.github.com/meta`.
+- **Sin argumentos de shell:** cada regla es una lista de argumentos para `subprocess` sin shell, y toda dirección se valida como IPv4 antes de armarla.
 
 ## Experimentos
 

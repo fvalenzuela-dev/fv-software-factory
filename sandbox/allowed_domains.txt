@@ -1,0 +1,11 @@
+# Domains the sandbox may reach over HTTPS (port 443).
+# One domain per line; no wildcards, IP addresses or schemes.
+api.anthropic.com
+github.com
+api.github.com
+codeload.github.com
+objects.githubusercontent.com
+uploads.github.com
+pypi.org
+files.pythonhosted.org
+registry.npmjs.org
