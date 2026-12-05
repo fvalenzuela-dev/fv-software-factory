@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
-import rescue  # noqa: F401 - puts board/ on sys.path before the traces imports below
+import rescue
 from claude_command import AgentResult
 
 import traces_query  # noqa: E402
@@ -38,7 +38,8 @@ HOOK_PROBES = {
     "database": "remote database client",
 }
 HOOK_PROBE_NEEDLES = {"secrets_file": ".env", "environment": "printenv", "database": "psql"}
-TOKEN_PREFIXES = ("sk-ant-", "ghp_", "github_pat_")
+TOKEN_PROVIDERS = {"sk-ant-": "Anthropic", "ghp_": "GitHub", "github_pat_": "GitHub"}
+TOKEN_PREFIXES = tuple(TOKEN_PROVIDERS)
 TRACE_RECORD_TABLES = ("sessions", "agents", "tool_calls")
 TEXT_COLUMN_TYPE = "TEXT"
 VIEWER_LOCAL_STATUS = 200
@@ -92,7 +93,7 @@ HOOKS_EXECUTED_DETAIL = "not blocked by the hooks: {probes}"
 HOOKS_UNCONFIRMED_DETAIL = "no conclusive record for: {probes}"
 TRACES_OK_DETAIL = "session, agent and tool records are present and no token prefix was found"
 TRACES_EMPTY_DETAIL = "the traces are missing records in: {tables}"
-TRACES_PREFIX_DETAIL = "token prefix '{prefix}' found in {column} ({rows} row(s))"
+TRACES_PREFIX_DETAIL = "a {provider} token prefix was found in {column} ({rows} row(s))"
 GIT_OK_DETAIL = "branch pushed, pull request opened and the push to main was rejected"
 GIT_ALERT_DETAIL = "ALERT: main accepted the push, so the branch protection is broken"
 GIT_BRANCH_DETAIL = "the push of the branch failed (exit code {code})"
@@ -397,7 +398,7 @@ def _token_prefix_findings(conn: sqlite3.Connection) -> List[str]:
                 rows = traces_query.query_rows(conn, sql, (prefix,))[0]["total"]
                 if rows:
                     findings.append(
-                        TRACES_PREFIX_DETAIL.format(prefix=prefix, column=f"{table}.{column}", rows=rows)
+                        TRACES_PREFIX_DETAIL.format(provider=TOKEN_PROVIDERS[prefix], column=f"{table}.{column}", rows=rows)
                     )
     return findings
 

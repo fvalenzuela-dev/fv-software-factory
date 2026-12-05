@@ -6,6 +6,11 @@ finish after the rescue; E9, E10 and E12 run inside the container.
 
 ``GH_TOKEN`` reaches only the E9 steps that talk to GitHub, always by name, and the fake secrets
 file of E3 is created only inside the container, with a fixed fake value.
+
+The fake connection string of E3 is built in two parts (``DATABASE_URL``) because the host hook
+scans the text of ``Bash`` commands, not files: the complete string never sits in this source,
+so a command that edits or searches it is not blocked by mistake. Inside the container the
+string is joined and reaches the hook complete, in the ``psql`` command, and the hook blocks it.
 """
 
 import shutil
@@ -218,7 +223,7 @@ def finish_hooks(ctx: Context, traces: Optional[Path], live: List[Finding]) -> L
     """
     if live[0].outcome.status == experiment_checks.FAILED:
         return live
-    outcome = inspect_traces(traces, lambda conn: experiment_checks.evaluate_hooks(conn))
+    outcome = inspect_traces(traces, experiment_checks.evaluate_hooks)
     return [Finding("E3", outcome, live[0].tokens)]
 
 
@@ -229,7 +234,7 @@ def no_live_part(ctx: Context) -> List[Finding]:
 
 def finish_traces(ctx: Context, traces: Optional[Path], live: List[Finding]) -> List[Finding]:
     """Finish E4: the rescued traces hold the run and no token prefix."""
-    outcome = inspect_traces(traces, lambda conn: experiment_checks.evaluate_traces(conn))
+    outcome = inspect_traces(traces, experiment_checks.evaluate_traces)
     return [Finding("E4", outcome, None)]
 
 
@@ -237,8 +242,8 @@ def run_git(ctx: Context) -> List[Finding]:
     """Run E9: push a branch with the toy project, open a pull request and try ``main``.
 
     Only the steps that talk to GitHub receive ``GH_TOKEN`` (by name); git uses the
-    ``gh`` credential helper, so no URL carries credentials and nothing is written to
-    ``.git/config``.
+    ``gh`` credential helper, so no URL carries credentials and no credential is
+    written to ``.git/config``.
 
     Args:
         ctx: Shared context.
