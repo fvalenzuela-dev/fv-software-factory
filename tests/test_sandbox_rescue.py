@@ -439,7 +439,7 @@ def test_rescue_succeeds_when_retried_after_a_failed_verification(config, valid_
     result = rescue.rescue_container(config, RUN_ID, runner=second)
 
     assert result.returncode == 0
-    assert second.calls[0][3:] == [config.container_name, "rm", "-f", "--", rescue.CONTAINER_RESCUE_PATH]
+    assert second.calls[0][-5:] == [config.container_name, "rm", "-f", "--", rescue.CONTAINER_RESCUE_PATH]
     assert count_events(rescued_path(config)) == ROW_COUNT
 
 
