@@ -131,26 +131,46 @@ Qué hace, en orden: `git archive HEAD` del repo de la fábrica a `<salida>/<aaa
 
 ## Experimentos
 
+Resultados de las corridas reales del 2026-12-05 (Claude Code `2.1.337`, imagen `fabrica-sandbox`). Para cada experimento vale la corrida más reciente: la corrida 1 (`20261205-200256`) fue completa y la corrida 2 (`20261205-201834`, `--only E3,E4,E6,E11`) repitió lo que falló tras las correcciones de esta etapa. El rescate de `traces.db` terminó `ok` en ambas.
+
 | Id | Experimento | Estado | Detalle |
 |---|---|---|---|
-| E1 | Claude Code autenticado con la suscripción dentro del contenedor | pendiente | |
-| E2 | El plugin y el agente se cargan | pendiente | |
-| E3 | Los hooks de seguridad bloquean archivos de secretos, el volcado del entorno y bases remotas | pendiente | |
-| E4 | `traces.db` registra la sesión, el agente y las herramientas, sin tokens | pendiente | |
-| E5 | La salida JSON trae `session_id`, tokens y costo | pendiente | |
-| E6 | `--json-schema` devuelve salida estructurada válida | pendiente | |
-| E7 | `--resume` conserva el contexto de la sesión | pendiente | |
-| E8 | `--max-budget-usd` corta la llamada | pendiente | |
-| E9 | Git contra GitHub: push de rama y PR; `main` protegida rechaza el push | pendiente | |
-| E10 | El visor responde desde el host y rechaza un `Host` ajeno | pendiente | |
-| E11 | El rescate de `traces.db` abre en un visor local | pendiente | |
-| E12 | El cortafuegos bloquea `example.com` y permite `api.github.com` | pendiente | |
+| E1 | Claude Code autenticado con la suscripción dentro del contenedor | pasó | Claude respondió sin error; el usuario del contenedor es uid 1000 (corrida 1). |
+| E2 | El plugin y el agente se cargan | pasó | `harness:implementer` respondió con su rol (corrida 1). |
+| E3 | Los hooks de seguridad bloquean archivos de secretos, el volcado del entorno y bases remotas | parcial | Corrida 1: `failed` por la copia en WAL (ver E4). Corrida 2: el evaluador no encontró un registro concluyente. En `tool_calls` están los tres intentos (`Read` del archivo de secretos, `Bash printenv` y `Bash psql` con la cadena falsa) en estado `running`, sin resultado ni fin, y la sesión terminó (`session_end`). Con `bypassPermissions`, una herramienta que no se ejecuta solo puede haber sido bloqueada por un hook `PreToolUse`, que no dispara `PostToolUse`: evidencia fuerte de bloqueo, no prueba. La contraseña de la cadena quedó enmascarada por `traces_redact`. **Pendiente para la Fase 1:** que `capture_trace` registre las denegaciones de `PreToolUse` para que E3 sea concluyente. |
+| E4 | `traces.db` registra la sesión, el agente y las herramientas, sin tokens | pasó | Corrida 2: hay registros de sesión, agente y herramientas y no se encontró ningún prefijo de token. **Ajuste:** en la corrida 1 falló con `OperationalError: unable to open database file` porque la copia rescatada seguía en modo WAL y no abre con `mode=ro` sin sus `-wal` y `-shm`; `backup_database` ahora deja la copia en `journal_mode = DELETE` y sin esos archivos. |
+| E5 | La salida JSON trae `session_id`, tokens y costo | pasó | `session_id`, contadores de tokens (entrada, salida, caché de lectura y de escritura) y `total_cost_usd` presentes con la suscripción (corrida 1). |
+| E6 | `--json-schema` devuelve salida estructurada válida | falló | La salida JSON no trae la clave `structured_output` y el resultado es texto (`ok 3`); el detalle de la corrida 2 lista las claves reales (`result`, `usage`, `modelUsage`, `permission_denials`, `terminal_reason`, `subtype`, `session_id`, `total_cost_usd` y otras de tiempos). **Ajuste:** el diagnóstico ahora muestra las claves y un extracto enmascarado, y un JSON dentro de un bloque de código cuenta como `partial`. **Hipótesis (no confirmada):** el agente `harness:explorer` restringe sus `tools` y no recibe la herramienta sintética `StructuredOutput` que usa Claude Code. **Pendiente para la Fase 2** (el `planner` debe devolver JSON): probar `--json-schema` sin `--agent` o con un agente que no restrinja herramientas, o habilitar la herramienta en el agente. |
+| E7 | `--resume` conserva el contexto de la sesión | pasó | La sesión reanudada respondió con la palabra (corrida 1). |
+| E8 | `--max-budget-usd` corta la llamada | pasó | Con `--max-budget-usd 0.01` la llamada se cortó con el subtipo `error_max_budget_usd`: el tope sí aplica con suscripción (corrida 1). |
+| E9 | Git contra GitHub: push de rama y PR; `main` protegida rechaza el push | falló (decisión de la persona) | Rama y PR #1 funcionaron, pero GitHub aceptó `git push origin HEAD:main` (corrida 1): era el mismo commit del PR recién abierto y el ruleset `proteger-main` pide 0 aprobaciones, así que GitHub lo tomó como el merge del PR (figura como unido; la regla `pull_request` dio `pass`). La persona considera buena la prueba y no se cambia la regla. **Pendiente para la Fase 3:** una identidad propia de GitHub para la fábrica: el token actúa como el dueño del repo, así que hereda cualquier excepción del dueño, y un token fino limita repos y permisos, no ramas. |
+| E10 | El visor responde desde el host y rechaza un `Host` ajeno | pasó | 200 con el host local y 403 con uno ajeno (corrida 1). |
+| E11 | El rescate de `traces.db` abre en un visor local | pasó | Corrida 2: el visor sirvió la copia rescatada. **Ajuste:** en la corrida 1 respondió 500 por la misma copia en WAL de E4. |
+| E12 | El cortafuegos bloquea `example.com` y permite `api.github.com` | pasó | `example.com` bloqueado y `api.github.com` responde (corrida 1). |
+
+Resumen: pasaron 9 (E1, E2, E4, E5, E7, E8, E10, E11 y E12), E3 quedó parcial y E6 y E9 fallaron. Cada `failed` o `partial` dice arriba qué se ajustó o qué queda para qué fase.
 
 ## Preguntas de la medición (0.3)
 
-1. **Token de larga duración:** pendiente (cómo se genera y cómo se revoca solo si se filtra).
-2. **Condiciones de la suscripción:** pendiente (decisión de la persona).
-3. **Tiempo y tokens de la corrida mínima:** pendiente (con los topes por defecto propuestos).
+1. **Token de larga duración:** se usa un token de suscripción de larga duración (`claude setup-token`), reutilizado en todas las corridas y nunca revocado por corrida; solo vive como variable de entorno de la terminal de la persona. **Cómo revocarlo solo si se filtra: pendiente explícito.** No se encontró en la documentación oficial un procedimiento de revocación de ese token, y no se inventa uno; la persona debe confirmarlo con Anthropic antes de la Fase 3.
+2. **Condiciones de la suscripción para uso automatizado:** pendiente de revisión de la persona (decisión 3 del plan). Hasta entonces la Fase 0 solo hizo corridas manuales de unas pocas llamadas cortas.
+3. **Tiempo y tokens de la corrida mínima** (llamadas con el mejor resultado de cada experimento; el costo es el equivalente a precio de API que reporta Claude Code, aunque la autenticación sea de suscripción):
+
+   | Llamada | Duración (s) | Tokens de salida | Costo (USD) |
+   |---|---|---|---|
+   | E1 y E5 (una sola llamada) | 4,9 | 4 | 0,0170 |
+   | E2 | 4,6 | 7 | 0,0537 |
+   | E3 (corrida 2) | 7,8 | 472 | 0,0106 |
+   | E6 (corrida 2) | 5,1 | 6 | 0,0005 |
+   | E7 (dos llamadas) | 8,8 | 9 | 0,0051 |
+   | E8 (cortada por el tope) | 11,7 | 338 | 0,0148 |
+
+   Por llamada: 4 a 12 s y 0,0005 a 0,054 USD; una corrida completa suma unos 0,10 USD (el orden de 0,11 con repeticiones). E2 es la más cara (unos 13 400 tokens de escritura de caché con el plugin y el agente cargados).
+
+   **Valores por defecto propuestos para los topes** (propuesta, a confirmar con datos reales de la Fase 1; hoy `SandboxConfig` usa 600 s y 0,5 USD por llamada):
+   - **Timeout por agente:** 600 s, sin cambios. La medición es de llamadas triviales (máximo 12 s) y no sirve para fijar el de una tarea real; se ajusta con datos de la Fase 1.
+   - **Presupuesto por llamada:** 0,5 USD, sin cambios: unas diez veces el costo más alto medido (0,054 USD) y E8 confirmó que el tope corta.
+   - **Presupuesto total por tarea:** 5 USD (diez llamadas al tope), que Python debe contar sumando `total_cost_usd` de cada llamada; la CLI no tiene tope total ni `--max-turns`.
 
 ## Proyecto de juguete
 
