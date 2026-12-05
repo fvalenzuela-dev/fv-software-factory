@@ -128,3 +128,41 @@ def test_default_container_and_image_names(dirs):
 
     assert config.container_name == sandbox_config.DEFAULT_CONTAINER_NAME
     assert config.image == sandbox_config.DEFAULT_IMAGE
+
+
+def test_relative_paths_are_stored_as_absolute_resolved_paths(dirs, monkeypatch):
+    monkeypatch.chdir(dirs[0].parent)
+
+    config = sandbox_config.SandboxConfig(
+        repo_path=Path("repo"), plugin_snapshot=Path("plugin")
+    )
+
+    assert config.repo_path == dirs[0].resolve()
+    assert config.plugin_snapshot == dirs[1].resolve()
+    assert config.repo_path.is_absolute()
+    assert config.plugin_snapshot.is_absolute()
+
+
+def test_default_rescue_dir_uses_the_resolved_repo_path(dirs, monkeypatch):
+    monkeypatch.chdir(dirs[0].parent)
+
+    config = sandbox_config.SandboxConfig(
+        repo_path=Path("repo"), plugin_snapshot=Path("plugin")
+    )
+
+    assert config.rescue_dir == dirs[0].resolve() / ".harness" / "corridas"
+
+
+@pytest.mark.parametrize(
+    "image", ["", "-leading", "has space", "name=value", "semi;colon", "--privileged"]
+)
+def test_invalid_image_raises(dirs, image):
+    with pytest.raises(ValueError, match="image"):
+        make_config(dirs, image=image)
+
+
+@pytest.mark.parametrize(
+    "image", ["fabrica-sandbox", "registry.local:5000/team/img:1.2", "img@sha256:ab12"]
+)
+def test_valid_image_references_accepted(dirs, image):
+    assert make_config(dirs, image=image).image == image

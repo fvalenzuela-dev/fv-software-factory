@@ -85,6 +85,12 @@ def test_run_args_publishes_viewer_port_on_loopback_only(dirs):
     assert values_after(args, "-p") == ["127.0.0.1:8765:8765"]
 
 
+def test_run_args_viewer_port_follows_the_configured_value(dirs):
+    args = docker_command.run_args(make_config(dirs, viewer_port=9000))
+
+    assert values_after(args, "-p") == ["127.0.0.1:9000:9000"]
+
+
 def test_run_args_without_viewer_publishes_nothing(dirs):
     args = docker_command.run_args(make_config(dirs))
 
@@ -159,6 +165,21 @@ def test_exec_args_adds_user_flag_when_given(dirs):
         "iptables",
         "-L",
     ]
+
+
+@pytest.mark.parametrize("user", ["root", "1000", "app:app", "1000:1000"])
+def test_exec_args_accepts_user_and_group_forms(dirs, user):
+    args = docker_command.exec_args(make_config(dirs), ["true"], user=user)
+
+    assert values_after(args, "-u") == [user]
+
+
+@pytest.mark.parametrize(
+    "bad_user", ["-privileged", "--rm", "a=b", "root;id", "has space", "root:"]
+)
+def test_exec_args_rejects_invalid_user(dirs, bad_user):
+    with pytest.raises(ValueError, match="user"):
+        docker_command.exec_args(make_config(dirs), ["true"], user=bad_user)
 
 
 def test_exec_args_without_user_has_no_user_flag(dirs):
