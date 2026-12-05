@@ -13,6 +13,7 @@ and the prompt travels through stdin. No preparation or rescue step receives a t
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import random
@@ -78,6 +79,7 @@ E6_SCHEMA: Dict[str, Any] = {
 }
 
 TIMEOUT_DETAIL = "timeout"
+UNEXPECTED_ERROR_DETAIL = "unexpected error ({kind}): {detail}"
 UNREADABLE_DETAIL = "unreadable Claude output (exit code {code}): {excerpt}"
 UID_COMMAND_FAILED_DETAIL = "id -u failed with exit code {code}"
 JOINED_DETAIL_SEPARATOR = "; "
@@ -503,7 +505,11 @@ def run_experiments(ctx: Context, selected: Sequence[str]) -> List[Dict[str, Any
         if not any(key in selected for key, _ in unit.names):
             continue
         started = ctx.clock()
-        findings = unit.run(ctx)
+        try:
+            findings = unit.run(ctx)
+        except Exception as error:  # noqa: BLE001 - one broken experiment must not stop the run
+            detail = UNEXPECTED_ERROR_DETAIL.format(kind=type(error).__name__, detail=error)
+            findings = failed_findings([key for key, _ in unit.names], detail)
         duration = round(ctx.clock() - started, 3)
         for finding in findings:
             if finding.id in selected:
@@ -575,11 +581,10 @@ def main(
     run_id = started_at.strftime(RUN_ID_FORMAT)
     run_folder = options.output_dir / run_id
     snapshot = run_folder / SNAPSHOT_DIR_NAME
-    snapshot.mkdir(parents=True, exist_ok=True)
     try:
-        config = sandbox_config.SandboxConfig(
+        validated = sandbox_config.SandboxConfig(
             repo_path=options.toy_repo,
-            plugin_snapshot=snapshot,
+            plugin_snapshot=options.toy_repo,
             image=options.image,
             timeout_s=options.timeout,
             budget_usd=options.budget,
@@ -588,6 +593,8 @@ def main(
     except ValueError as error:
         print(INVALID_CONFIG_MESSAGE.format(detail=error), file=sys.stderr)
         return USAGE_ERROR_CODE
+    snapshot.mkdir(parents=True, exist_ok=True)
+    config = dataclasses.replace(validated, plugin_snapshot=snapshot)
     ctx = Context(config, runner or system_command_runner, environ, clock or time.monotonic)
 
     failure = prepare_container(ctx, FACTORY_ROOT)
