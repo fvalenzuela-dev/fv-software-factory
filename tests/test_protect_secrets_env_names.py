@@ -32,6 +32,8 @@ BLOCKED_COMMANDS = [
     "node -e 'console.log(process.env.GITHUB_TOKEN)'",
     "cat /proc/1/environ",
     "cat /proc/self/environ",
+    "cat /proc/self/task/1/environ",
+    "cat /proc/12/task/34/environ",
     "docker inspect fabrica-x",
     "docker container inspect fabrica-x",
     "docker ps && docker inspect fabrica-x",
