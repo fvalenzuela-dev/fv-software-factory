@@ -23,6 +23,7 @@ RESCUE_SUBDIR = Path(".harness") / "corridas"
 
 MEMORY_PATTERN = re.compile(r"[1-9][0-9]*[mg]")
 CONTAINER_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+IMAGE_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]*")
 
 INVALID_CPUS_MESSAGE = "cpus must be greater than 0 and at most {max_cpus}"
 INVALID_MEMORY_MESSAGE = "memory must look like '512m' or '4g'"
@@ -31,6 +32,7 @@ INVALID_BUDGET_MESSAGE = "budget_usd must be greater than 0"
 INVALID_PORT_MESSAGE = "viewer_port must be between {min_port} and {max_port}"
 INVALID_REPO_MESSAGE = "repo_path must be an existing directory"
 INVALID_PLUGIN_MESSAGE = "plugin_snapshot must be an existing directory"
+INVALID_IMAGE_MESSAGE = "image is not a valid Docker image reference"
 INVALID_CONTAINER_MESSAGE = "container_name is not a valid Docker container name"
 
 
@@ -39,8 +41,10 @@ class SandboxConfig:
     """Settings of one sandbox run.
 
     Attributes:
-        repo_path: Host repository mounted read-only into the container.
-        plugin_snapshot: Host folder with the plugin snapshot, mounted read-only.
+        repo_path: Host repository mounted read-only into the container; stored
+            as an absolute resolved path.
+        plugin_snapshot: Host folder with the plugin snapshot, mounted
+            read-only; stored as an absolute resolved path.
         image: Name of the built sandbox image.
         container_name: Name given to the container.
         cpus: CPU limit for the container.
@@ -81,13 +85,17 @@ class SandboxConfig:
             raise ValueError(
                 INVALID_PORT_MESSAGE.format(min_port=MIN_PORT, max_port=MAX_PORT)
             )
-        if not Path(self.repo_path).is_dir():
+        repo_path = Path(self.repo_path).resolve()
+        plugin_snapshot = Path(self.plugin_snapshot).resolve()
+        if not repo_path.is_dir():
             raise ValueError(INVALID_REPO_MESSAGE)
-        if not Path(self.plugin_snapshot).is_dir():
+        if not plugin_snapshot.is_dir():
             raise ValueError(INVALID_PLUGIN_MESSAGE)
+        object.__setattr__(self, "repo_path", repo_path)
+        object.__setattr__(self, "plugin_snapshot", plugin_snapshot)
+        if not IMAGE_PATTERN.fullmatch(self.image):
+            raise ValueError(INVALID_IMAGE_MESSAGE)
         if not CONTAINER_NAME_PATTERN.fullmatch(self.container_name):
             raise ValueError(INVALID_CONTAINER_MESSAGE)
         if self.rescue_dir is None:
-            object.__setattr__(
-                self, "rescue_dir", Path(self.repo_path) / RESCUE_SUBDIR
-            )
+            object.__setattr__(self, "rescue_dir", repo_path / RESCUE_SUBDIR)

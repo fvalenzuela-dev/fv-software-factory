@@ -5,6 +5,7 @@ shell. Nothing here runs Docker, and no token value ever appears in the
 arguments: secrets are passed to ``docker exec`` by name only.
 """
 
+import re
 from typing import List, Optional, Sequence
 
 from sandbox_config import SandboxConfig
@@ -19,8 +20,11 @@ NO_NEW_PRIVILEGES = "no-new-privileges"
 PLAIN_ENVIRONMENT = ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",)
 ALLOWED_SECRET_NAMES = ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")
 
+USER_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?")
+
 EMPTY_COMMAND_MESSAGE = "command must not be empty"
 INVALID_SECRET_MESSAGE = "secret name is not allowed: {name}"
+INVALID_USER_MESSAGE = "user must look like 'root', '1000' or 'user:group'"
 
 
 def run_args(config: SandboxConfig) -> List[str]:
@@ -87,7 +91,8 @@ def exec_args(
     Args:
         config: Validated sandbox settings.
         command: Command and arguments to run inside the container.
-        user: Optional user for ``-u`` (for example ``root``).
+        user: Optional user for ``-u`` (for example ``root`` or ``1000:1000``);
+            it must not start with ``-`` nor contain ``=``.
         secret_names: Names of the secrets to forward; each must be in
             ``ALLOWED_SECRET_NAMES`` and must not contain ``=``.
 
@@ -95,13 +100,16 @@ def exec_args(
         The argument list.
 
     Raises:
-        ValueError: If the command is empty or a secret name is not allowed.
+        ValueError: If the command is empty, a secret name is not allowed or
+            the user is malformed.
     """
     if not command:
         raise ValueError(EMPTY_COMMAND_MESSAGE)
     for name in secret_names:
         if name not in ALLOWED_SECRET_NAMES:
             raise ValueError(INVALID_SECRET_MESSAGE.format(name=name))
+    if user and not USER_PATTERN.fullmatch(user):
+        raise ValueError(INVALID_USER_MESSAGE)
     args = ["docker", "exec"]
     if user:
         args += ["-u", user]
