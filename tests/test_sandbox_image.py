@@ -18,7 +18,9 @@ CLAUDE_CODE_VERSION = "2.1.337"
 CLAUDE_PACKAGE = "@anthropic-ai/claude-code"
 REQUIRED_PACKAGES = ("git", "sqlite3", "gh", "iptables", "coreutils")
 FORBIDDEN_PACKAGE = "sudo"
-FACTORY_UID = "1000"
+USERADD_PATTERN = re.compile(r"useradd\b.*-u 1000\b.*\bfactory\b")
+SAFE_DIRECTORY_WORD = "safe.directory"
+ALLOWED_IGNORE_NEGATIONS = ["!Dockerfile"]
 PLUGIN_NAME = "harness"
 FLOATING_TAG = "latest"
 FROM_PATTERN = re.compile(r"^FROM\s+(\S+)", re.IGNORECASE)
@@ -56,10 +58,9 @@ def test_last_user_is_not_root():
 
 
 def test_factory_user_has_uid_1000():
-    text = " ".join(instructions())
+    useradds = [line for line in instructions() if USERADD_PATTERN.search(line)]
 
-    assert f"-u {FACTORY_UID}" in text
-    assert "factory" in text
+    assert useradds, "no useradd with uid 1000 for the factory user"
 
 
 def test_final_user_is_factory():
@@ -127,6 +128,16 @@ def test_dockerignore_excludes_everything_by_default():
     lines = read_artifact(DOCKERIGNORE).splitlines()
 
     assert lines[0] == "*"
+
+
+def test_dockerignore_only_re_includes_the_dockerfile():
+    lines = read_artifact(DOCKERIGNORE).splitlines()
+
+    assert [line for line in lines if line.startswith("!")] == ALLOWED_IGNORE_NEGATIONS
+
+
+def test_no_instruction_sets_a_global_safe_directory():
+    assert not [line for line in instructions() if SAFE_DIRECTORY_WORD in line]
 
 
 def test_plugin_manifest_is_valid_json_with_name_and_version():
