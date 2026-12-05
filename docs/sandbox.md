@@ -4,7 +4,7 @@ Antes de reescribir la coordinación en Python, la Fase 0 comprueba que las piez
 
 ## Decisiones del contenedor
 
-Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`). Pendientes: permisos de Claude, red, imagen, rescate y visor.
+Las decisiones se completan por etapas; esta versión cubre la configuración y los comandos de Docker (`sandbox/sandbox_config.py` y `sandbox/docker_command.py`) y la llamada a Claude (`sandbox/claude_command.py`). Pendientes: red, imagen, rescate y visor.
 
 ### Imagen base y quién corre los experimentos
 
@@ -34,6 +34,14 @@ Todos los topes son parámetros de `SandboxConfig` con validación; los valores 
 
 - **Los tokens van en `docker exec`, no en `docker run`:** los valores de `docker run -e` quedan en el `docker inspect` del contenedor; los de `docker exec` no quedan en su configuración. Cada `exec` que los necesita los recibe por nombre (`-e NOMBRE`, sin `=`); `exec_args` solo acepta nombres de una lista permitida (`CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`) y rechaza `NOMBRE=valor`. Nada de esto se escribe en la imagen, archivos ni trazas.
 - **Sin `--rm`:** el contenedor se cierra solo después de un rescate correcto de `traces.db`; si el rescate falla, queda vivo para inspeccionarlo.
+
+### Permisos y topes de Claude
+
+- `claude_args` arma `timeout --kill-after=30 <s> claude -p <prompt> --agent <agente> --plugin-dir /factory --permission-mode bypassPermissions --output-format json --max-budget-usd <n>`, más `--json-schema` y `--resume` si se piden.
+- **`bypassPermissions`:** dentro del contenedor no hay a quién pedir confirmación; el aislamiento lo da el contenedor (montajes de solo lectura, cortafuegos, sin tokens en `docker run`).
+- **Nunca `--bare`:** saltaría los hooks del plugin, que son lo que se quiere medir. `claude_args` rechaza `--bare` (en cualquier mayúscula) en el prompt, el agente, la carpeta del plugin y el id de sesión, y rechaza valores que empiecen con `-` para que no se lean como opciones.
+- **Doble tope:** Claude Code no tiene `--max-turns`, así que el gasto se acota con `--max-budget-usd` y el tiempo con un `timeout` interno (con `--kill-after` para matar lo que no responda a la señal). El host espera más (`host_timeout`: timeout interno + `kill-after` + un margen), de modo que el tope interno siempre dispare primero.
+- **Salida:** `parse_result` lee el JSON (`session_id`, `is_error`, `subtype`, tokens de entrada, salida y caché, `total_cost_usd` y salida estructurada). Lo que Claude Code no informa queda en `None`; el costo nunca se estima aquí.
 
 ## Experimentos
 

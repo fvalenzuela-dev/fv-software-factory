@@ -1,0 +1,196 @@
+"""Pure builder of the ``claude -p`` call and reader of its JSON output.
+
+Nothing here runs Claude Code. The command is meant to be passed to
+``docker exec`` as a list of strings (no shell). It always runs with
+``bypassPermissions`` (the container is the isolation boundary), always has
+a spending cap and an inner ``timeout`` (Claude Code has no ``--max-turns``),
+and never uses ``--bare``, which would skip the harness hooks.
+"""
+
+import json
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+KILL_AFTER_S = 30
+HOST_MARGIN_S = 30
+PERMISSION_MODE = "bypassPermissions"
+OUTPUT_FORMAT = "json"
+BARE_FLAG = "--bare"
+OPTION_PREFIX = "-"
+
+EMPTY_VALUE_MESSAGE = "{field} must not be empty"
+BARE_MESSAGE = "the --bare flag is not allowed in {field}: it skips the hooks"
+OPTION_LIKE_MESSAGE = "{field} must not start with '-'"
+INVALID_BUDGET_MESSAGE = "budget_usd must be greater than 0"
+INVALID_TIMEOUT_MESSAGE = "timeout_s must be greater than 0"
+NOT_JSON_MESSAGE = "Claude output is not a JSON object"
+MISSING_SESSION_MESSAGE = "Claude output has no session_id"
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    """Parsed result of one ``claude -p --output-format json`` call.
+
+    Attributes:
+        session_id: Session identifier, usable with ``--resume``.
+        is_error: Whether Claude Code reported the run as an error.
+        subtype: Result subtype (for example ``success`` or
+            ``error_max_budget_usd``), or ``None`` if absent.
+        result: Final text of the run, or ``None`` if absent.
+        input_tokens: Input tokens, or ``None`` if not reported.
+        output_tokens: Output tokens, or ``None`` if not reported.
+        cache_read_tokens: Cache read tokens, or ``None`` if not reported.
+        cache_write_tokens: Cache creation tokens, or ``None`` if not reported.
+        total_cost_usd: Cost reported by Claude Code, or ``None``; never
+            estimated here.
+        structured_output: Output that matches ``--json-schema``, if any.
+    """
+
+    session_id: str
+    is_error: bool
+    subtype: Optional[str]
+    result: Optional[str]
+    input_tokens: Optional[int]
+    output_tokens: Optional[int]
+    cache_read_tokens: Optional[int]
+    cache_write_tokens: Optional[int]
+    total_cost_usd: Optional[float]
+    structured_output: Optional[Any]
+
+
+def _check_text(field: str, value: str) -> None:
+    """Validate a text argument of the command.
+
+    Args:
+        field: Argument name used in the error message.
+        value: Value to validate.
+
+    Raises:
+        ValueError: If the value is blank, is the ``--bare`` flag in any form,
+            or starts with ``-`` (it would be read as an option).
+    """
+    if not value.strip():
+        raise ValueError(EMPTY_VALUE_MESSAGE.format(field=field))
+    if value.lower().startswith(BARE_FLAG):
+        raise ValueError(BARE_MESSAGE.format(field=field))
+    if value.startswith(OPTION_PREFIX):
+        raise ValueError(OPTION_LIKE_MESSAGE.format(field=field))
+
+
+def host_timeout(timeout_s: float) -> float:
+    """Return the host-side timeout for a call limited to ``timeout_s`` inside.
+
+    The host waits longer than the inner ``timeout`` plus its kill-after grace,
+    so the inner limit is always the one that fires first.
+
+    Args:
+        timeout_s: Inner timeout of the Claude call, in seconds.
+
+    Returns:
+        Seconds the host should wait before giving up.
+
+    Raises:
+        ValueError: If ``timeout_s`` is not greater than 0.
+    """
+    if timeout_s <= 0:
+        raise ValueError(INVALID_TIMEOUT_MESSAGE)
+    return timeout_s + KILL_AFTER_S + HOST_MARGIN_S
+
+
+def claude_args(
+    prompt: str,
+    agent: str,
+    plugin_dir: str,
+    budget_usd: float,
+    timeout_s: float,
+    json_schema: Optional[Dict[str, Any]] = None,
+    resume: Optional[str] = None,
+) -> List[str]:
+    """Build the ``timeout ... claude -p`` command to run inside the container.
+
+    Args:
+        prompt: Task prompt for the agent.
+        agent: Agent name, for example ``harness:implementer``.
+        plugin_dir: Folder of the plugin inside the container.
+        budget_usd: Spending cap passed to ``--max-budget-usd``.
+        timeout_s: Inner timeout enforced by ``timeout``.
+        json_schema: Optional JSON schema for a structured output.
+        resume: Optional session id to resume.
+
+    Returns:
+        The argument list, starting with ``timeout``.
+
+    Raises:
+        ValueError: If a text argument is blank, starts with ``-`` or contains
+            ``--bare``, or if the budget or the timeout is not positive.
+    """
+    _check_text("prompt", prompt)
+    _check_text("agent", agent)
+    _check_text("plugin_dir", plugin_dir)
+    if resume is not None:
+        _check_text("resume", resume)
+    if budget_usd <= 0:
+        raise ValueError(INVALID_BUDGET_MESSAGE)
+    if timeout_s <= 0:
+        raise ValueError(INVALID_TIMEOUT_MESSAGE)
+    args = [
+        "timeout",
+        f"--kill-after={KILL_AFTER_S}",
+        str(timeout_s),
+        "claude",
+        "-p",
+        prompt,
+        "--agent",
+        agent,
+        "--plugin-dir",
+        plugin_dir,
+        "--permission-mode",
+        PERMISSION_MODE,
+        "--output-format",
+        OUTPUT_FORMAT,
+        "--max-budget-usd",
+        str(budget_usd),
+    ]
+    if json_schema is not None:
+        args += ["--json-schema", json.dumps(json_schema)]
+    if resume is not None:
+        args += ["--resume", resume]
+    return args
+
+
+def parse_result(stdout: str) -> AgentResult:
+    """Read the JSON that ``claude -p --output-format json`` prints.
+
+    Args:
+        stdout: Standard output of the Claude call.
+
+    Returns:
+        The parsed result. Missing counters and cost stay ``None``.
+
+    Raises:
+        ValueError: If the text is not a JSON object or has no ``session_id``.
+    """
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError(NOT_JSON_MESSAGE) from error
+    if not isinstance(data, dict):
+        raise ValueError(NOT_JSON_MESSAGE)
+    session_id = data.get("session_id")
+    if not session_id:
+        raise ValueError(MISSING_SESSION_MESSAGE)
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    return AgentResult(
+        session_id=session_id,
+        is_error=bool(data.get("is_error", False)),
+        subtype=data.get("subtype"),
+        result=data.get("result"),
+        input_tokens=usage.get("input_tokens"),
+        output_tokens=usage.get("output_tokens"),
+        cache_read_tokens=usage.get("cache_read_input_tokens"),
+        cache_write_tokens=usage.get("cache_creation_input_tokens"),
+        total_cost_usd=data.get("total_cost_usd"),
+        structured_output=data.get("structured_output"),
+    )
