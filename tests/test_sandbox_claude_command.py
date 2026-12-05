@@ -1,6 +1,7 @@
 """Unit tests for the ``claude -p`` command builder and its JSON output reader."""
 
 import json
+import math
 from typing import Any, Dict, List
 
 import pytest
@@ -9,7 +10,6 @@ import claude_command
 
 AGENT = "harness:implementer"
 PLUGIN_DIR = "/factory"
-PROMPT = "Implement stage 1"
 BUDGET_USD = 0.5
 TIMEOUT_S = 600
 
@@ -33,7 +33,6 @@ FULL_OUTPUT: Dict[str, Any] = {
 def build(**overrides: Any) -> List[str]:
     """Build the command with the minimal valid arguments plus ``overrides``."""
     params: Dict[str, Any] = {
-        "prompt": PROMPT,
         "agent": AGENT,
         "plugin_dir": PLUGIN_DIR,
         "budget_usd": BUDGET_USD,
@@ -73,10 +72,15 @@ def test_command_is_wrapped_by_timeout_with_kill_after():
     assert args[3] == "claude"
 
 
-def test_prompt_follows_the_print_flag():
+def test_print_flag_is_followed_by_an_option_so_the_prompt_comes_from_stdin():
     args = build()
 
-    assert value_after(args, "-p") == PROMPT
+    assert args[args.index("-p") + 1] == "--agent"
+
+
+def test_claude_args_does_not_accept_a_prompt_argument():
+    with pytest.raises(TypeError, match="prompt"):
+        build(prompt="Implement stage 1")
 
 
 def test_command_is_a_list_of_strings():
@@ -89,6 +93,12 @@ def test_json_schema_is_added_serialized():
     args = build(json_schema=schema)
 
     assert value_after(args, "--json-schema") == json.dumps(schema)
+
+
+def test_empty_json_schema_is_still_added():
+    args = build(json_schema={})
+
+    assert value_after(args, "--json-schema") == "{}"
 
 
 def test_without_json_schema_the_flag_is_absent():
@@ -111,32 +121,28 @@ def test_invalid_resume_raises(resume):
         build(resume=resume)
 
 
-@pytest.mark.parametrize("prompt", ["", "   "])
-def test_empty_prompt_raises(prompt):
-    with pytest.raises(ValueError, match="prompt"):
-        build(prompt=prompt)
-
-
-@pytest.mark.parametrize("budget", [0, -1, -0.01])
+@pytest.mark.parametrize(
+    "budget", [0, -1, -0.01, math.inf, -math.inf, math.nan, True, False]
+)
 def test_non_positive_budget_raises(budget):
     with pytest.raises(ValueError, match="budget"):
         build(budget_usd=budget)
 
 
-@pytest.mark.parametrize("timeout", [0, -5])
+@pytest.mark.parametrize("timeout", [0, -5, math.inf, math.nan, True])
 def test_non_positive_timeout_raises(timeout):
     with pytest.raises(ValueError, match="timeout"):
         build(timeout_s=timeout)
 
 
-@pytest.mark.parametrize("field", ["prompt", "agent", "plugin_dir", "resume"])
+@pytest.mark.parametrize("field", ["agent", "plugin_dir", "resume"])
 @pytest.mark.parametrize("value", ["--bare", "--bare=1", "--BARE"])
 def test_bare_flag_is_rejected_in_every_text_argument(field, value):
     with pytest.raises(ValueError, match="bare"):
         build(**{field: value})
 
 
-@pytest.mark.parametrize("field", ["prompt", "agent", "plugin_dir"])
+@pytest.mark.parametrize("field", ["agent", "plugin_dir"])
 def test_values_that_look_like_options_are_rejected(field):
     with pytest.raises(ValueError, match=field):
         build(**{field: "--dangerously-skip-permissions"})
@@ -157,11 +163,18 @@ def test_host_timeout_exceeds_inner_timeout_plus_kill_after():
     assert claude_command.host_timeout(600) > 600 + claude_command.KILL_AFTER_S
 
 
+def test_host_timeout_adds_exactly_kill_after_and_margin():
+    expected = 600 + claude_command.KILL_AFTER_S + claude_command.HOST_MARGIN_S
+
+    assert claude_command.host_timeout(600) == expected
+    assert claude_command.HOST_MARGIN_S > 0
+
+
 def test_host_timeout_grows_with_the_inner_timeout():
     assert claude_command.host_timeout(900) > claude_command.host_timeout(600)
 
 
-@pytest.mark.parametrize("timeout", [0, -1])
+@pytest.mark.parametrize("timeout", [0, -1, math.inf, math.nan, True])
 def test_host_timeout_rejects_non_positive_values(timeout):
     with pytest.raises(ValueError, match="timeout"):
         claude_command.host_timeout(timeout)
@@ -191,6 +204,12 @@ def test_parse_result_accepts_surrounding_whitespace():
     result = claude_command.parse_result("\n" + json.dumps(FULL_OUTPUT) + "\n")
 
     assert result.session_id == "sess-123"
+
+
+def test_parse_result_without_is_error_defaults_to_false():
+    result = claude_command.parse_result(output_without("is_error"))
+
+    assert result.is_error is False
 
 
 def test_parse_result_without_cost_keeps_none():

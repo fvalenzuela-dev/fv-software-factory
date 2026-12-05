@@ -1,5 +1,6 @@
 """Unit tests for the sandbox configuration and its validation."""
 
+import math
 from pathlib import Path
 from typing import Tuple
 
@@ -166,3 +167,15 @@ def test_invalid_image_raises(dirs, image):
 )
 def test_valid_image_references_accepted(dirs, image):
     assert make_config(dirs, image=image).image == image
+
+
+@pytest.mark.parametrize("timeout", [math.inf, math.nan, True])
+def test_non_finite_or_boolean_timeout_raises(dirs, timeout):
+    with pytest.raises(ValueError, match="timeout"):
+        make_config(dirs, timeout_s=timeout)
+
+
+@pytest.mark.parametrize("budget", [math.inf, math.nan, True])
+def test_non_finite_or_boolean_budget_raises(dirs, budget):
+    with pytest.raises(ValueError, match="budget"):
+        make_config(dirs, budget_usd=budget)

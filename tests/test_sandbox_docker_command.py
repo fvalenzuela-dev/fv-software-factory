@@ -182,6 +182,34 @@ def test_exec_args_rejects_invalid_user(dirs, bad_user):
         docker_command.exec_args(make_config(dirs), ["true"], user=bad_user)
 
 
+def test_exec_args_has_no_stdin_flag_by_default(dirs):
+    args = docker_command.exec_args(make_config(dirs), ["true"])
+
+    assert "-i" not in args
+
+
+def test_exec_args_adds_stdin_flag_before_the_container_name(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.exec_args(config, ["claude", "-p"], interactive=True)
+
+    assert args == ["docker", "exec", "-i", config.container_name, "claude", "-p"]
+
+
+def test_exec_args_with_stdin_and_tokens_still_forwards_names_only(dirs):
+    args = docker_command.exec_args(
+        make_config(dirs),
+        ["claude", "-p"],
+        user="root",
+        secret_names=TOKEN_NAMES,
+        interactive=True,
+    )
+
+    assert "-i" in args
+    assert values_after(args, "-e") == list(TOKEN_NAMES)
+    assert not any("=" in item for item in args)
+
+
 def test_exec_args_without_user_has_no_user_flag(dirs):
     args = docker_command.exec_args(make_config(dirs), ["true"])
 
