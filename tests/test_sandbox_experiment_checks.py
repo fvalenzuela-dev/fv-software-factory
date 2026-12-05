@@ -206,6 +206,36 @@ def test_schema_fails_when_there_is_no_structured_output_and_the_text_is_not_jso
     assert outcome.status == experiment_checks.FAILED
 
 
+@pytest.mark.parametrize("fence", ["```json\n{body}\n```", "```\n{body}\n```", "Here you go:\n```json\n{body}\n```\nDone."])
+def test_schema_is_partial_when_the_text_has_the_json_in_a_code_block(fence):
+    result = make_result(result=fence.format(body=json.dumps(VALID_OUTPUT)))
+
+    outcome = experiment_checks.evaluate_schema(result, SCHEMA)
+
+    assert outcome.status == experiment_checks.PARTIAL
+
+
+def test_schema_failure_without_output_shows_the_keys_and_an_excerpt_of_the_text():
+    result = make_result(result="plain words here", output_keys=("type", "result", "usage"))
+
+    outcome = experiment_checks.evaluate_schema(result, SCHEMA)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "type, result, usage" in outcome.detail
+    assert "plain words here" in outcome.detail
+
+
+def test_schema_failure_excerpt_is_one_line_and_short():
+    long_text = "word\n" * 500
+    result = make_result(result=long_text)
+
+    outcome = experiment_checks.evaluate_schema(result, SCHEMA)
+
+    assert "word" in outcome.detail
+    assert "\n" not in outcome.detail
+    assert len(outcome.detail) < len(long_text) // 4
+
+
 def test_schema_fails_when_the_call_was_an_error():
     result = make_result(is_error=True, subtype="error_during_execution", structured_output=VALID_OUTPUT)
 

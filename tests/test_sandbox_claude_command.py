@@ -200,6 +200,12 @@ def test_parse_result_reads_text_and_structured_output():
     assert result.structured_output == {"verdict": "ok"}
 
 
+def test_parse_result_keeps_the_top_level_keys_of_the_output():
+    result = claude_command.parse_result(output_without("structured_output"))
+
+    assert result.output_keys == tuple(k for k in FULL_OUTPUT if k != "structured_output")
+
+
 def test_parse_result_accepts_surrounding_whitespace():
     result = claude_command.parse_result("\n" + json.dumps(FULL_OUTPUT) + "\n")
 

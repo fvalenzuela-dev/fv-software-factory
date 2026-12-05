@@ -81,6 +81,50 @@ def test_backup_includes_rows_still_in_the_wal(tmp_path, live_db):
     assert count_events(dest) == ROW_COUNT
 
 
+WAL_FORMAT_VERSION = 2
+FORMAT_VERSION_OFFSETS = (18, 19)
+SQLITE_SIDE_FILE_SUFFIXES = ("-wal", "-shm")
+
+
+def test_backup_leaves_a_copy_that_is_not_in_wal_mode(tmp_path, live_db):
+    dest = tmp_path / "out" / "traces.db"
+
+    rescue.backup_database(live_db, dest)
+
+    header = dest.read_bytes()[: max(FORMAT_VERSION_OFFSETS) + 1]
+    assert [header[offset] for offset in FORMAT_VERSION_OFFSETS] != [WAL_FORMAT_VERSION] * 2
+    assert sorted(path.name for path in dest.parent.iterdir()) == ["traces.db"]
+
+
+def test_backup_copy_opens_read_only_without_its_side_files(tmp_path, live_db):
+    dest = tmp_path / "out" / "traces.db"
+    rescue.backup_database(live_db, dest)
+
+    conn = sqlite3.connect(f"{dest.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        except sqlite3.OperationalError as error:
+            count, journal_mode = str(error), None
+    finally:
+        conn.close()
+
+    assert count == ROW_COUNT
+    assert journal_mode != "wal"
+
+
+def test_verifying_the_copy_leaves_no_side_files_next_to_it(valid_copy):
+    rescue.verify_copy(valid_copy)
+
+    leftovers = [
+        path.name
+        for path in valid_copy.parent.iterdir()
+        if path.name.endswith(SQLITE_SIDE_FILE_SUFFIXES)
+    ]
+    assert leftovers == []
+
+
 def test_backup_of_a_missing_source_fails_without_creating_the_destination(tmp_path):
     dest = tmp_path / "out" / "traces.db"
 

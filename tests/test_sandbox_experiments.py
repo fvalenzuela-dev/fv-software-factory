@@ -473,6 +473,20 @@ def test_e6_is_partial_when_only_the_text_is_valid(tmp_path: Path):
     assert results_by_id(tmp_path)["E6"]["status"] == "partial"
 
 
+def test_e6_failure_detail_has_a_masked_excerpt_and_the_output_keys(tmp_path: Path):
+    leaky_text = f"nothing structured {FAKE_TOKENS[0]} {CLAUDE_VALUE}"
+    runner = FakeRunner(handler=lambda args, stdin: claude_output(result=leaky_text))
+
+    run_main(tmp_path, runner, ["--only", "E6"])
+
+    entry = results_by_id(tmp_path)["E6"]
+    assert entry["status"] == "failed"
+    assert "nothing structured" in entry["detail"]
+    assert "session_id" in entry["detail"]
+    for forbidden in (FAKE_TOKENS[0], CLAUDE_VALUE):
+        assert forbidden not in entry["detail"]
+
+
 def test_e7_asks_for_the_word_then_resumes_the_session_of_the_first_call(tmp_path: Path):
     sessions = itertools.count(1)
 
