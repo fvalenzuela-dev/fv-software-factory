@@ -1,8 +1,11 @@
 """Tests of the traces.db rescue: real SQLite in WAL mode, Docker simulated at the border."""
 
+import importlib
+import os
 import sqlite3
+import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import pytest
 
@@ -194,10 +197,18 @@ def test_main_backup_reports_the_error_and_returns_one(tmp_path, capsys):
 class FakeDocker:
     """Runner that records every command and fakes the ones that touch Docker."""
 
-    def __init__(self, copy_source: Optional[Path] = None, fail_on: Optional[str] = None):
+    def __init__(
+        self,
+        copy_source: Optional[Path] = None,
+        fail_on: Optional[str] = None,
+        fail_at: Optional[int] = None,
+        on_copy: Optional[Callable[[Path], None]] = None,
+    ):
         self.calls: List[List[str]] = []
         self.copy_source = copy_source
         self.fail_on = fail_on
+        self.fail_at = fail_at
+        self.on_copy = on_copy
         self.destination_present_at_stop: Optional[bool] = None
         self.destination: Optional[Path] = None
 
@@ -205,10 +216,12 @@ class FakeDocker:
         """Record ``args``, fake ``docker cp`` and fail on the configured verb."""
         self.calls.append(args)
         verb = args[1]
-        if verb == self.fail_on:
-            return FAILED_CODE
-        if verb == "cp" and self.copy_source is not None:
+        if verb == "cp" and self.on_copy is not None:
+            self.on_copy(Path(args[3]))
+        elif verb == "cp" and self.copy_source is not None:
             Path(args[3]).write_bytes(self.copy_source.read_bytes())
+        if verb == self.fail_on or len(self.calls) - 1 == self.fail_at:
+            return FAILED_CODE
         if verb == "stop" and self.destination is not None:
             self.destination_present_at_stop = self.destination.is_file()
         return 0
@@ -245,7 +258,7 @@ def test_rescue_runs_backup_as_factory_then_copies_verifies_stops_and_removes(
 
     assert result.returncode == 0
     assert result.path == rescued_path(config)
-    assert docker.verbs() == ["exec", "cp", "stop", "rm"]
+    assert docker.verbs() == ["exec", "exec", "cp", "stop", "rm"]
     assert docker.destination_present_at_stop is True
     assert count_events(rescued_path(config)) == ROW_COUNT
 
@@ -255,7 +268,7 @@ def test_rescue_backup_command_runs_as_factory_with_the_container_paths(config, 
 
     rescue.rescue_container(config, RUN_ID, runner=docker)
 
-    backup = docker.calls[0]
+    backup = docker.calls[1]
     expected = docker_command.exec_args(
         config,
         [
@@ -288,7 +301,7 @@ def test_rescue_copies_from_the_container_path(config, valid_copy):
 
     rescue.rescue_container(config, RUN_ID, runner=docker)
 
-    source = docker.calls[1][2]
+    source = docker.calls[2][2]
     assert source == f"{config.container_name}:{rescue.CONTAINER_RESCUE_PATH}"
 
 
@@ -297,8 +310,8 @@ def test_rescue_stops_and_removes_the_configured_container(config, valid_copy):
 
     rescue.rescue_container(config, RUN_ID, runner=docker)
 
-    assert docker.calls[2] == docker_command.stop_args(config)
-    assert docker.calls[3] == docker_command.remove_args(config)
+    assert docker.calls[3] == docker_command.stop_args(config)
+    assert docker.calls[4] == docker_command.remove_args(config)
 
 
 @pytest.mark.parametrize("failing_verb", ["exec", "cp"])
@@ -323,7 +336,7 @@ def test_rescue_keeps_the_container_when_the_copy_fails_verification(config, tmp
 
     assert result.returncode != 0
     assert result.message
-    assert docker.verbs() == ["exec", "cp"]
+    assert docker.verbs() == ["exec", "exec", "cp"]
     assert not rescued_path(config).exists()
 
 
@@ -381,3 +394,146 @@ def test_rescue_defaults_to_the_folder_under_the_repo(tmp_path, valid_copy):
     expected = repo.resolve() / ".harness" / "corridas" / RUN_ID / "traces.db"
     assert result.path == expected
     assert expected.is_file()
+
+
+def test_rescue_removes_a_previous_copy_in_the_container_before_the_backup(config, valid_copy):
+    docker = FakeDocker(copy_source=valid_copy)
+
+    rescue.rescue_container(config, RUN_ID, runner=docker)
+
+    expected = docker_command.exec_args(
+        config, ["rm", "-f", "--", rescue.CONTAINER_RESCUE_PATH], user=docker_command.FACTORY_USER
+    )
+    assert docker.calls[0] == expected
+    assert "-e" not in docker.calls[0]
+    assert docker.calls[1][-1] == rescue.CONTAINER_RESCUE_PATH
+
+
+def test_rescue_keeps_the_container_and_skips_the_backup_when_the_cleanup_fails(config, valid_copy):
+    docker = FakeDocker(copy_source=valid_copy, fail_at=0)
+
+    result = rescue.rescue_container(config, RUN_ID, runner=docker)
+
+    assert result.returncode != 0
+    assert result.message
+    assert docker.verbs() == ["exec"]
+    assert not rescued_path(config).exists()
+
+
+def test_rescue_keeps_the_container_when_the_backup_after_the_cleanup_fails(config, valid_copy):
+    docker = FakeDocker(copy_source=valid_copy, fail_at=1)
+
+    result = rescue.rescue_container(config, RUN_ID, runner=docker)
+
+    assert result.returncode != 0
+    assert docker.verbs() == ["exec", "exec"]
+
+
+def test_rescue_succeeds_when_retried_after_a_failed_verification(config, valid_copy, tmp_path):
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(NOT_A_DATABASE)
+    first = FakeDocker(copy_source=corrupt)
+    rescue.rescue_container(config, RUN_ID, runner=first)
+
+    second = FakeDocker(copy_source=valid_copy)
+    result = rescue.rescue_container(config, RUN_ID, runner=second)
+
+    assert result.returncode == 0
+    assert second.calls[0][3:] == [config.container_name, "rm", "-f", "--", rescue.CONTAINER_RESCUE_PATH]
+    assert count_events(rescued_path(config)) == ROW_COUNT
+
+
+def link_to(target: Path) -> Callable[[Path], None]:
+    """Return a ``docker cp`` effect that leaves a symbolic link to ``target``."""
+
+    def effect(partial: Path) -> None:
+        os.symlink(str(target), str(partial))
+
+    return effect
+
+
+def make_directory_with_a_file(partial: Path) -> None:
+    """``docker cp`` effect that leaves a folder, as ``docker cp`` does onto an existing folder."""
+    partial.mkdir()
+    (partial / "traces.db").write_bytes(b"inside")
+
+
+def attempt_rescue(config, runner) -> object:
+    """Run ``rescue_container`` and return its result, or the ``OSError`` it let escape."""
+    try:
+        return rescue.rescue_container(config, RUN_ID, runner=runner)
+    except OSError as error:
+        return error
+
+
+def test_verification_rejects_a_symbolic_link_to_a_healthy_database(tmp_path, valid_copy):
+    link = tmp_path / "traces.db.partial"
+    os.symlink(str(valid_copy), str(link))
+
+    with pytest.raises(rescue.RescueError, match="not a regular file"):
+        rescue.verify_copy(link)
+
+
+def test_verification_rejects_a_folder(tmp_path):
+    folder = tmp_path / "traces.db.partial"
+    folder.mkdir()
+
+    with pytest.raises(rescue.RescueError, match="not a regular file"):
+        rescue.verify_copy(folder)
+
+
+def test_rescue_refuses_a_partial_that_is_a_link_and_leaves_its_target_alone(config, valid_copy):
+    docker = FakeDocker(on_copy=link_to(valid_copy))
+
+    result = rescue.rescue_container(config, RUN_ID, runner=docker)
+
+    partial = rescued_path(config).with_name("traces.db.partial")
+    assert result.returncode != 0
+    assert "not a regular file" in result.message
+    assert docker.verbs() == ["exec", "exec", "cp"]
+    assert not os.path.lexists(partial)
+    assert not rescued_path(config).exists()
+    assert valid_copy.is_file()
+
+
+def test_rescue_refuses_a_partial_that_is_a_folder_and_removes_it(config):
+    docker = FakeDocker(on_copy=make_directory_with_a_file)
+
+    result = attempt_rescue(config, docker)
+
+    partial = rescued_path(config).with_name("traces.db.partial")
+    assert isinstance(result, rescue.RescueResult), f"rescue crashed: {result!r}"
+    assert result.returncode != 0
+    assert "not a regular file" in result.message
+    assert docker.verbs() == ["exec", "exec", "cp"]
+    assert not os.path.lexists(partial)
+
+
+def test_rescue_removes_a_folder_left_by_a_failed_docker_cp(config):
+    docker = FakeDocker(on_copy=make_directory_with_a_file, fail_on="cp")
+
+    result = attempt_rescue(config, docker)
+
+    assert isinstance(result, rescue.RescueResult), f"rescue crashed: {result!r}"
+    assert result.returncode != 0
+    assert not os.path.lexists(rescued_path(config).with_name("traces.db.partial"))
+
+
+def test_importing_rescue_again_does_not_duplicate_the_board_path(monkeypatch):
+    board_dir = str(rescue.BOARD_DIR)
+    monkeypatch.setattr(sys, "path", [board_dir] + [entry for entry in sys.path if entry != board_dir])
+    before = list(sys.path)
+
+    importlib.reload(rescue)
+
+    assert sys.path == before
+    assert sys.path.count(board_dir) == 1
+
+
+def test_importing_rescue_adds_the_board_path_when_it_is_missing(monkeypatch):
+    board_dir = str(rescue.BOARD_DIR)
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != board_dir])
+
+    importlib.reload(rescue)
+
+    assert sys.path[0] == board_dir
