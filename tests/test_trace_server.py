@@ -31,6 +31,10 @@ NOTE_URL = "/trabajos/%s/notas/20261204T100000Z.md" % JOB
 AGENT_ID = "a-impl"
 ALL_INTERFACES = "0.0.0.0"
 LOOPBACK = "127.0.0.1"
+BIND_ALL_WARNING_TEXT = (
+    "warning: listening on 0.0.0.0 (every interface); use --bind all only inside the sandbox container "
+    "and publish its port on 127.0.0.1 of the host"
+)
 FOREIGN_HOSTS = ["evil.com", "10.0.0.5", "0.0.0.0", "evil.com:%d", "10.0.0.5:%d", "0.0.0.0:%d", "[::1]:%d"]
 
 
@@ -488,7 +492,7 @@ def test_main_bind_all_listens_on_every_interface_and_warns_on_stderr(project, m
     assert exit_code == 0
     assert served[0][0] == ALL_INTERFACES
     captured = capsys.readouterr()
-    assert trace_server.BIND_ALL_WARNING in captured.err
+    assert captured.err == BIND_ALL_WARNING_TEXT + "\n"
     assert captured.out == ""
 
 
@@ -506,8 +510,10 @@ def test_main_rejects_any_bind_value_that_is_not_a_mode(project, value, capsys):
 def test_create_server_rejects_an_unknown_bind_mode(project):
     root, _ = project
 
-    with pytest.raises(ValueError, match="10.0.0.5"):
+    with pytest.raises(ValueError) as error:
         trace_server.create_server(str(root), 0, bind="10.0.0.5")
+
+    assert str(error.value) == "bind must be one of loopback, all, got: 10.0.0.5"
 
 
 def test_create_server_binds_to_loopback_by_default(project):
