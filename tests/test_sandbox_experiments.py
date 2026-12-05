@@ -2,6 +2,7 @@
 
 import io
 import itertools
+import json
 import os
 import subprocess
 import sys
@@ -37,6 +38,7 @@ from sandbox_support import (
     is_mkdir,
     is_run,
     is_stop_or_remove,
+    is_tar,
     option_value,
     read_results,
     results_by_id,
@@ -567,8 +569,8 @@ def test_the_rescue_calls_receive_no_tokens(tmp_path: Path):
 
     run_main(tmp_path, runner)
 
-    last_claude = max(i for i, call in enumerate(runner.calls) if call.is_claude)
-    for call in runner.calls[last_claude + 1 :]:
+    first_rescue_call = runner.find(lambda args: args[:2] == ["docker", "exec"] and "rm" in args and "-f" in args)
+    for call in runner.calls[first_rescue_call:]:
         assert "-e" not in call.args
         assert CLAUDE_TOKEN not in call.env and GITHUB_TOKEN not in call.env
 
