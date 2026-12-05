@@ -1,0 +1,25 @@
+# Sistema operativo
+.DS_Store
+
+# Python (scripts de hooks)
+__pycache__/
+*.pyc
+
+# Configuración local de Claude Code
+.claude/settings.local.json
+
+# Secretos: nunca se versionan
+.env
+.env.*
+!.env.example
+
+# Pruebas y cobertura (desarrollo)
+.venv/
+.pytest_cache/
+.coverage
+coverage.xml
+.mutmut-cache
+html/
+
+# Planes locales: viven en .harness/planes/, nunca se versionan
+docs/plans/

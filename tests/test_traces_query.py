@@ -1,0 +1,552 @@
+"""Integration tests for ``traces_query`` over a real SQLite database seeded with the store API.
+
+The queries are read-only: the database is built with ``traces_store`` and read back through
+``traces_query`` with an injected clock (``now``) so every duration is deterministic.
+"""
+
+import pytest
+import traces_query
+import traces_store
+from traces_support import (
+    HUMAN_ACTOR,
+    SESSION,
+    add_agent,
+    add_event,
+    at,
+)
+
+JOB = "web"
+OTHER_JOB = "other"
+AGENT_MESSAGE_PROMPT = '<agent-message from="implementer">Done: 3 files changed</agent-message>'
+
+
+@pytest.fixture
+def conn(tmp_path):
+    (tmp_path / ".harness").mkdir()
+    connection = traces_store.open_store(str(tmp_path))
+    yield connection
+    connection.close()
+
+
+def stage_set(conn, seconds, stage, status="implementing", batch=None):
+    add_event(conn, "stage_set", seconds, batch=batch, stage=stage, detail={"status": status})
+
+
+def review_start(conn, seconds, stage, iteration):
+    add_event(
+        conn, "review_start", seconds, stage=stage, iteration=iteration,
+        detail={"reviewers": ["reviewer", "test-reviewer"], "stages": [stage]},
+    )
+
+
+def legacy_review_start(conn, seconds, batch, iteration, stages):
+    """A ``review_start`` written before stages stopped being grouped (carries a batch)."""
+    add_event(
+        conn, "review_start", seconds, batch=batch, iteration=iteration,
+        detail={"reviewers": ["reviewer", "test-reviewer"], "stages": stages},
+    )
+
+
+def lanes_by_id(timeline):
+    return {lane["agent_id"]: lane for lane in timeline if lane["agent_id"]}
+
+
+def waits(timeline):
+    return [lane for lane in timeline if lane["lane_kind"] == "human_wait"]
+
+
+@pytest.fixture
+def seeded_job(conn):
+    """A planner, one stage with an implementer and two parallel reviewers."""
+    add_agent(conn, "a-plan", "planner", 0, 10)
+    stage_set(conn, 20, 1)
+    add_agent(conn, "a-impl", "implementer", 21, 50, tokens=(10, 20, 30, 40, 500, 3))
+    review_start(conn, 51, 1, 1)
+    add_agent(conn, "a-rev", "reviewer", 52, 60)
+    add_agent(conn, "a-trev", "test-reviewer", 52, 70)
+    return conn
+
+
+def test_timeline_has_one_lane_per_agent_with_derived_durations(seeded_job):
+    timeline = traces_query.job_timeline(seeded_job, JOB, now=at(1000))
+
+    lanes = lanes_by_id(timeline)
+    assert len(timeline) == 4
+    assert lanes["a-plan"]["duration_seconds"] == 10
+    assert lanes["a-impl"]["duration_seconds"] == 29
+    assert lanes["a-rev"]["duration_seconds"] == 8
+    assert lanes["a-trev"]["duration_seconds"] == 18
+    assert lanes["a-impl"]["started_at"] == at(21)
+    assert lanes["a-impl"]["ended_at"] == at(50)
+
+
+def test_timeline_lanes_are_ordered_by_start(seeded_job):
+    timeline = traces_query.job_timeline(seeded_job, JOB, now=at(1000))
+
+    starts = [lane["started_at"] for lane in timeline]
+    assert starts == sorted(starts)
+
+
+def test_round_stage_prefers_the_stage_column():
+    assert traces_query.round_stage({"stage": 3, "detail": {"stages": [9]}}) == 3
+
+
+def test_round_stage_reads_the_single_stage_of_an_old_event():
+    assert traces_query.round_stage({"stage": None, "detail": {"stages": [2]}}) == 2
+
+
+def test_round_stage_is_none_for_an_old_round_of_several_stages():
+    assert traces_query.round_stage({"stage": None, "detail": {"stages": [1, 2]}}) is None
+
+
+def test_round_stage_is_none_without_detail():
+    assert traces_query.round_stage({"stage": None, "detail": {}}) is None
+    assert traces_query.round_stage({"stage": None, "detail": None}) is None
+
+
+def test_planner_belongs_to_stage_zero(seeded_job):
+    lane = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))["a-plan"]
+
+    assert lane["stage"] == 0
+    assert lane["iteration"] is None
+    assert lane["batch"] is None
+
+
+def test_reviewers_share_the_round_stage_and_iteration(seeded_job):
+    lanes = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))
+
+    for agent_id in ("a-rev", "a-trev"):
+        assert lanes[agent_id]["stage"] == 1
+        assert lanes[agent_id]["iteration"] == 1
+        assert lanes[agent_id]["batch"] is None
+        assert "stages" not in lanes[agent_id]
+
+
+def test_implementer_takes_the_stage_of_the_last_stage_set(seeded_job):
+    lane = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))["a-impl"]
+
+    assert lane["stage"] == 1
+    assert lane["iteration"] == 1
+    assert lane["batch"] is None
+
+
+def test_lane_carries_tokens_and_tool_uses(seeded_job):
+    lane = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))["a-impl"]
+
+    assert lane["tokens"] == {
+        "input": 10, "output": 20, "cache_read": 30, "cache_creation": 40, "context": 500,
+    }
+    assert lane["tool_uses"] == 3
+
+
+def test_agent_without_token_totals_reports_none(seeded_job):
+    lane = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))["a-rev"]
+
+    assert lane["tokens"] == {
+        "input": None, "output": None, "cache_read": None, "cache_creation": None,
+        "context": None,
+    }
+
+
+def test_rejection_moves_the_second_implementer_and_reviewers_to_iteration_two(seeded_job):
+    stage_set(seeded_job, 80, 1, status="returned")
+    add_agent(seeded_job, "a-impl2", "implementer", 81, 100)
+    review_start(seeded_job, 101, 1, 2)
+    add_agent(seeded_job, "a-rev2", "reviewer", 102, 110)
+
+    lanes = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))
+
+    assert lanes["a-impl"]["iteration"] == 1
+    assert lanes["a-impl2"]["stage"] == 1
+    assert lanes["a-impl2"]["iteration"] == 2
+    assert lanes["a-rev2"]["iteration"] == 2
+    assert lanes["a-rev"]["iteration"] == 1
+
+
+def test_a_review_of_the_previous_stage_does_not_count_for_the_next_implementer(seeded_job):
+    stage_set(seeded_job, 200, 2)
+    add_agent(seeded_job, "b-impl", "implementer", 201, 250)
+    review_start(seeded_job, 251, 2, 1)
+    add_agent(seeded_job, "b-rev", "reviewer", 252, 260)
+
+    lanes = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))
+
+    assert (lanes["b-impl"]["stage"], lanes["b-impl"]["iteration"]) == (2, 1)
+    assert (lanes["b-rev"]["stage"], lanes["b-rev"]["iteration"]) == (2, 1)
+    assert lanes["a-impl"]["stage"] == 1
+
+
+def test_reviewer_takes_stage_and_iteration_of_the_last_review_start(conn):
+    review_start(conn, 10, 4, 2)
+    add_agent(conn, "r4", "reviewer", 11, 20)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["r4"]
+
+    assert (lane["stage"], lane["iteration"], lane["batch"]) == (4, 2, None)
+
+
+def test_reviewer_of_an_old_round_of_several_stages_keeps_its_batch(conn):
+    legacy_review_start(conn, 10, 1, 1, [1, 2])
+    add_agent(conn, "old-rev", "reviewer", 11, 20)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["old-rev"]
+
+    assert (lane["stage"], lane["iteration"], lane["batch"]) == (None, 1, 1)
+
+
+def test_reviewer_of_an_old_round_of_one_stage_gets_its_stage(conn):
+    legacy_review_start(conn, 10, 1, 1, [2])
+    add_agent(conn, "old-rev", "reviewer", 11, 20)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["old-rev"]
+
+    assert lane["stage"] == 2
+
+
+def test_implementer_of_an_old_batch_keeps_its_batch_and_stage(conn):
+    stage_set(conn, 5, 1, batch=1)
+    add_agent(conn, "old-impl", "implementer", 6, 30)
+    legacy_review_start(conn, 31, 1, 1, [1])
+    stage_set(conn, 40, 1, status="returned", batch=1)
+    add_agent(conn, "old-impl2", "implementer", 41, 50)
+
+    lanes = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))
+
+    assert (lanes["old-impl"]["stage"], lanes["old-impl"]["iteration"], lanes["old-impl"]["batch"]) == (1, 1, 1)
+    assert (lanes["old-impl2"]["stage"], lanes["old-impl2"]["iteration"]) == (1, 2)
+
+
+def test_reviewer_without_a_previous_review_start_has_no_stage(conn):
+    add_agent(conn, "lost-rev", "reviewer", 11, 20)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["lost-rev"]
+
+    assert (lane["stage"], lane["iteration"], lane["batch"]) == (None, None, None)
+
+
+def test_direct_path_implementer_without_stage_events_has_no_stage(conn):
+    add_agent(conn, "d-impl", "implementer", 5, 30)
+    add_event(conn, "review_start", 31, batch=None, iteration=1, detail={"reviewers": ["reviewer"]})
+    add_agent(conn, "d-rev", "reviewer", 32, 40)
+
+    lanes = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))
+
+    assert (lanes["d-impl"]["stage"], lanes["d-impl"]["iteration"]) == (None, 1)
+    assert (lanes["d-rev"]["stage"], lanes["d-rev"]["iteration"]) == (None, 1)
+
+
+def test_plugin_prefixed_agent_types_are_attributed_like_bare_ones(conn):
+    add_agent(conn, "p", "harness:planner", 0, 10)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["p"]
+
+    assert lane["stage"] == 0
+    assert lane["agent_type"] == "planner"
+
+
+def test_formal_wait_runs_from_pause_to_resume(conn):
+    add_event(conn, "pause", 100, detail={"reason": "decision"})
+    add_event(conn, "resume", 160, actor=HUMAN_ACTOR, detail={"decision": "approve"})
+
+    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert wait["wait_type"] == "formal"
+    assert wait["actor"] == HUMAN_ACTOR
+    assert wait["started_at"] == at(100)
+    assert wait["ended_at"] == at(160)
+    assert wait["duration_seconds"] == 60
+    assert wait["running"] is False
+
+
+def test_pause_without_resume_is_an_open_wait_until_now(conn):
+    add_event(conn, "pause", 100, detail={"reason": "decision"})
+
+    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(400)))
+
+    assert wait["ended_at"] is None
+    assert wait["running"] is True
+    assert wait["duration_seconds"] == 300
+
+
+def test_informal_wait_runs_from_turn_end_to_the_next_human_prompt(conn):
+    add_event(conn, "turn_end", 100)
+    add_event(conn, "prompt", 145, actor=None, detail={"prompt": "go on"})
+
+    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert wait["wait_type"] == "informal"
+    assert wait["actor"] == HUMAN_ACTOR
+    assert wait["duration_seconds"] == 45
+
+
+def test_agent_message_prompt_is_not_a_human_answer(conn):
+    add_event(conn, "turn_end", 100)
+    add_event(conn, "prompt", 110, detail={"prompt": AGENT_MESSAGE_PROMPT})
+    add_event(conn, "turn_end", 200)
+    add_event(conn, "prompt", 230, detail={"prompt": "looks good"})
+
+    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert wait["started_at"] == at(200)
+    assert wait["duration_seconds"] == 30
+
+
+def test_turn_end_without_prompt_is_not_a_wait(conn):
+    add_event(conn, "turn_end", 100)
+
+    assert waits(traces_query.job_timeline(conn, JOB, now=at(1000))) == []
+
+
+def test_informal_wait_inside_a_formal_one_is_not_counted_twice(conn):
+    add_event(conn, "pause", 100, detail={"reason": "decision"})
+    add_event(conn, "turn_end", 105)
+    add_event(conn, "prompt", 150, detail={"prompt": "/harness:retomar web aprobar"})
+    add_event(conn, "resume", 151, actor=HUMAN_ACTOR, detail={"decision": "approve"})
+
+    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert wait["wait_type"] == "formal"
+    assert wait["duration_seconds"] == 51
+
+
+def test_running_agent_lasts_until_now_and_is_marked_running(conn):
+    add_agent(conn, "live", "implementer", 10, None)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(70)))["live"]
+
+    assert lane["running"] is True
+    assert lane["ended_at"] is None
+    assert lane["duration_seconds"] == 60
+
+
+def test_finished_agent_is_not_running(seeded_job):
+    lane = lanes_by_id(traces_query.job_timeline(seeded_job, JOB, now=at(1000)))["a-plan"]
+
+    assert lane["running"] is False
+
+
+def test_agents_of_another_job_in_the_same_session_do_not_appear(seeded_job):
+    add_agent(seeded_job, "x-impl", "implementer", 5, 9, job_id=OTHER_JOB)
+
+    timeline = traces_query.job_timeline(seeded_job, JOB, now=at(1000))
+
+    assert "x-impl" not in lanes_by_id(timeline)
+
+
+def test_phantom_agent_without_start_or_tools_is_ignored(seeded_job):
+    add_agent(seeded_job, "ghost", "harness:orchestrator", None, 99)
+
+    timeline = traces_query.job_timeline(seeded_job, JOB, now=at(1000))
+
+    assert "ghost" not in lanes_by_id(timeline)
+    assert len(timeline) == 4
+
+
+def test_agent_without_start_but_with_tool_calls_is_kept_without_duration(conn):
+    add_agent(conn, "odd", "implementer", None, 99)
+    traces_store.start_tool_call(conn, "tu1", session_id=SESSION, agent_id="odd", tool_name="Bash")
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(1000)))["odd"]
+
+    assert lane["duration_seconds"] is None
+    assert lane["batch"] is None
+
+
+def test_orchestrator_lane_comes_from_the_main_agent_of_the_job_session(conn):
+    traces_store.upsert_session(
+        conn, SESSION, current_job_id=JOB, started_at=at(0), ended_at=at(500)
+    )
+    traces_store.upsert_agent(
+        conn, "main:s1", session_id=SESSION, agent_type="orchestrator", job_id=None,
+        started_at=at(0),
+    )
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["lane_kind"] == "orchestrator"
+    assert lane["agent_id"] == "main:s1"
+    assert lane["ended_at"] == at(500)
+    assert lane["duration_seconds"] == 500
+    assert lane["running"] is False
+
+
+def test_orchestrator_of_an_open_session_is_running(conn):
+    traces_store.upsert_session(conn, SESSION, current_job_id=JOB, started_at=at(0))
+    traces_store.upsert_agent(
+        conn, "main:s1", session_id=SESSION, agent_type="orchestrator", started_at=at(0)
+    )
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(90))
+
+    assert lane["running"] is True
+    assert lane["duration_seconds"] == 90
+
+
+def test_main_agent_of_a_session_on_another_job_is_not_in_the_timeline(conn):
+    traces_store.upsert_session(conn, SESSION, current_job_id=OTHER_JOB, started_at=at(0))
+    traces_store.upsert_agent(
+        conn, "main:s1", session_id=SESSION, agent_type="orchestrator", started_at=at(0)
+    )
+
+    assert traces_query.job_timeline(conn, JOB, now=at(90)) == []
+
+
+def test_unknown_job_has_an_empty_timeline(seeded_job):
+    assert traces_query.job_timeline(seeded_job, "missing", now=at(1000)) == []
+
+
+def test_empty_database_has_no_jobs_and_no_events(conn):
+    assert traces_query.list_jobs(conn, now=at(10)) == []
+    assert traces_query.job_events(conn, JOB, 0) == []
+
+
+def test_list_jobs_summarizes_a_closed_job(seeded_job):
+    add_event(seeded_job, "job_start", 1, detail={"title": "Web traces", "branch": "feature/web"})
+    add_event(seeded_job, "close", 300, detail={"result": "approved"})
+
+    [job] = traces_query.list_jobs(seeded_job, now=at(1000))
+
+    assert job["job_id"] == JOB
+    assert job["title"] == "Web traces"
+    assert job["branch"] == "feature/web"
+    assert job["status"] == "approved"
+    assert job["started_at"] == at(1)
+    assert job["ended_at"] == at(300)
+    assert job["duration_seconds"] == 299
+    assert job["agent_count"] == 4
+    assert job["tokens"] == 100
+
+
+def test_list_jobs_marks_open_and_paused_jobs(conn):
+    add_event(conn, "job_start", 1, detail={"title": "Open", "branch": "feature/web"})
+    add_event(conn, "job_start", 5, job_id=OTHER_JOB, detail={"title": "Paused", "branch": "x"})
+    add_event(conn, "pause", 9, job_id=OTHER_JOB, detail={"reason": "decision"})
+
+    jobs = {job["job_id"]: job for job in traces_query.list_jobs(conn, now=at(61))}
+
+    assert jobs[JOB]["status"] == "running"
+    assert jobs[JOB]["ended_at"] is None
+    assert jobs[JOB]["duration_seconds"] == 60
+    assert jobs[OTHER_JOB]["status"] == "paused"
+
+
+def test_list_jobs_after_resume_is_running_again(conn):
+    add_event(conn, "pause", 9)
+    add_event(conn, "resume", 20, actor=HUMAN_ACTOR)
+
+    [job] = traces_query.list_jobs(conn, now=at(61))
+
+    assert job["status"] == "running"
+
+
+def test_list_jobs_does_not_count_phantom_agents(seeded_job):
+    add_agent(seeded_job, "ghost", "harness:orchestrator", None, 99)
+    add_event(seeded_job, "job_start", 1, detail={"title": "T", "branch": "b"})
+
+    [job] = traces_query.list_jobs(seeded_job, now=at(1000))
+
+    assert job["agent_count"] == 4
+
+
+def test_list_jobs_tokens_are_none_safe(conn):
+    add_agent(conn, "a", "planner", 0, 5)
+    add_event(conn, "plan_path", 0, detail={"branch": "feature/web", "plan": "web.md"})
+
+    [job] = traces_query.list_jobs(conn, now=at(10))
+
+    assert job["tokens"] == 0
+    assert job["branch"] == "feature/web"
+    assert job["title"] is None
+
+
+def test_list_jobs_newest_first(conn):
+    add_event(conn, "job_start", 10, job_id="old", detail={"title": "Old", "branch": "a"})
+    add_event(conn, "job_start", 90, job_id="new", detail={"title": "New", "branch": "b"})
+
+    ids = [job["job_id"] for job in traces_query.list_jobs(conn, now=at(100))]
+
+    assert ids == ["new", "old"]
+
+
+def test_job_events_returns_only_newer_ids_in_order(conn):
+    ids = [add_event(conn, "turn_end", number) for number in range(5)]
+    add_event(conn, "turn_end", 9, job_id=OTHER_JOB)
+
+    events = traces_query.job_events(conn, JOB, ids[1])
+
+    assert [event["id"] for event in events] == ids[2:]
+    assert events[0]["kind"] == "turn_end"
+    assert events[0]["at"] == at(2)
+
+
+def test_job_events_parse_detail_and_flag_internal_prompts(conn):
+    add_event(conn, "prompt", 1, detail={"prompt": AGENT_MESSAGE_PROMPT})
+    add_event(conn, "prompt", 2, detail={"prompt": "hello"})
+    add_event(conn, "turn_end", 3)
+
+    internal, human, other = traces_query.job_events(conn, JOB, 0)
+
+    assert internal["internal"] is True
+    assert human["internal"] is False
+    assert other["internal"] is False
+    assert human["detail"] == {"prompt": "hello"}
+    assert other["detail"] == {}
+
+
+def test_job_events_are_limited_to_500(conn):
+    for number in range(520):
+        add_event(conn, "turn_end", number % 60)
+
+    events = traces_query.job_events(conn, JOB, 0)
+
+    assert len(events) == 500
+    assert events[-1]["id"] == 500
+
+
+def test_job_events_tolerate_corrupt_detail(conn):
+    conn.execute(
+        "INSERT INTO events (at, job_id, kind, detail_json) VALUES (?, ?, 'prompt', 'not json')",
+        (at(1), JOB),
+    )
+
+    [event] = traces_query.job_events(conn, JOB, 0)
+
+    assert event["detail"] == {}
+    assert event["internal"] is False
+
+
+def test_orchestrator_lane_survives_when_the_session_moves_to_another_job(conn):
+    traces_store.upsert_session(conn, SESSION, current_job_id=JOB, started_at=at(0))
+    traces_store.upsert_agent(
+        conn, "main:s1", session_id=SESSION, agent_type="orchestrator", started_at=at(0)
+    )
+    add_event(conn, "turn_end", 10)
+    traces_store.set_session_job(conn, SESSION, OTHER_JOB)
+    add_event(conn, "job_start", 20, job_id=OTHER_JOB, detail={"title": "B", "branch": "b"})
+
+    first = traces_query.job_timeline(conn, JOB, now=at(100))
+    second = traces_query.job_timeline(conn, OTHER_JOB, now=at(100))
+
+    assert [lane["agent_id"] for lane in first] == ["main:s1"]
+    assert [lane["agent_id"] for lane in second] == ["main:s1"]
+    assert traces_query.list_jobs(conn, now=at(100))[-1]["agent_count"] == 1
+
+
+def test_agent_of_another_type_has_no_stage_or_iteration(conn):
+    stage_set(conn, 5, 1)
+    review_start(conn, 6, 1, 1)
+    add_agent(conn, "x-explorer", "explorer", 10, 20)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["x-explorer"]
+
+    assert (lane["stage"], lane["iteration"], lane["batch"]) == (None, None, None)
+
+
+def test_implementer_of_an_old_batch_with_several_stages_since_the_last_review_has_no_stage(conn):
+    stage_set(conn, 5, 1, batch=1)
+    stage_set(conn, 6, 2, batch=1)
+    add_agent(conn, "old-impl", "implementer", 7, 30)
+
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["old-impl"]
+
+    assert (lane["stage"], lane["iteration"], lane["batch"]) == (None, 1, 1)

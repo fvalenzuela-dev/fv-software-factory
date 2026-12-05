@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""PreToolUse hook that blocks any tool call touching files that may contain secrets.
+
+Reads the hook payload from stdin. Exits with code 2 (block) and a message on
+stderr when the call references a protected file; exits with code 0 otherwise.
+"""
+
+import json
+import re
+import sys
+
+BLOCK_EXIT_CODE = 2
+ALLOW_EXIT_CODE = 0
+
+ALLOWED_TEMPLATE_PATTERN = re.compile(
+    r"^\.env\.(example|sample|template|dist)$", re.IGNORECASE
+)
+
+SECRET_FILE_NAME_PATTERNS = [
+    r"^\.env$",
+    r"^\.env\..+$",
+    r"^.+\.env$",
+    r"^web(\..+)?\.config$",
+    r"^app\.config$",
+    r"^connectionstrings(\..+)?\.config$",
+    r"^appsettings(\..+)?\.json$",
+    r"^local\.settings\.json$",
+    r"^secrets?(\..+)?\.(json|ya?ml|toml|xml|ini)$",
+    r"^credentials(\..+)?$",
+    r"^application(-.+)?\.(properties|ya?ml)$",
+    r"^bootstrap(-.+)?\.(properties|ya?ml)$",
+    r"^database\.ya?ml$",
+    r"^wp-config\.php$",
+    r"^\.npmrc$",
+    r"^\.yarnrc(\.yml)?$",
+    r"^\.pypirc$",
+    r"^\.netrc$",
+    r"^\.pgpass$",
+    r"^\.my\.cnf$",
+    r"^\.htpasswd$",
+    r"^\.git-credentials$",
+    r"^id_(rsa|dsa|ecdsa|ed25519)$",
+    r"^kubeconfig$",
+    r"^.*service[-_]?account.*\.json$",
+    r"^.*firebase-adminsdk.*\.json$",
+    r"^.+\.(pem|key|p12|pfx|jks|keystore|ppk|kdbx|asc|gpg)$",
+    r"^.+\.tfvars(\.json)?$",
+    r"^.+\.tfstate(\.backup)?$",
+]
+
+SECRET_PATH_PATTERNS = [
+    r"(^|/)\.ssh/",
+    r"(^|/)\.gnupg/",
+    r"(^|/)\.aws/(credentials|config)$",
+    r"(^|/)\.azure/",
+    r"(^|/)\.config/gcloud/",
+    r"(^|/)\.kube/config$",
+    r"(^|/)\.docker/config\.json$",
+    r"(^|/)secrets?/",
+]
+
+ENVIRONMENT_DUMP_PATTERNS = [
+    r"(^|[\s;&|(])printenv\b",
+    r"(^|[;&|(]\s*|^\s*)env\s*($|[;&|)>])",
+    r"(^|[;&|(]\s*|^\s*)export\s+-p\b",
+]
+
+PATH_INPUT_KEYS = ["file_path", "notebook_path", "path", "pattern", "glob"]
+
+TOKEN_SEPARATORS = re.compile(r"[\s'\"<>|;&()=`,]+")
+
+GLOB_CHARACTERS = re.compile(r"[*?\[\]{}]")
+GLOB_SAMPLE_CHARACTER = "x"
+
+COMPILED_FILE_NAME_PATTERNS = [
+    re.compile(pattern, re.IGNORECASE) for pattern in SECRET_FILE_NAME_PATTERNS
+]
+COMPILED_PATH_PATTERNS = [
+    re.compile(pattern, re.IGNORECASE) for pattern in SECRET_PATH_PATTERNS
+]
+COMPILED_ENVIRONMENT_DUMP_PATTERNS = [
+    re.compile(pattern) for pattern in ENVIRONMENT_DUMP_PATTERNS
+]
+
+BLOCKED_FILE_MESSAGE = (
+    "Bloqueado por el harness: '{target}' puede contener secretos "
+    "(credenciales, claves o cadenas de conexión). Los agentes no pueden leer, "
+    "buscar, modificar ni ejecutar comandos sobre estos archivos. Si necesitas "
+    "conocer su estructura, pide al usuario una versión de ejemplo sin valores "
+    "reales (por ejemplo .env.example)."
+)
+BLOCKED_ENVIRONMENT_MESSAGE = (
+    "Bloqueado por el harness: volcar las variables de entorno puede exponer "
+    "secretos. Si necesitas una variable concreta, pide al usuario que confirme "
+    "su nombre (no su valor)."
+)
+
+
+def expand_glob_variants(path):
+    """Return concrete path variants of a glob so wildcards cannot hide a secret.
+
+    Wildcards are both removed (".env*" -> ".env") and replaced by a sample
+    character ("*.pem" -> "x.pem") to cover patterns on either side of a name.
+    """
+    if not GLOB_CHARACTERS.search(path):
+        return [path]
+    stripped = GLOB_CHARACTERS.sub("", path)
+    sampled = GLOB_CHARACTERS.sub(GLOB_SAMPLE_CHARACTER, path)
+    return [stripped, sampled]
+
+
+def is_concrete_secret_path(normalized):
+    """Return True when a path without wildcards points to a protected file."""
+    file_name = normalized.rstrip("/").split("/")[-1]
+    if not file_name:
+        return False
+    if ALLOWED_TEMPLATE_PATTERN.match(file_name):
+        return False
+    if any(pattern.match(file_name) for pattern in COMPILED_FILE_NAME_PATTERNS):
+        return True
+    return any(pattern.search(normalized) for pattern in COMPILED_PATH_PATTERNS)
+
+
+def is_secret_path(candidate):
+    """Return True when the given path or glob points to a protected file."""
+    normalized = candidate.strip().replace("\\", "/")
+    if not normalized:
+        return False
+    return any(
+        is_concrete_secret_path(variant)
+        for variant in expand_glob_variants(normalized)
+    )
+
+
+def find_secret_in_command(command):
+    """Return the first protected path referenced in a shell command, if any."""
+    for token in TOKEN_SEPARATORS.split(command):
+        if is_secret_path(token):
+            return token
+    return None
+
+
+def dumps_environment(command):
+    """Return True when the command prints the whole environment."""
+    return any(
+        pattern.search(command) for pattern in COMPILED_ENVIRONMENT_DUMP_PATTERNS
+    )
+
+
+def block(message):
+    """Print the reason for Claude and stop the tool call."""
+    print(message, file=sys.stderr)
+    sys.exit(BLOCK_EXIT_CODE)
+
+
+def main():
+    """Inspect the tool call and block it if it touches secrets."""
+    payload = json.load(sys.stdin)
+    tool_input = payload.get("tool_input") or {}
+
+    for key in PATH_INPUT_KEYS:
+        value = tool_input.get(key)
+        if isinstance(value, str) and is_secret_path(value):
+            block(BLOCKED_FILE_MESSAGE.format(target=value))
+
+    command = tool_input.get("command")
+    if isinstance(command, str):
+        secret_target = find_secret_in_command(command)
+        if secret_target:
+            block(BLOCKED_FILE_MESSAGE.format(target=secret_target))
+        if dumps_environment(command):
+            block(BLOCKED_ENVIRONMENT_MESSAGE)
+
+    sys.exit(ALLOW_EXIT_CODE)
+
+
+if __name__ == "__main__":
+    main()

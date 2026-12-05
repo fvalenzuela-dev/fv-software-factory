@@ -1,0 +1,329 @@
+"""Structural tests for the "Trazas" tab of the board: ``board/traces.js`` and its tabs in ``dashboard.html``.
+
+There is no JavaScript runner in the project, so the sources are read as text. The helpers
+return an empty string when a file is missing, which makes every missing-file failure an
+assertion failure instead of an I/O error. Labels are compared with the constants of the
+Python modules that produce the values (``board.py``, ``traces_store.py``, ``capture_trace.py``).
+"""
+
+import re
+from pathlib import Path
+
+import board
+import capture_trace
+import trace_server
+import traces_query
+import traces_store
+from test_dashboard_html import function_body, label_map_keys
+
+BOARD_DIR = Path(__file__).resolve().parent.parent / "board"
+TRACES_PATH = BOARD_DIR / "traces.js"
+DASHBOARD_PATH = BOARD_DIR / "dashboard.html"
+SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+HTML_INJECTION_APIS = ("innerHTML", "insertAdjacentHTML", "outerHTML", "document.write")
+ENGLISH_UI_WORDS = ("Loading", "Error", "Waiting", "Traces", "Statistics")
+ABSOLUTE_URL = re.compile(r"https?://|(?<![\w:])//[\w.-]", re.IGNORECASE)
+DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
+FETCH_CALL = re.compile(r"\bfetch\(([^)]*)\)")
+API_CONSTANT = re.compile(r"^const API_[A-Z_]+ = (.+?);$", re.MULTILINE)
+POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
+POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
+TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
+HOOK_KINDS = (
+    capture_trace.KIND_SESSION_START, traces_store.KIND_PROMPT, traces_store.KIND_TURN_END,
+    capture_trace.KIND_SUBAGENT_START, capture_trace.KIND_SUBAGENT_STOP, capture_trace.KIND_SESSION_END,
+)
+HARNESS_KINDS = tuple(
+    value for name, value in vars(board).items() if name.startswith("TRACE_KIND_")
+)
+AGENT_TYPES = (
+    traces_store.ORCHESTRATOR_TYPE, traces_query.IMPLEMENTER_TYPE, *sorted(traces_query.REVIEWER_TYPES),
+    *sorted(traces_query.PLANNING_TYPES),
+)
+LABEL_MAPS = {
+    "KIND_LABELS": HOOK_KINDS + HARNESS_KINDS,
+    "AGENT_TYPE_LABELS": AGENT_TYPES,
+    "JOB_STATUS_LABELS": (
+        traces_query.STATE_RUNNING, traces_query.STATE_PAUSED, board.RESULT_APPROVED,
+        board.RESULT_STOPPED, board.RESULT_ESCALATED,
+    ),
+    "TOOL_STATUS_LABELS": (traces_store.STATUS_RUNNING, traces_store.STATUS_OK, traces_store.STATUS_ERROR),
+    "WAIT_LABELS": (traces_query.WAIT_FORMAL, traces_query.WAIT_INFORMAL),
+}
+
+
+def read_source(path: Path) -> str:
+    """Return the file text, or an empty string if it is missing."""
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def read_traces() -> str:
+    return read_source(TRACES_PATH)
+
+
+def test_traces_file_exists_and_is_not_empty():
+    assert read_traces().strip() != ""
+
+
+def test_never_injects_html():
+    text = read_traces()
+
+    found = [api for api in HTML_INJECTION_APIS if api in text]
+
+    assert text != ""
+    assert found == []
+
+
+def test_references_no_external_resources_besides_the_svg_namespace():
+    text = read_traces().replace(SVG_NAMESPACE, "")
+
+    assert text != ""
+    assert ABSOLUTE_URL.search(text) is None
+    assert DYNAMIC_IMPORT.search(text) is None
+
+
+def test_fetches_only_relative_api_routes_without_cache():
+    text = read_traces()
+    calls = FETCH_CALL.findall(text)
+    routes = API_CONSTANT.findall(text)
+
+    assert calls != []
+    assert routes != []
+    assert all("FETCH_OPTIONS" in call and '"' not in call for call in calls)
+    assert all(route.startswith('"/api/') for route in routes)
+    assert re.search(r'const FETCH_OPTIONS = \{ cache: "no-store" \};', text) is not None
+
+
+def test_polls_every_three_seconds_asking_only_for_what_is_new():
+    text = read_traces()
+
+    assert POLL_INTERVAL_CONSTANT.search(text) is not None
+    assert POLL_TIMER.search(text) is not None
+    assert "after=" in text
+
+
+def test_event_cursor_advances_only_after_painting():
+    body = function_body(read_traces(), "refreshJob")
+
+    assert body != ""
+    assert "paintJob(" in body
+    assert "eventsCursor = " in body
+    assert body.index("paintJob(") < body.index("eventsCursor = ")
+
+
+def test_draws_the_cascade_with_svg_elements():
+    text = read_traces()
+
+    assert "createElementNS" in text
+    assert SVG_NAMESPACE in text
+    assert 'const SVG_NAMESPACE = "%s";' % SVG_NAMESPACE in text
+
+
+def test_every_known_value_has_a_spanish_label():
+    text = read_traces()
+
+    missing = {
+        map_name: [value for value in values if value not in label_map_keys(text, map_name)]
+        for map_name, values in LABEL_MAPS.items()
+    }
+
+    assert text != ""
+    assert missing == {map_name: [] for map_name in LABEL_MAPS}
+
+
+def test_has_no_english_interface_words():
+    text = read_traces()
+
+    found = [word for word in ENGLISH_UI_WORDS if re.search(rf"\b{word}\b", text)]
+
+    assert text != ""
+    assert found == []
+
+
+def test_warns_when_the_api_reports_no_trace_database():
+    text = read_traces()
+
+    assert re.search(r'const TEXT_NO_TRACES = "[^"]+";', text) is not None
+    assert re.search(r"\.traces\s*===\s*false", text) is not None
+    assert "TEXT_NO_TRACES" in function_body(text, "showTracesNotice")
+
+
+def test_orchestrator_lane_is_clipped_and_marked_as_shared():
+    text = read_traces()
+    body = function_body(text, "clipOrchestratorLane")
+
+    assert body != ""
+    assert "eventsStart" in body and "eventsEnd" in body
+    assert re.search(r'const TEXT_SHARED = "[^"]*de la sesión \(compartido\)[^"]*";', text) is not None
+    assert "TEXT_SHARED" in text.replace("const TEXT_SHARED", "")
+
+
+def test_job_events_and_tools_are_requested_with_a_cursor():
+    text = read_traces()
+
+    assert "/events?after=" in text
+    assert "/tools?after=" in text
+
+
+def test_every_declared_constant_is_used():
+    text = read_traces()
+    names = re.findall(r"^const ([A-Z][A-Z_]+) =", text, re.MULTILINE)
+
+    unused = [name for name in names if len(re.findall(rf"\b{name}\b", text)) < 2]
+
+    assert names != []
+    assert unused == []
+
+
+def test_theme_colors_are_variables_defined_for_light_and_dark():
+    dashboard = read_source(DASHBOARD_PATH)
+    variables = set(re.findall(r"var\((--trace-[\w-]+)\)", dashboard))
+
+    defined = {name: len(re.findall(rf"{name}:", dashboard)) for name in variables}
+
+    assert variables != set()
+    assert all(count >= 2 for count in defined.values())
+
+
+def test_dashboard_loads_traces_js_with_a_relative_path():
+    text = read_source(DASHBOARD_PATH)
+
+    assert re.search(r'<script src="traces\.js"></script>', text) is not None
+
+
+def test_dashboard_has_three_accessible_tabs():
+    text = read_source(DASHBOARD_PATH)
+
+    tabs = TAB_ELEMENT.findall(text)
+
+    assert len(tabs) == 3
+    assert all("aria-controls=" in tab and "aria-selected=" in tab for tab in tabs)
+    assert 'role="tablist"' in text
+    assert text.count('role="tabpanel"') == 3
+
+
+def test_server_whitelist_serves_the_real_traces_js(tmp_path):
+    served = trace_server.resolve_static("/traces.js", str(tmp_path), str(BOARD_DIR))
+
+    assert served == str(TRACES_PATH.resolve())
+
+
+PAGE_HELPERS = ("fill", "el", "label")
+DECLARATION_KEYWORDS = re.compile(r"\b(?:const|let|var|function|class)\b")
+IIFE_OPENING = "(() => {\n\"use strict\";"
+IIFE_CLOSING = re.compile(r"\n\}\)\(\);\s*$")
+
+
+def test_is_one_iife_that_declares_nothing_global():
+    text = read_traces()
+    before_iife = text.partition(IIFE_OPENING)[0]
+
+    assert text != ""
+    assert IIFE_OPENING in text
+    assert IIFE_CLOSING.search(text) is not None
+    assert DECLARATION_KEYWORDS.search(re.sub(r"/\*.*?\*/", "", before_iife, flags=re.DOTALL)) is None
+
+
+def test_reuses_the_page_helpers_instead_of_redefining_them():
+    text = read_traces()
+    page = read_source(DASHBOARD_PATH)
+
+    redefined = [name for name in PAGE_HELPERS if re.search(rf"function {name}\(", text)]
+    missing_in_page = [name for name in PAGE_HELPERS if not re.search(rf"function {name}\(", page)]
+
+    assert text != ""
+    assert redefined == []
+    assert missing_in_page == []
+
+
+def test_refresh_job_asks_for_events_after_the_stored_cursor():
+    body = function_body(read_traces(), "refreshJob")
+
+    assert body != ""
+    assert re.search(r"SUFFIX_EVENTS \+ state\.eventsCursor", body) is not None
+
+
+def test_place_lane_clips_the_orchestrator_with_max_and_min():
+    text = read_traces()
+
+    assert "clipOrchestratorLane(" in function_body(text, "placeLane")
+    clip = function_body(text, "clipOrchestratorLane")
+    assert "Math.max(" in clip and "Math.min(" in clip
+
+
+def test_refresh_jobs_shows_the_notice_for_a_missing_database():
+    assert "showTracesNotice(" in function_body(read_traces(), "refreshJobs")
+
+
+def test_refresh_tools_uses_its_cursor_and_merges_pages_by_id():
+    body = function_body(read_traces(), "refreshTools")
+
+    assert body != ""
+    assert re.search(r"SUFFIX_TOOLS \+ cursor", body) is not None
+    assert "state.toolsCursor" in body
+    assert "mergeCalls(" in body
+    assert "payload.tools : " not in body
+
+
+def test_internal_prompts_are_not_shown_as_a_person_message():
+    text = read_traces()
+    body = function_body(text, "eventKindText")
+
+    assert body != ""
+    assert ".internal" in body
+    assert re.search(r'const TEXT_KIND_INTERNAL_PROMPT = "[^"]+";', text) is not None
+    assert "TEXT_KIND_INTERNAL_PROMPT" in body
+    assert "eventKindText(" in function_body(text, "renderEvents")
+
+
+def test_bar_and_tooltip_show_the_duration_of_the_drawn_span():
+    text = read_traces()
+    bar = function_body(text, "buildBar")
+    tooltip = function_body(text, "laneTooltip")
+
+    assert function_body(text, "laneSeconds") != ""
+    assert "laneSeconds(item)" in bar
+    assert "duration_seconds" not in bar
+    assert "duration_seconds" not in tooltip
+
+
+def test_has_no_unnamed_number_constant_or_reviewer_literal_in_actor_text():
+    text = read_traces()
+
+    assert text != ""
+    assert re.search(r"\bTEN\b", text) is None
+    assert '"reviewer"' not in function_body(text, "actorText")
+
+
+def test_lane_group_uses_the_stage_and_marks_batches_as_historic():
+    text = read_traces()
+    body = function_body(text, "laneGroup")
+
+    assert "lane.stage" in body
+    assert 'const TEXT_GROUP_STAGE = "Etapa {stage}";' in text
+    assert 'const TEXT_GROUP_PLANNING = "Planificación";' in text
+    assert 'const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";' in text
+    assert 'const TEXT_GROUP_UNASSIGNED = "Sin etapa asignada";' in text
+    assert "Sin tanda asignada" not in text
+    assert "tanda 0" not in text
+
+
+def test_lane_group_takes_the_number_from_the_stage_and_falls_back_to_the_batch():
+    body = function_body(read_traces(), "laneGroup")
+
+    assert re.search(r"const number = hasStage \? lane\.stage : lane\.batch;", body) is not None
+    assert re.search(r"const template = hasStage \? TEXT_GROUP_STAGE : TEXT_GROUP_BATCH;", body) is not None
+    assert re.search(r"const kind = hasStage \? ORDER_STAGE : ORDER_BATCH;", body) is not None
+
+
+def test_lane_label_no_longer_reads_the_removed_stages_field():
+    text = read_traces()
+
+    assert "lane.stages" not in text
+    assert "TEXT_LANE_STAGES" not in text
+
+
+def test_batch_wording_only_appears_in_the_historic_templates():
+    lines = [line for line in read_traces().splitlines() if "Tanda" in line]
+
+    assert lines == ['const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";']

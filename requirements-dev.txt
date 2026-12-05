@@ -1,0 +1,4 @@
+pytest
+pytest-cov
+diff-cover
+mutmut>=2.4,<3
