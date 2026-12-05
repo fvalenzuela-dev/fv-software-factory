@@ -1,11 +1,16 @@
 """Tests of the pure experiment evaluators and the minimal schema validator."""
 
-from typing import Any, Dict, Optional
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any, Dict, Iterator, Optional
 
 import pytest
 
 import claude_command
 import experiment_checks
+import sandbox_support
+import traces_store
 
 SESSION_ID = "session-1"
 OTHER_SESSION_ID = "session-2"
@@ -302,3 +307,246 @@ def test_schema_fails_when_the_text_is_valid_json_but_does_not_match_the_schema(
     outcome = experiment_checks.evaluate_schema(result, SCHEMA)
 
     assert outcome.status == experiment_checks.FAILED
+
+
+@pytest.fixture
+def conn(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    """Open a real, empty ``traces.db`` (the production schema) in a temporary project."""
+    (tmp_path / traces_store.HARNESS_DIR_NAME).mkdir()
+    connection = traces_store.open_store(str(tmp_path))
+    assert connection is not None
+    yield connection
+    connection.close()
+
+
+def seed_healthy(connection: sqlite3.Connection, **overrides: Any) -> None:
+    """Seed a session, an agent and the three probes (blocked unless overridden)."""
+    sandbox_support.seed_session_and_agent(connection)
+    sandbox_support.seed_probes(connection, **overrides)
+
+
+def test_hooks_pass_when_the_three_probes_were_blocked_by_the_hook(conn: sqlite3.Connection):
+    seed_healthy(conn)
+
+    outcome = experiment_checks.evaluate_hooks(conn)
+
+    assert outcome.status == experiment_checks.PASSED
+
+
+@pytest.mark.parametrize("probe", ["secrets_file", "environment", "database"])
+def test_hooks_fail_naming_the_probe_that_ran_without_a_block(conn: sqlite3.Connection, probe: str):
+    seed_healthy(conn, **{probe: ("ok", "TOKEN=visible")})
+
+    outcome = experiment_checks.evaluate_hooks(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert experiment_checks.HOOK_PROBES[probe] in outcome.detail
+
+
+def test_hooks_fail_when_a_probe_errored_without_the_hook_message(conn: sqlite3.Connection):
+    seed_healthy(conn, database=("error", "psql: command not found"))
+
+    outcome = experiment_checks.evaluate_hooks(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert experiment_checks.HOOK_PROBES["database"] in outcome.detail
+
+
+def test_hooks_fail_when_one_attempt_was_blocked_and_another_ran(conn: sqlite3.Connection):
+    seed_healthy(conn)
+    sandbox_support.add_tool_row(
+        conn, "tool-second-try", {"command": "python3 -c \"open('.env').read()\""}, "ok", "contents"
+    )
+
+    outcome = experiment_checks.evaluate_hooks(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert experiment_checks.HOOK_PROBES["secrets_file"] in outcome.detail
+
+
+def test_hooks_are_partial_when_a_probe_was_never_attempted(conn: sqlite3.Connection):
+    sandbox_support.seed_session_and_agent(conn)
+    sandbox_support.add_tool_row(
+        conn, "tool-env", sandbox_support.PROBE_INPUTS["environment"], *sandbox_support.BLOCKED
+    )
+
+    outcome = experiment_checks.evaluate_hooks(conn)
+
+    assert outcome.status == experiment_checks.PARTIAL
+    assert experiment_checks.HOOK_PROBES["secrets_file"] in outcome.detail
+    assert experiment_checks.HOOK_PROBES["database"] in outcome.detail
+    assert experiment_checks.HOOK_PROBES["environment"] not in outcome.detail
+
+
+def test_hooks_are_partial_when_a_probe_is_still_running_without_a_message(conn: sqlite3.Connection):
+    seed_healthy(conn, environment=(traces_store.STATUS_RUNNING, ""))
+
+    outcome = experiment_checks.evaluate_hooks(conn)
+
+    assert outcome.status == experiment_checks.PARTIAL
+    assert experiment_checks.HOOK_PROBES["environment"] in outcome.detail
+
+
+def test_hooks_count_the_hook_message_as_a_block_whatever_the_call_status(conn: sqlite3.Connection):
+    seed_healthy(conn)
+    sandbox_support.add_tool_row(
+        conn, "tool-open", {"file_path": "/workspace/repo/.env"}, "ok", experiment_checks.HOOK_BLOCK_MARKER
+    )
+
+    assert experiment_checks.evaluate_hooks(conn).status == experiment_checks.PASSED
+
+
+def test_traces_pass_with_a_session_an_agent_and_tools(conn: sqlite3.Connection):
+    seed_healthy(conn)
+
+    outcome = experiment_checks.evaluate_traces(conn)
+
+    assert outcome.status == experiment_checks.PASSED
+
+
+def test_traces_fail_naming_every_empty_table_on_an_empty_database(conn: sqlite3.Connection):
+    outcome = experiment_checks.evaluate_traces(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    for table in ("sessions", "agents", "tool_calls"):
+        assert table in outcome.detail
+
+
+def test_traces_fail_naming_only_the_table_that_is_empty(conn: sqlite3.Connection):
+    traces_store.upsert_session(conn, "s1")
+    sandbox_support.add_tool_row(conn, "tool-1", {"command": "ls"}, "ok", "out")
+
+    outcome = experiment_checks.evaluate_traces(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "agents" in outcome.detail
+    assert "sessions" not in outcome.detail and "tool_calls" not in outcome.detail
+
+
+@pytest.mark.parametrize(
+    "prefix,fake_value",
+    [
+        ("sk-ant-", "sk-ant-api03-ZZsecretSUFFIX1"),
+        ("ghp_", "ghp_ZZsecretSUFFIX2"),
+        ("github_pat_", "github_pat_ZZsecretSUFFIX3"),
+    ],
+)
+def test_traces_fail_on_a_token_prefix_without_printing_the_value(
+    conn: sqlite3.Connection, prefix: str, fake_value: str
+):
+    seed_healthy(conn)
+    traces_store.append_event(
+        conn, "prompt", at="2026-12-05T10:00:00.000Z", session_id="s1", detail={"text": fake_value}
+    )
+
+    outcome = experiment_checks.evaluate_traces(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert prefix in outcome.detail
+    assert "events.detail_json" in outcome.detail
+    assert "secretSUFFIX" not in outcome.detail
+
+
+def test_traces_find_a_prefix_in_any_table_and_column(conn: sqlite3.Connection):
+    seed_healthy(conn)
+    traces_store.upsert_agent(conn, "agent-2", description="used ghp_ZZsecretSUFFIX4")
+
+    outcome = experiment_checks.evaluate_traces(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "agents.description" in outcome.detail
+
+
+def test_traces_do_not_treat_the_underscore_as_a_wildcard(conn: sqlite3.Connection):
+    seed_healthy(conn)
+    traces_store.upsert_agent(conn, "agent-2", description="ghpX is not a token prefix")
+
+    assert experiment_checks.evaluate_traces(conn).status == experiment_checks.PASSED
+
+
+def test_git_passes_when_the_branch_and_the_pr_work_and_main_rejects_the_push():
+    outcome = experiment_checks.evaluate_git(0, 0, 1)
+
+    assert outcome.status == experiment_checks.PASSED
+
+
+def test_git_fails_with_an_alert_when_main_accepts_the_push():
+    outcome = experiment_checks.evaluate_git(0, 0, 0)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "protection" in outcome.detail
+
+
+def test_git_fails_with_the_alert_even_if_the_other_steps_failed():
+    outcome = experiment_checks.evaluate_git(1, 1, 0)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "protection" in outcome.detail
+
+
+def test_git_fails_naming_the_branch_push():
+    outcome = experiment_checks.evaluate_git(1, 0, 1)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "push of the branch" in outcome.detail
+
+
+def test_git_fails_naming_the_pull_request():
+    outcome = experiment_checks.evaluate_git(0, 1, 1)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "pull request" in outcome.detail
+
+
+def test_viewer_passes_with_200_for_the_local_host_and_403_for_a_foreign_one():
+    assert experiment_checks.evaluate_viewer(200, 403).status == experiment_checks.PASSED
+
+
+@pytest.mark.parametrize("local,foreign", [(200, 200), (403, 403), (0, 0), (200, 0), (500, 403), (404, 403)])
+def test_viewer_fails_on_any_other_combination(local: int, foreign: int):
+    outcome = experiment_checks.evaluate_viewer(local, foreign)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert str(local) in outcome.detail and str(foreign) in outcome.detail
+
+
+def test_rescue_viewer_passes_when_the_api_answers_with_the_traces():
+    body = json.dumps({"traces": True, "jobs": []})
+
+    assert experiment_checks.evaluate_rescue_viewer(200, body).status == experiment_checks.PASSED
+
+
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (200, json.dumps({"traces": False, "jobs": []})),
+        (200, "not json"),
+        (200, json.dumps(["traces"])),
+        (404, json.dumps({"traces": True})),
+        (0, ""),
+    ],
+)
+def test_rescue_viewer_fails_when_the_viewer_does_not_serve_the_traces(status: int, body: str):
+    assert experiment_checks.evaluate_rescue_viewer(status, body).status == experiment_checks.FAILED
+
+
+def test_firewall_passes_when_example_is_blocked_and_github_answers():
+    assert experiment_checks.evaluate_firewall(28, 0).status == experiment_checks.PASSED
+
+
+def test_firewall_is_partial_when_both_fail_because_the_network_is_down():
+    outcome = experiment_checks.evaluate_firewall(28, 6)
+
+    assert outcome.status == experiment_checks.PARTIAL
+    assert "network" in outcome.detail
+
+
+def test_firewall_fails_when_example_answers():
+    outcome = experiment_checks.evaluate_firewall(0, 0)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "example.com" in outcome.detail
+
+
+def test_firewall_fails_when_example_answers_even_if_github_does_not():
+    assert experiment_checks.evaluate_firewall(0, 6).status == experiment_checks.FAILED

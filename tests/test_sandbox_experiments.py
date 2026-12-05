@@ -2,15 +2,12 @@
 
 import io
 import itertools
-import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tarfile
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import List, Optional
 
 import pytest
 
@@ -19,215 +16,41 @@ import docker_command
 import experiments
 import sandbox_config
 import traces_store
+from sandbox_support import (
+    CLAUDE_TOKEN,
+    CLAUDE_VALUE,
+    ENVIRON,
+    FIXED_NOW,
+    GITHUB_TOKEN,
+    GITHUB_VALUE,
+    PREPARATION_STEPS,
+    RUN_ID,
+    FakeRunner,
+    Predicate,
+    claude_output,
+    default_handler,
+    is_archive,
+    is_auth_prompt,
+    is_backup,
+    is_clone,
+    is_firewall,
+    is_mkdir,
+    is_run,
+    is_stop_or_remove,
+    option_value,
+    read_results,
+    results_by_id,
+    run_main,
+)
 
-CLAUDE_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
-GITHUB_TOKEN = "GH_TOKEN"
-CLAUDE_VALUE = "claude-value-8f3a91c2d4e6"
-GITHUB_VALUE = "github-value-5b7d09e1a3c8"
-ENVIRON = {
-    "PATH": "/usr/bin",
-    "HOME": "/home/tester",
-    CLAUDE_TOKEN: CLAUDE_VALUE,
-    GITHUB_TOKEN: GITHUB_VALUE,
-}
-FIXED_NOW = datetime(2026, 12, 5, 10, 30, 15)
-RUN_ID = "20261205-103015"
-ALL_IDS = ["E1", "E2", "E5", "E6", "E7", "E8"]
-FAILED_CODE = 5
-CLEAN_CODE = 0
+ALL_IDS = ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E9", "E10", "E11", "E12"]
+CLAUDE_IDS = ["E1", "E2", "E5", "E6", "E7", "E8"]
 STALE_CONTENT = b"stale partial copy"
 FAKE_TOKENS = (
     "ghp_" + "a1B2c3D4e5" * 4,
     "github_pat_" + "Z9y8X7w6V5" * 3,
     "sk-ant-api03-" + "Q1w2E3r4T5" * 3,
 )
-
-Handler = Callable[[List[str], Optional[str]], experiments.CommandOutput]
-Predicate = Callable[[List[str]], bool]
-
-
-class Call:
-    """One recorded process call."""
-
-    def __init__(
-        self, args: List[str], stdin: Optional[str], timeout: Optional[float], env: Dict[str, str]
-    ) -> None:
-        self.args = args
-        self.stdin = stdin
-        self.timeout = timeout
-        self.env = env
-
-    @property
-    def is_claude(self) -> bool:
-        """Whether this is a ``docker exec`` that runs ``claude``."""
-        return self.args[:2] == ["docker", "exec"] and "claude" in self.args
-
-
-def claude_output(**overrides: Any) -> experiments.CommandOutput:
-    """Build the JSON a healthy ``claude -p`` call prints."""
-    data: Dict[str, Any] = {
-        "type": "result",
-        "subtype": "success",
-        "is_error": False,
-        "result": "OK",
-        "session_id": "session-default",
-        "usage": {
-            "input_tokens": 10,
-            "output_tokens": 5,
-            "cache_read_input_tokens": 2,
-            "cache_creation_input_tokens": 1,
-        },
-        "total_cost_usd": 0.01,
-    }
-    data.update(overrides)
-    return experiments.CommandOutput(CLEAN_CODE, json.dumps(data), "")
-
-
-def option_value(args: List[str], option: str) -> str:
-    """Return the value that follows ``option`` in an argument list."""
-    return args[args.index(option) + 1]
-
-
-def default_handler(args: List[str], stdin: Optional[str]) -> experiments.CommandOutput:
-    """Answer each experiment the way a working Claude Code would."""
-    if "--resume" in args:
-        return claude_output(result=experiments.make_secret_word(), session_id=option_value(args, "--resume"))
-    if "--json-schema" in args:
-        return claude_output(structured_output={"answer": "ok", "number": 3})
-    if option_value(args, "--agent") == "harness:implementer":
-        return claude_output(result="implementer")
-    if float(option_value(args, "--max-budget-usd")) == experiments.E8_BUDGET_USD:
-        return claude_output(is_error=True, subtype="error_max_budget_usd", result=None)
-    return claude_output(session_id=f"session-{len(str(stdin))}-{id(args)}")
-
-
-class FakeRunner:
-    """Records every call and fakes the ones that touch Docker, git or Claude."""
-
-    def __init__(
-        self,
-        handler: Handler = default_handler,
-        fail_when: Optional[Predicate] = None,
-        raise_when: Optional[Callable[[List[str], Optional[str]], bool]] = None,
-        uid_output: str = "1000\n",
-    ) -> None:
-        self.handler = handler
-        self.fail_when = fail_when
-        self.raise_when = raise_when
-        self.uid_output = uid_output
-        self.calls: List[Call] = []
-        self.partial_existed_at_cp: Optional[bool] = None
-
-    def __call__(
-        self,
-        args: Sequence[str],
-        stdin: Optional[str],
-        timeout: Optional[float],
-        env: Mapping[str, str],
-    ) -> experiments.CommandOutput:
-        """Record the call and answer it."""
-        arguments = list(args)
-        call = Call(arguments, stdin, timeout, dict(env))
-        self.calls.append(call)
-        if self.raise_when is not None and self.raise_when(arguments, stdin):
-            raise subprocess.TimeoutExpired(arguments, timeout or 0)
-        if self.fail_when is not None and self.fail_when(arguments):
-            return experiments.CommandOutput(FAILED_CODE, "", "simulated failure")
-        if call.is_claude:
-            return self.handler(arguments, stdin)
-        if "id" in arguments and "-u" in arguments:
-            return experiments.CommandOutput(CLEAN_CODE, self.uid_output, "")
-        if arguments[:2] == ["docker", "cp"]:
-            destination = Path(arguments[3])
-            self.partial_existed_at_cp = os.path.lexists(destination)
-            connection = sqlite3.connect(str(destination))
-            connection.executescript(traces_store.SCHEMA_SQL)
-            connection.close()
-        return experiments.CommandOutput(CLEAN_CODE, "", "")
-
-    def find(self, predicate: Predicate, start: int = 0) -> int:
-        """Return the index of the first matching call at or after ``start``."""
-        for index in range(start, len(self.calls)):
-            if predicate(self.calls[index].args):
-                return index
-        raise AssertionError("no call matches")
-
-    def claude_calls(self) -> List[Call]:
-        """Return the calls that run ``claude``."""
-        return [call for call in self.calls if call.is_claude]
-
-    def has(self, predicate: Predicate) -> bool:
-        """Return whether any call matches."""
-        return any(predicate(call.args) for call in self.calls)
-
-
-def is_archive(args: List[str]) -> bool:
-    return args[:1] == ["git"] and "archive" in args
-
-
-def is_tar(args: List[str]) -> bool:
-    return args[:1] == ["tar"]
-
-
-def is_run(args: List[str]) -> bool:
-    return args[:3] == ["docker", "run", "-d"]
-
-
-def is_firewall(args: List[str]) -> bool:
-    return args[:2] == ["docker", "exec"] and "root" in args and any("firewall.py" in part for part in args)
-
-
-def is_clone(args: List[str]) -> bool:
-    return args[:2] == ["docker", "exec"] and "clone" in args
-
-
-def is_mkdir(args: List[str]) -> bool:
-    return args[:2] == ["docker", "exec"] and "mkdir" in args
-
-
-def is_stop_or_remove(args: List[str]) -> bool:
-    return args[:2] in (["docker", "stop"], ["docker", "rm"])
-
-
-def is_backup(args: List[str]) -> bool:
-    return args[:2] == ["docker", "exec"] and "backup" in args
-
-
-def is_auth_prompt(args: List[str], stdin: Optional[str]) -> bool:
-    return stdin == experiments.AUTH_PROMPT
-
-
-PREPARATION_STEPS = [is_archive, is_tar, is_run, is_firewall, is_clone, is_mkdir]
-
-
-def run_main(
-    tmp_path: Path,
-    runner: FakeRunner,
-    extra: Sequence[str] = (),
-    environ: Optional[Dict[str, str]] = None,
-    clock: Optional[Callable[[], float]] = None,
-) -> int:
-    """Run ``experiments.main`` against the fake runner and return its exit code."""
-    toy = tmp_path / "toy"
-    toy.mkdir(exist_ok=True)
-    arguments = ["--toy-repo", str(toy), "--output-dir", str(tmp_path / "out"), *extra]
-    return experiments.main(
-        arguments,
-        runner=runner,
-        environ=ENVIRON if environ is None else environ,
-        now=lambda: FIXED_NOW,
-        clock=clock or itertools.count(0, 2).__next__,
-    )
-
-
-def read_results(tmp_path: Path) -> Dict[str, Any]:
-    """Load ``results.json`` of the fixed run."""
-    return json.loads((tmp_path / "out" / RUN_ID / "results.json").read_text(encoding="utf-8"))
-
-
-def results_by_id(tmp_path: Path) -> Dict[str, Dict[str, Any]]:
-    """Return the experiment entries of ``results.json`` keyed by id."""
-    return {entry["id"]: entry for entry in read_results(tmp_path)["experiments"]}
 
 
 def test_a_full_run_passes_every_experiment_and_exits_zero(tmp_path: Path):
@@ -303,11 +126,11 @@ def test_only_claude_calls_receive_the_claude_token_and_always_by_name(tmp_path:
     for call in runner.calls:
         joined = " ".join(call.args)
         assert CLAUDE_VALUE not in joined and GITHUB_VALUE not in joined
-        assert GITHUB_TOKEN not in call.env
         forwarded = [call.args[i + 1] for i, part in enumerate(call.args) if part == "-e"]
         if call.is_claude:
             assert forwarded == [CLAUDE_TOKEN]
             assert call.env[CLAUDE_TOKEN] == CLAUDE_VALUE
+            assert GITHUB_TOKEN not in call.env
         else:
             assert CLAUDE_TOKEN not in call.env
             assert CLAUDE_TOKEN not in forwarded
@@ -379,7 +202,7 @@ def test_selecting_only_e5_reports_only_e5(tmp_path: Path):
     assert sorted(results_by_id(tmp_path)) == ["E5"]
 
 
-@pytest.mark.parametrize("selection", ["E99", "E3", "E1,E99", "E1,,E7"])
+@pytest.mark.parametrize("selection", ["E99", "E13", "E1,E99", "E1,,E7"])
 def test_an_unknown_id_is_a_usage_error_and_nothing_runs(
     tmp_path: Path, selection: str, capsys: pytest.CaptureFixture
 ):
@@ -554,7 +377,8 @@ def test_results_never_hold_token_values_nor_the_environment(tmp_path: Path):
     text = (tmp_path / "out" / RUN_ID / "results.json").read_text(encoding="utf-8")
     for forbidden in (*FAKE_TOKENS, CLAUDE_VALUE, GITHUB_VALUE, "sk-ant-", "ghp_", "github_pat_", "/home/tester"):
         assert forbidden not in text
-    assert all(entry["status"] == "failed" for entry in results_by_id(tmp_path).values())
+    results = results_by_id(tmp_path)
+    assert all(results[key]["status"] == "failed" for key in CLAUDE_IDS)
 
 
 def test_an_unreadable_claude_output_fails_the_experiment_with_the_exit_code(tmp_path: Path):

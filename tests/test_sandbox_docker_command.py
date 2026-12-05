@@ -210,6 +210,20 @@ def test_exec_args_with_stdin_and_tokens_still_forwards_names_only(dirs):
     assert not any("=" in item for item in args)
 
 
+def test_exec_args_has_no_detach_flag_by_default(dirs):
+    args = docker_command.exec_args(make_config(dirs), ["true"])
+
+    assert "-d" not in args
+
+
+def test_exec_args_adds_the_detach_flag_before_the_user_and_the_container_name(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.exec_args(config, ["python3", "server.py"], user="factory", detach=True)
+
+    assert args == ["docker", "exec", "-d", "-u", "factory", config.container_name, "python3", "server.py"]
+
+
 def test_exec_args_without_user_has_no_user_flag(dirs):
     args = docker_command.exec_args(make_config(dirs), ["true"])
 
