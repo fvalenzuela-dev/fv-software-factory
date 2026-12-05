@@ -54,7 +54,7 @@ ALLOWED_COMMANDS = [
 ]
 
 
-def run_hook(payload):
+def run_hook(payload: dict) -> subprocess.CompletedProcess:
     """Run the hook as a subprocess feeding ``payload`` through stdin."""
     return subprocess.run(
         [sys.executable, str(HOOK_PATH)],
