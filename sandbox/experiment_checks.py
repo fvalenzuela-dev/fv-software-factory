@@ -32,7 +32,7 @@ TYPE_CHECKS = {
 }
 
 AUTH_OK_DETAIL = "Claude answered without error"
-AUTH_ERROR_DETAIL = "Claude reported an error (subtype: {subtype})"
+CLAUDE_ERROR_DETAIL = "Claude reported an error (subtype: {subtype})"
 AUTH_EMPTY_DETAIL = "Claude finished without error but the result is empty"
 UID_OK_DETAIL = "the container user is uid {uid}"
 UID_WRONG_DETAIL = "the container user is uid '{uid}', expected {expected}"
@@ -42,7 +42,6 @@ JSON_NO_COST_DETAIL = "missing fields: total_cost_usd (session_id and tokens are
 SCHEMA_OK_DETAIL = "the structured output matches the schema"
 SCHEMA_INVALID_DETAIL = "the structured output does not match the schema: {errors}"
 SCHEMA_TEXT_ONLY_DETAIL = "the text result matches the schema but structured_output is missing"
-SCHEMA_ERROR_DETAIL = "Claude reported an error (subtype: {subtype})"
 SCHEMA_NONE_DETAIL = "there is no structured output and the text is not a matching JSON object"
 RESUME_OK_DETAIL = "the resumed session answered with the word"
 RESUME_ERROR_DETAIL = "the resumed call reported an error (subtype: {subtype})"
@@ -53,7 +52,6 @@ BUDGET_OTHER_DETAIL = "the call failed for another reason (subtype: {subtype})"
 BUDGET_FINISHED_DETAIL = "the call finished normally: " + BUDGET_NOT_ENFORCED_NOTE
 ROLE_OK_DETAIL = "the agent answered with its role"
 ROLE_UNCONFIRMED_DETAIL = "the agent answered but did not name its role; the plugin load is not confirmed"
-ROLE_ERROR_DETAIL = "Claude reported an error (subtype: {subtype})"
 
 MISSING_KEY_ERROR = "{path}: missing required key '{key}'"
 WRONG_TYPE_ERROR = "{path}: expected {expected}"
@@ -96,7 +94,7 @@ def evaluate_auth(result: AgentResult) -> Outcome:
         subtype) on error, ``partial`` if the result is empty.
     """
     if result.is_error:
-        return Outcome(FAILED, AUTH_ERROR_DETAIL.format(subtype=result.subtype))
+        return Outcome(FAILED, CLAUDE_ERROR_DETAIL.format(subtype=result.subtype))
     if not (result.result or "").strip():
         return Outcome(PARTIAL, AUTH_EMPTY_DETAIL)
     return Outcome(PASSED, AUTH_OK_DETAIL)
@@ -199,7 +197,7 @@ def evaluate_schema(result: AgentResult, schema: Dict[str, Any]) -> Outcome:
         result is valid JSON for the schema.
     """
     if result.is_error:
-        return Outcome(FAILED, SCHEMA_ERROR_DETAIL.format(subtype=result.subtype))
+        return Outcome(FAILED, CLAUDE_ERROR_DETAIL.format(subtype=result.subtype))
     if result.structured_output is not None:
         errors = validate_schema(result.structured_output, schema)
         if errors:
@@ -263,7 +261,7 @@ def evaluate_agent_role(result: AgentResult, role: str) -> Outcome:
         naming it (the load is not confirmed), ``failed`` on error.
     """
     if result.is_error:
-        return Outcome(FAILED, ROLE_ERROR_DETAIL.format(subtype=result.subtype))
+        return Outcome(FAILED, CLAUDE_ERROR_DETAIL.format(subtype=result.subtype))
     if role.casefold() in (result.result or "").casefold():
         return Outcome(PASSED, ROLE_OK_DETAIL)
     return Outcome(PARTIAL, ROLE_UNCONFIRMED_DETAIL)

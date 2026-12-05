@@ -38,11 +38,11 @@ from experiment_checks import Outcome
 FACTORY_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_DIR = FACTORY_ROOT / ".harness" / "sandbox"
 SNAPSHOT_DIR_NAME = "plugin-snapshot"
+TARBALL_SUFFIX = ".tar"
 RESULTS_FILE_NAME = "results.json"
 RUN_ID_FORMAT = "%Y%m%d-%H%M%S"
 CLAUDE_TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 FIREWALL_SCRIPT = f"{docker_command.PLUGIN_MOUNT_POINT}/sandbox/firewall.py"
-CONTAINER_PYTHON = "python3"
 ROOT_USER = "root"
 
 COMMAND_NOT_FOUND_CODE = 127
@@ -54,7 +54,6 @@ DETAIL_LIMIT = 500
 EXCERPT_CHARS = 200
 SECRET_MASK = "[masked]"
 USAGE_ERROR_CODE = 2
-FAILURE_CODE = 1
 
 EXPLORER_AGENT = "harness:explorer"
 IMPLEMENTER_ROLE = "implementer"
@@ -90,7 +89,6 @@ PREPARATION_FAILED_MESSAGE = (
     "error: preparation step '{step}' failed with exit code {code}; "
     "no agent was launched and the container was kept for inspection"
 )
-ERROR_MESSAGE = "error: {detail}"
 SAVED_MESSAGE = "results saved at {path}"
 SUMMARY_LINE = "{id}: {status} - {detail}"
 
@@ -450,6 +448,18 @@ def parse_only(text: Optional[str]) -> List[str]:
     return selected
 
 
+def snapshot_tarball(snapshot: Path) -> Path:
+    """Return the path of the tar file that ``git archive`` writes next to the snapshot.
+
+    Args:
+        snapshot: Folder where the plugin snapshot is extracted.
+
+    Returns:
+        A sibling path named like the folder plus ``.tar``.
+    """
+    return snapshot.with_name(snapshot.name + TARBALL_SUFFIX)
+
+
 def prepare_container(ctx: Context, factory_root: Path) -> Optional[str]:
     """Snapshot the plugin, start the container, apply the firewall and clone the repo.
 
@@ -465,7 +475,7 @@ def prepare_container(ctx: Context, factory_root: Path) -> Optional[str]:
     """
     config = ctx.config
     snapshot = config.plugin_snapshot
-    tarball = snapshot.with_name(snapshot.name + ".tar")
+    tarball = snapshot_tarball(snapshot)
     clone, make_harness = docker_command.clone_args(config)
     steps = [
         (
@@ -477,7 +487,7 @@ def prepare_container(ctx: Context, factory_root: Path) -> Optional[str]:
         (
             "firewall",
             docker_command.exec_args(
-                config, [CONTAINER_PYTHON, FIREWALL_SCRIPT], user=ROOT_USER
+                config, [rescue.CONTAINER_PYTHON, FIREWALL_SCRIPT], user=ROOT_USER
             ),
         ),
         ("clone", clone),
@@ -571,7 +581,7 @@ def main(
     try:
         selected = parse_only(options.only)
     except ValueError as error:
-        print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
+        print(rescue.ERROR_MESSAGE.format(detail=error), file=sys.stderr)
         return USAGE_ERROR_CODE
     if not environ.get(CLAUDE_TOKEN_NAME):
         print(MISSING_TOKEN_MESSAGE.format(name=CLAUDE_TOKEN_NAME), file=sys.stderr)
@@ -600,7 +610,7 @@ def main(
     failure = prepare_container(ctx, FACTORY_ROOT)
     if failure:
         print(failure, file=sys.stderr)
-        return FAILURE_CODE
+        return rescue.FAILURE_CODE
 
     entries = run_experiments(ctx, selected)
     payload = {
@@ -620,11 +630,11 @@ def main(
         config, run_id, lambda args: ctx.run_plain(args, RESCUE_TIMEOUT_S).returncode
     )
     if outcome.returncode:
-        print(ERROR_MESSAGE.format(detail=outcome.message), file=sys.stderr)
-        return FAILURE_CODE
+        print(rescue.ERROR_MESSAGE.format(detail=outcome.message), file=sys.stderr)
+        return rescue.FAILURE_CODE
     print(outcome.message)
     shutil.rmtree(snapshot, ignore_errors=True)
-    snapshot.with_name(snapshot.name + ".tar").unlink(missing_ok=True)
+    snapshot_tarball(snapshot).unlink(missing_ok=True)
     return 0
 
 
