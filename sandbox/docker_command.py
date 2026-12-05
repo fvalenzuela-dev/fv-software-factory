@@ -82,6 +82,7 @@ def exec_args(
     command: Sequence[str],
     user: Optional[str] = None,
     secret_names: Sequence[str] = (),
+    interactive: bool = False,
 ) -> List[str]:
     """Build the ``docker exec`` arguments that run a command in the container.
 
@@ -95,6 +96,8 @@ def exec_args(
             it must not start with ``-`` nor contain ``=``.
         secret_names: Names of the secrets to forward; each must be in
             ``ALLOWED_SECRET_NAMES`` and must not contain ``=``.
+        interactive: Keep stdin open (``-i``) so the caller can pipe input,
+            such as the prompt of a ``claude -p`` call.
 
     Returns:
         The argument list.
@@ -111,6 +114,8 @@ def exec_args(
     if user and not USER_PATTERN.fullmatch(user):
         raise ValueError(INVALID_USER_MESSAGE)
     args = ["docker", "exec"]
+    if interactive:
+        args.append("-i")
     if user:
         args += ["-u", user]
     for name in secret_names:

@@ -4,6 +4,7 @@ Nothing here talks to Docker: the module only holds the settings that the
 command builders in ``docker_command`` turn into argument lists.
 """
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,13 +28,28 @@ IMAGE_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]*")
 
 INVALID_CPUS_MESSAGE = "cpus must be greater than 0 and at most {max_cpus}"
 INVALID_MEMORY_MESSAGE = "memory must look like '512m' or '4g'"
-INVALID_TIMEOUT_MESSAGE = "timeout_s must be greater than 0"
-INVALID_BUDGET_MESSAGE = "budget_usd must be greater than 0"
+INVALID_TIMEOUT_MESSAGE = "timeout_s must be a finite number greater than 0"
+INVALID_BUDGET_MESSAGE = "budget_usd must be a finite number greater than 0"
 INVALID_PORT_MESSAGE = "viewer_port must be between {min_port} and {max_port}"
 INVALID_REPO_MESSAGE = "repo_path must be an existing directory"
 INVALID_PLUGIN_MESSAGE = "plugin_snapshot must be an existing directory"
 INVALID_IMAGE_MESSAGE = "image is not a valid Docker image reference"
 INVALID_CONTAINER_MESSAGE = "container_name is not a valid Docker container name"
+
+
+def check_positive_number(value: float, message: str) -> None:
+    """Require a finite number greater than 0 that is not a ``bool``.
+
+    Args:
+        value: Number to validate.
+        message: Error message used when the value is rejected.
+
+    Raises:
+        ValueError: If ``value`` is a ``bool``, is not finite or is not
+            greater than 0.
+    """
+    if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+        raise ValueError(message)
 
 
 @dataclass(frozen=True)
@@ -77,10 +93,8 @@ class SandboxConfig:
             raise ValueError(INVALID_CPUS_MESSAGE.format(max_cpus=MAX_CPUS))
         if not MEMORY_PATTERN.fullmatch(self.memory):
             raise ValueError(INVALID_MEMORY_MESSAGE)
-        if self.timeout_s <= 0:
-            raise ValueError(INVALID_TIMEOUT_MESSAGE)
-        if self.budget_usd <= 0:
-            raise ValueError(INVALID_BUDGET_MESSAGE)
+        check_positive_number(self.timeout_s, INVALID_TIMEOUT_MESSAGE)
+        check_positive_number(self.budget_usd, INVALID_BUDGET_MESSAGE)
         if self.viewer_port is not None and not MIN_PORT <= self.viewer_port <= MAX_PORT:
             raise ValueError(
                 INVALID_PORT_MESSAGE.format(min_port=MIN_PORT, max_port=MAX_PORT)

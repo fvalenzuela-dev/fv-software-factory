@@ -4,12 +4,20 @@ Nothing here runs Claude Code. The command is meant to be passed to
 ``docker exec`` as a list of strings (no shell). It always runs with
 ``bypassPermissions`` (the container is the isolation boundary), always has
 a spending cap and an inner ``timeout`` (Claude Code has no ``--max-turns``),
-and never uses ``--bare``, which would skip the harness hooks.
+and never uses ``--bare``, which would skip the harness hooks. The prompt is not part of
+the command: the caller sends it through stdin (``docker exec -i``), so it
+cannot be read as a subcommand or option and never shows up in ``ps``.
 """
 
 import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+
+from sandbox_config import (
+    INVALID_BUDGET_MESSAGE,
+    INVALID_TIMEOUT_MESSAGE,
+    check_positive_number,
+)
 
 KILL_AFTER_S = 30
 HOST_MARGIN_S = 30
@@ -21,8 +29,6 @@ OPTION_PREFIX = "-"
 EMPTY_VALUE_MESSAGE = "{field} must not be empty"
 BARE_MESSAGE = "the --bare flag is not allowed in {field}: it skips the hooks"
 OPTION_LIKE_MESSAGE = "{field} must not start with '-'"
-INVALID_BUDGET_MESSAGE = "budget_usd must be greater than 0"
-INVALID_TIMEOUT_MESSAGE = "timeout_s must be greater than 0"
 NOT_JSON_MESSAGE = "Claude output is not a JSON object"
 MISSING_SESSION_MESSAGE = "Claude output has no session_id"
 
@@ -90,15 +96,13 @@ def host_timeout(timeout_s: float) -> float:
         Seconds the host should wait before giving up.
 
     Raises:
-        ValueError: If ``timeout_s`` is not greater than 0.
+        ValueError: If ``timeout_s`` is not a finite number greater than 0.
     """
-    if timeout_s <= 0:
-        raise ValueError(INVALID_TIMEOUT_MESSAGE)
+    check_positive_number(timeout_s, INVALID_TIMEOUT_MESSAGE)
     return timeout_s + KILL_AFTER_S + HOST_MARGIN_S
 
 
 def claude_args(
-    prompt: str,
     agent: str,
     plugin_dir: str,
     budget_usd: float,
@@ -108,8 +112,9 @@ def claude_args(
 ) -> List[str]:
     """Build the ``timeout ... claude -p`` command to run inside the container.
 
+    The prompt is not an argument: send it through stdin.
+
     Args:
-        prompt: Task prompt for the agent.
         agent: Agent name, for example ``harness:implementer``.
         plugin_dir: Folder of the plugin inside the container.
         budget_usd: Spending cap passed to ``--max-budget-usd``.
@@ -122,24 +127,21 @@ def claude_args(
 
     Raises:
         ValueError: If a text argument is blank, starts with ``-`` or contains
-            ``--bare``, or if the budget or the timeout is not positive.
+            ``--bare``, or if the budget or the timeout is not a finite
+            number greater than 0.
     """
-    _check_text("prompt", prompt)
     _check_text("agent", agent)
     _check_text("plugin_dir", plugin_dir)
     if resume is not None:
         _check_text("resume", resume)
-    if budget_usd <= 0:
-        raise ValueError(INVALID_BUDGET_MESSAGE)
-    if timeout_s <= 0:
-        raise ValueError(INVALID_TIMEOUT_MESSAGE)
+    check_positive_number(budget_usd, INVALID_BUDGET_MESSAGE)
+    check_positive_number(timeout_s, INVALID_TIMEOUT_MESSAGE)
     args = [
         "timeout",
         f"--kill-after={KILL_AFTER_S}",
         str(timeout_s),
         "claude",
         "-p",
-        prompt,
         "--agent",
         agent,
         "--plugin-dir",
