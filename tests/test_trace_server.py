@@ -33,7 +33,8 @@ ALL_INTERFACES = "0.0.0.0"
 LOOPBACK = "127.0.0.1"
 BIND_ALL_WARNING_TEXT = (
     "warning: listening on 0.0.0.0 (every interface); use --bind all only inside the sandbox container "
-    "and publish its port on 127.0.0.1 of the host"
+    "and publish its port on 127.0.0.1 of the host; the Host check stops DNS rebinding from a browser but not "
+    "a client that connects directly over the network, so never use it on the host"
 )
 FOREIGN_HOSTS = ["evil.com", "10.0.0.5", "0.0.0.0", "evil.com:%d", "10.0.0.5:%d", "0.0.0.0:%d", "[::1]:%d"]
 
