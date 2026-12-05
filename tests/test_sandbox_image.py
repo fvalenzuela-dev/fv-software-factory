@@ -19,6 +19,7 @@ CLAUDE_PACKAGE = "@anthropic-ai/claude-code"
 REQUIRED_PACKAGES = ("git", "sqlite3", "gh", "iptables", "coreutils")
 FORBIDDEN_PACKAGE = "sudo"
 USERADD_PATTERN = re.compile(r"useradd\b.*-u 1000\b.*\bfactory\b")
+SETUID_REMOVAL_PATTERN = re.compile(r"find / -xdev -perm /6000 -type f -exec chmod a-s \{\} \+")
 SAFE_DIRECTORY_WORD = "safe.directory"
 ALLOWED_IGNORE_NEGATIONS = ["!Dockerfile"]
 PLUGIN_NAME = "harness"
@@ -138,6 +139,16 @@ def test_dockerignore_only_re_includes_the_dockerfile():
 
 def test_no_instruction_sets_a_global_safe_directory():
     assert not [line for line in instructions() if SAFE_DIRECTORY_WORD in line]
+
+
+def test_setuid_and_setgid_bits_are_removed_before_the_final_user():
+    lines = instructions()
+    last_user = max(i for i, line in enumerate(lines) if line.split()[0].upper() == "USER")
+
+    removals = [i for i, line in enumerate(lines) if SETUID_REMOVAL_PATTERN.search(line)]
+
+    assert removals, "no instruction removes the setuid and setgid bits"
+    assert min(removals) < last_user
 
 
 def test_plugin_manifest_is_valid_json_with_name_and_version():
