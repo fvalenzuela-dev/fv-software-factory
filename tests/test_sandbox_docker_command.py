@@ -1,0 +1,193 @@
+"""Unit tests for the pure Docker command builders."""
+
+from pathlib import Path
+from typing import List, Tuple
+
+import pytest
+
+import docker_command
+import sandbox_config
+
+CLAUDE_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+GITHUB_TOKEN = "GH_TOKEN"
+TOKEN_NAMES = (CLAUDE_TOKEN, GITHUB_TOKEN)
+
+
+@pytest.fixture
+def dirs(tmp_path: Path) -> Tuple[Path, Path]:
+    """Create an existing host repo directory and plugin snapshot directory."""
+    repo = tmp_path / "repo"
+    snapshot = tmp_path / "plugin"
+    repo.mkdir()
+    snapshot.mkdir()
+    return repo, snapshot
+
+
+def make_config(dirs: Tuple[Path, Path], **overrides) -> "sandbox_config.SandboxConfig":
+    """Build a config over ``dirs`` with optional field overrides."""
+    return sandbox_config.SandboxConfig(
+        repo_path=dirs[0], plugin_snapshot=dirs[1], **overrides
+    )
+
+
+def values_after(args: List[str], flag: str) -> List[str]:
+    """Return every value that directly follows ``flag`` in ``args``."""
+    return [args[i + 1] for i, item in enumerate(args) if item == flag]
+
+
+def test_run_args_is_detached_docker_run_with_image_last(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.run_args(config)
+
+    assert args[:3] == ["docker", "run", "-d"]
+    assert args[-1] == config.image
+    assert values_after(args, "--name") == [config.container_name]
+
+
+def test_run_args_is_a_list_of_strings(dirs):
+    args = docker_command.run_args(make_config(dirs, viewer_port=8765))
+
+    assert isinstance(args, list)
+    assert all(isinstance(item, str) for item in args)
+
+
+def test_run_args_mounts_repo_and_plugin_read_only(dirs):
+    args = docker_command.run_args(make_config(dirs))
+
+    mounts = values_after(args, "-v")
+    assert f"{dirs[0]}:/src:ro" in mounts
+    assert f"{dirs[1]}:/factory:ro" in mounts
+    assert all(mount.endswith(":ro") for mount in mounts)
+    assert len(mounts) == 2
+
+
+def test_run_args_sets_resource_limits_with_equal_swap(dirs):
+    args = docker_command.run_args(make_config(dirs, cpus=1.5, memory="512m"))
+
+    assert values_after(args, "--cpus") == ["1.5"]
+    assert values_after(args, "--memory") == ["512m"]
+    assert values_after(args, "--memory-swap") == ["512m"]
+    assert values_after(args, "--pids-limit") == [str(docker_command.PIDS_LIMIT)]
+
+
+def test_run_args_drops_all_capabilities_and_adds_only_network_ones(dirs):
+    args = docker_command.run_args(make_config(dirs))
+
+    assert values_after(args, "--cap-drop") == ["ALL"]
+    assert values_after(args, "--cap-add") == ["NET_ADMIN", "NET_RAW"]
+    assert values_after(args, "--security-opt") == ["no-new-privileges"]
+
+
+def test_run_args_publishes_viewer_port_on_loopback_only(dirs):
+    args = docker_command.run_args(make_config(dirs, viewer_port=8765))
+
+    assert values_after(args, "-p") == ["127.0.0.1:8765:8765"]
+
+
+def test_run_args_without_viewer_publishes_nothing(dirs):
+    args = docker_command.run_args(make_config(dirs))
+
+    assert "-p" not in args
+    assert "--publish" not in args
+
+
+def test_run_args_has_no_rm_privileged_or_token_names(dirs):
+    args = docker_command.run_args(make_config(dirs, viewer_port=8765))
+
+    assert "--rm" not in args
+    assert "--privileged" not in args
+    for item in args:
+        for name in TOKEN_NAMES:
+            assert name not in item
+
+
+def test_run_args_passes_only_non_secret_environment(dirs):
+    args = docker_command.run_args(make_config(dirs))
+
+    assert values_after(args, "-e") == ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"]
+
+
+def test_exec_args_passes_token_by_name_without_value(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.exec_args(
+        config, ["claude", "--version"], secret_names=[CLAUDE_TOKEN]
+    )
+
+    assert values_after(args, "-e") == [CLAUDE_TOKEN]
+    assert not any("=" in item for item in args[: args.index(config.container_name)])
+
+
+def test_exec_args_passes_several_tokens_in_order(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.exec_args(
+        config, ["gh", "pr", "list"], secret_names=[GITHUB_TOKEN, CLAUDE_TOKEN]
+    )
+
+    assert values_after(args, "-e") == [GITHUB_TOKEN, CLAUDE_TOKEN]
+
+
+def test_exec_args_command_follows_container_name(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.exec_args(config, ["echo", "hi"])
+
+    assert args == ["docker", "exec", config.container_name, "echo", "hi"]
+
+
+@pytest.mark.parametrize(
+    "bad_name", ["GH_TOKEN=abc", f"{CLAUDE_TOKEN}=x", "PATH", "HOME", "", "gh_token"]
+)
+def test_exec_args_rejects_names_outside_the_allowed_list(dirs, bad_name):
+    with pytest.raises(ValueError, match="secret"):
+        docker_command.exec_args(make_config(dirs), ["true"], secret_names=[bad_name])
+
+
+def test_exec_args_adds_user_flag_when_given(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.exec_args(config, ["iptables", "-L"], user="root")
+
+    assert args == [
+        "docker",
+        "exec",
+        "-u",
+        "root",
+        config.container_name,
+        "iptables",
+        "-L",
+    ]
+
+
+def test_exec_args_without_user_has_no_user_flag(dirs):
+    args = docker_command.exec_args(make_config(dirs), ["true"])
+
+    assert "-u" not in args
+
+
+def test_exec_args_rejects_empty_command(dirs):
+    with pytest.raises(ValueError, match="command"):
+        docker_command.exec_args(make_config(dirs), [])
+
+
+def test_exec_args_is_a_list_of_strings(dirs):
+    args = docker_command.exec_args(
+        make_config(dirs), ["true"], user="factory", secret_names=[GITHUB_TOKEN]
+    )
+
+    assert isinstance(args, list)
+    assert all(isinstance(item, str) for item in args)
+
+
+def test_stop_args_targets_the_container(dirs):
+    config = make_config(dirs)
+
+    assert docker_command.stop_args(config) == ["docker", "stop", config.container_name]
+
+
+def test_remove_args_targets_the_container(dirs):
+    config = make_config(dirs)
+
+    assert docker_command.remove_args(config) == ["docker", "rm", config.container_name]
