@@ -27,7 +27,11 @@ from pathlib import PurePosixPath
 from datetime import datetime, timezone
 from typing import Any, Dict, List, NoReturn, Optional, Tuple
 
-import traces_store
+BOARD_DIR = os.path.dirname(os.path.abspath(__file__))
+if BOARD_DIR not in sys.path:
+    sys.path.insert(0, BOARD_DIR)
+
+import traces_store  # noqa: E402
 
 SCHEMA_VERSION = 3
 HARNESS_DIR_NAME = ".harness"

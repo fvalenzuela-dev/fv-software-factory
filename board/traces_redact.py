@@ -12,6 +12,7 @@ Every public function is pure and never raises, whatever shape the hook payload 
 """
 
 import json
+import math
 import re
 from typing import Any, Dict, List, Optional
 
@@ -164,12 +165,15 @@ def _redact_value(value: Any, depth: int, budget: List[int]) -> Any:
             once it runs out, every remaining value becomes ``BUDGET_EXCEEDED_VALUE``.
 
     Returns:
-        A copy with texts redacted; numbers, booleans and ``None`` are kept as they are.
+        A copy with texts redacted; finite numbers, booleans and ``None`` are kept as they
+        are, and ``NaN`` or infinite floats become ``None`` (they are not valid JSON).
     """
     if depth > MAX_DEPTH:
         return TRUNCATED_DEPTH_VALUE
     if not _spend(budget, 1):
         return BUDGET_EXCEEDED_VALUE
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, dict):
@@ -259,6 +263,22 @@ def redact_tool_input(tool_name: Any, tool_input: Any) -> Dict[str, Any]:
         summary[SIZE_OUTPUT_KEY] = _content_size(tool_input)
         return summary
     result = _redact_value(tool_input, 0, [INPUT_BUDGET])
+    return result if isinstance(result, dict) else {}
+
+
+def redact_detail(value: Any) -> Dict[str, Any]:
+    """Redact the ``detail`` of an event before it is stored.
+
+    Args:
+        value: The detail dictionary; it shares one budget of about ``INPUT_BUDGET``
+            characters, like a tool input.
+
+    Returns:
+        The dictionary with every text masked and trimmed, secret-named keys redacted and
+        non-finite floats turned into ``None``; an empty dictionary if ``value`` is not a
+        dictionary.
+    """
+    result = _redact_value(value, 0, [INPUT_BUDGET]) if isinstance(value, dict) else {}
     return result if isinstance(result, dict) else {}
 
 
