@@ -3,10 +3,11 @@
 import json
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, Iterable, List
+
+import pytest
 
 import board
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "skills"
@@ -50,6 +51,8 @@ REMOVED_REFERENCES = [
 TELEMETRY_REFERENCES = ["telemetry_export", "eventos.jsonl", "HARNESS_TELEMETRY_DIR"]
 TELEMETRY_SOURCES = [
     "board/*.py",
+    "sandbox/**/*.py",
+    ".claude-plugin/*.json",
     "board/*.js",
     "board/*.html",
     "hooks/**/*.py",
@@ -123,6 +126,25 @@ def read_skill(name: str) -> str:
     return read_repo_file(f"skills/{name}/SKILL.md")
 
 
+def find_mentions(paths: Iterable[Path], references: Iterable[str]) -> List[str]:
+    """List ``<file>: <reference>`` for each reference found in each file, sorted.
+
+    Args:
+        paths: Files to read.
+        references: Texts that must not appear in them.
+
+    Returns:
+        One ``<relative path>: <reference>`` entry per hit; empty when nothing is mentioned.
+    """
+    references = list(references)
+    return sorted(
+        f"{path.relative_to(REPO_ROOT)}: {reference}"
+        for path in paths
+        for reference in references
+        if reference in path.read_text(encoding="utf-8")
+    )
+
+
 def live_doc_files() -> List[Path]:
     """Return the agent, skill, command and documentation files that describe the plugin today."""
     return sorted(path for pattern in LIVE_DOC_SOURCES for path in REPO_ROOT.glob(pattern))
@@ -167,24 +189,15 @@ def test_removed_piece_does_not_exist(relative):
 
 
 def test_live_docs_do_not_mention_the_removed_pieces():
-    hits = sorted(
-        f"{path.relative_to(REPO_ROOT)}: {reference}"
-        for path in live_doc_files()
-        for reference in REMOVED_REFERENCES
-        if reference in path.read_text(encoding="utf-8")
-    )
+    hits = find_mentions(live_doc_files(), REMOVED_REFERENCES)
 
     assert hits == []
 
 
 def test_live_files_do_not_mention_the_telemetry_export():
-    hits = sorted(
-        f"{path.relative_to(REPO_ROOT)}: {reference}"
-        for pattern in TELEMETRY_SOURCES
-        for path in REPO_ROOT.glob(pattern)
-        for reference in TELEMETRY_REFERENCES
-        if reference in path.read_text(encoding="utf-8")
-    )
+    paths = [path for pattern in TELEMETRY_SOURCES for path in REPO_ROOT.glob(pattern)]
+
+    hits = find_mentions(paths, TELEMETRY_REFERENCES)
 
     assert hits == []
 
