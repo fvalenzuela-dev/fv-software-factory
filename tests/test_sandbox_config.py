@@ -179,3 +179,23 @@ def test_non_finite_or_boolean_timeout_raises(dirs, timeout):
 def test_non_finite_or_boolean_budget_raises(dirs, budget):
     with pytest.raises(ValueError, match="budget"):
         make_config(dirs, budget_usd=budget)
+
+
+HUGE_MESSAGE = "must be a finite positive number"
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400)])
+def test_check_positive_number_rejects_huge_integers_with_value_error(value):
+    with pytest.raises(ValueError) as caught:
+        sandbox_config.check_positive_number(value, HUGE_MESSAGE)
+
+    assert str(caught.value) == HUGE_MESSAGE
+
+
+def test_check_positive_number_accepts_a_large_convertible_integer():
+    sandbox_config.check_positive_number(10**300, HUGE_MESSAGE)
+
+
+def test_huge_integer_budget_raises_value_error(dirs):
+    with pytest.raises(ValueError, match="budget"):
+        make_config(dirs, budget_usd=10**400)

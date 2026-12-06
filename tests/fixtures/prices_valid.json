@@ -1,0 +1,9 @@
+{
+  "as_of": "2026-01-15",
+  "source": "test fixture with invented round values",
+  "unit": "usd_per_million_tokens",
+  "models": {
+    "test-small": {"input": 1, "output": 10, "cache_read": 0.1, "cache_write": 2},
+    "test-large": {"input": 3, "output": 30, "cache_read": 0.3, "cache_write": 6}
+  }
+}

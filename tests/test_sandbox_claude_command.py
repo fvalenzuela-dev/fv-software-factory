@@ -388,3 +388,8 @@ def test_parse_result_model_without_cost_never_wins_over_one_with_cost():
     result = claude_command.parse_result(output_with_model_usage(usage))
 
     assert result.model == MODEL_B
+
+
+def test_claude_args_rejects_a_huge_integer_budget_with_value_error():
+    with pytest.raises(ValueError, match="budget"):
+        claude_command.claude_args("harness:implementer", "/factory", 10**400, 600, None, None)
