@@ -39,6 +39,8 @@ from run_control_support import (
 
 PYTHON = sys.executable
 STATUS_FIELD_COUNT = 18
+WAIT_LIMIT_S = 10
+FIFO_DEADLINE_S = 3
 
 
 def read_json(path):
@@ -788,13 +790,20 @@ def test_the_default_wait_gives_up_after_the_timeout():
 
 
 def test_stop_agent_group_stops_a_real_child_and_its_grandchild(tmp_path):
+    grandchild_file = tmp_path / "grandchild.pid"
     code = (
         "import subprocess, sys, time;"
-        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        "open(sys.argv[1], 'w').write(str(child.pid));"
         "time.sleep(60)"
     )
-    child = subprocess.Popen([PYTHON, "-c", code], start_new_session=True)
+    child = subprocess.Popen([PYTHON, "-c", code, str(grandchild_file)], start_new_session=True)
+    grandchild = None
     try:
+        assert run_control.wait_until(
+            lambda: grandchild_file.exists() and grandchild_file.read_text() != "", WAIT_LIMIT_S
+        )
+        grandchild = int(grandchild_file.read_text())
         record = run_control.PidsRecord(
             JOB, TOKEN, make_record().coordinator,
             run_control.AgentId("implementer", child.pid, run_control.read_start_token(child.pid), NOW),
@@ -805,10 +814,23 @@ def test_stop_agent_group_stops_a_real_child_and_its_grandchild(tmp_path):
         assert run_control.stop_agent_group(run_control.ProcessProbe(), record, 2.0) is True
         reaper.join(timeout=10)
         assert child.returncode is not None and child.returncode < 0
+        assert run_control.wait_until(lambda: process_is_gone(grandchild), WAIT_LIMIT_S)
     finally:
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+        if grandchild is not None and not process_is_gone(grandchild):
+            os.kill(grandchild, signal.SIGKILL)
+
+
+def process_is_gone(pid):
+    """Return whether ``pid`` no longer runs (a zombie counts as gone)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return state.stdout.strip() == "" or state.stdout.strip().startswith("Z")
 
 
 # Characterization tests added after the mutation run: they pin behavior the green code already has.
@@ -892,3 +914,76 @@ def test_the_run_control_state_starts_empty_so_a_mark_before_begin_never_counts(
     assert control.stop_requested() is False
     with pytest.raises(run_control.RunControlError):
         control._flush()
+
+
+# Revision 1
+
+
+def test_stop_agent_group_does_not_kill_when_the_leader_exists_but_its_start_cannot_be_read():
+    fake = agent_os()
+    fake.on_term = lambda system: system.procs.update({AGENT_PID: (AGENT_PID, AGENT_PID, None)})
+
+    assert stop(fake) is True
+
+    assert fake.signals == [(AGENT_PID, signal.SIGTERM)]
+
+
+def test_process_alive_treats_an_existing_process_with_an_unreadable_start_as_alive():
+    fake = FakeOS({COORDINATOR_PID: (1, 1, None)})
+
+    assert run_control.process_alive(fake.probe(), COORDINATOR_PID, COORDINATOR_START) is True
+
+
+def test_process_alive_is_false_when_the_process_is_gone_even_if_a_start_would_match():
+    assert run_control.process_alive(FakeOS({}).probe(), COORDINATOR_PID, COORDINATOR_START) is False
+
+
+def call_with_deadline(function, fifo_path):
+    """Run ``function`` in a daemon thread; return ``(finished, result)`` within the deadline."""
+    box = []
+
+    def target():
+        try:
+            box.append(function())
+        except run_control.RunControlError as error:
+            box.append(error)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout=FIFO_DEADLINE_S)
+    finished = not thread.is_alive()
+    if not finished:
+        release = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+        os.close(release)
+        thread.join(timeout=FIFO_DEADLINE_S)
+    return finished, box[0] if box else None
+
+
+def test_read_pids_does_not_hang_on_a_fifo(tmp_path):
+    os.makedirs(job_folder(tmp_path))
+    fifo = os.path.join(job_folder(tmp_path), "pids.json")
+    os.mkfifo(fifo)
+
+    finished, result = call_with_deadline(lambda: run_control.read_pids(str(tmp_path), JOB), fifo)
+
+    assert finished is True
+    assert isinstance(result, run_control.RunControlError)
+
+
+def test_stop_requested_does_not_hang_on_a_fifo(tmp_path):
+    control = make_control(tmp_path)
+    control.begin()
+    fifo = os.path.join(job_folder(tmp_path), "stop.json")
+    os.mkfifo(fifo)
+
+    finished, result = call_with_deadline(control.stop_requested, fifo)
+
+    assert finished is True
+    assert result is False
+
+
+def test_the_documented_limits_have_their_exact_values():
+    assert run_control.PROC_DIR == "/proc"
+    assert run_control.MAX_PID == 4194304
+    assert run_control.MAX_PIDS_BYTES == 65536
+    assert run_control.STAT_START_FIELD_INDEX == 19

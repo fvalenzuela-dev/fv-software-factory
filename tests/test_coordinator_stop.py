@@ -481,3 +481,16 @@ def test_the_exit_codes_and_the_script_bootstrap_are_the_documented_ones():
     assert (stop.EXIT_OK, stop.EXIT_ERROR, stop.EXIT_NO_RUN) == (0, 2, 3)
     assert stop.COORDINATOR_DIR == os.path.dirname(os.path.abspath(stop.__file__))
     assert stop.ROOT_DIR == os.path.dirname(stop.COORDINATOR_DIR)
+
+
+def test_a_coordinator_that_exists_with_an_unreadable_start_counts_as_alive_and_the_job_stays_open(tmp_path):
+    data = valid_data()
+    data["agent"] = None
+    write_pids(tmp_path, json.dumps(data))
+    write_board(tmp_path, None)
+    harness = Harness(tmp_path, procs={COORDINATOR_PID: (COORDINATOR_PID, COORDINATOR_PID, None)})
+
+    assert harness.run() == OK_CODE
+
+    assert harness.client.closed == []
+    assert harness.trace.gates[0]["data"]["coordinator_alive"] is True
