@@ -191,15 +191,14 @@ def test_agent_without_result_has_no_session_and_empty_usage(root, trace):
 
 def test_agent_result_is_masked_and_trimmed_and_its_length_kept(root, trace):
     secret = "sk-" + "a" * 30
-    run = make_run(result=secret + "b" * (5000 - len(secret)))
+    run = make_run(result=secret + " " + "b" * (5000 - len(secret) - 1))
 
     trace.agent(run, charge_of(run), ALLOWANCE)
 
     detail = only_event(root, "agent_run")["detail"]
     assert detail["result_chars"] == 5000
     assert secret not in detail["result_excerpt"]
-    assert detail["result_excerpt"].startswith("[REDACTADO]")
-    assert detail["result_excerpt"] == "[REDACTADO]" + "b" * 289 + "…[recortado 4678]"
+        assert detail["result_excerpt"] == "[REDACTADO] " + "b" * 288 + "…[recortado 4678]"
 
 
 def test_structured_output_and_prompt_never_reach_the_database(root, trace):

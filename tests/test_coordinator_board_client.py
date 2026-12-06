@@ -124,7 +124,7 @@ def test_stage_set_close_and_review_start_options():
     client.review_start(JOB, 3, "abc123", ["reviewer", "test-reviewer"], stage=1)
     client.review_start(JOB, 1, "abc123", ["reviewer"])
 
-    tails = [call["args"][5:] for call in runner.calls]
+    tails = [call["args"][4:] for call in runner.calls]
     assert tails[0] == ["stage-set", "--id=demo", "--stage=2", "--status=reviewing"]
     assert tails[1] == ["close", "--id=demo", "--result=stopped"]
     assert tails[2] == [
@@ -140,7 +140,7 @@ def test_verdict_passes_the_confidence_text_as_python_prints_it():
     client.verdict(JOB, "reviewer", "APROBADA", 0.7, "/tmp/v.md", "abc", stage=1)
     client.verdict(JOB, "reviewer", "APROBADA", 1e-07, "/tmp/v.md", "abc")
 
-    first, second = (call["args"][5:] for call in runner.calls)
+    first, second = (call["args"][4:] for call in runner.calls)
     assert first == [
         "verdict", "--id=demo", "--reviewer=reviewer", "--result=APROBADA", "--confidence=0.7",
         "--file=/tmp/v.md", "--reviewed-sha=abc", "--stage=1",
@@ -159,7 +159,7 @@ def test_other_subcommand_options():
     client.verdict_path(JOB, 2, "reviewer", stage=1)
     client.verdict_path(JOB, 2, "reviewer")
 
-    tails = [call["args"][5:] for call in runner.calls]
+    tails = [call["args"][4:] for call in runner.calls]
     assert tails == [
         ["next-k", "--id=demo", "--stage=2"],
         ["next-k", "--id=demo"],
@@ -255,7 +255,7 @@ def test_combine_returns_the_dictionary_for_each_known_action(action):
     client, runner = client_with(outcome(json_out(payload)))
 
     assert client.combine(JOB) == payload
-    assert runner.calls[0]["args"][5:] == ["combine", "--id=demo"]
+    assert runner.calls[0]["args"][4:] == ["combine", "--id=demo"]
 
 
 @pytest.mark.parametrize("payload", [{"action": "approved"}, {}, {"action": None}, {"action": ["approve"]}])
@@ -293,7 +293,7 @@ def test_diff_check_accepts_a_matching_mode_and_a_list_of_texts():
     client, runner = client_with(outcome(json_out(payload)))
 
     assert client.diff_check("abc", "stage") == payload
-    assert runner.calls[0]["args"][5:] == ["diff-check", "--base=abc", "--mode=stage"]
+    assert runner.calls[0]["args"][4:] == ["diff-check", "--base=abc", "--mode=stage"]
 
 
 def test_diff_check_accepts_an_empty_exceeded_list():
