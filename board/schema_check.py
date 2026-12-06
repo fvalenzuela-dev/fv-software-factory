@@ -84,12 +84,12 @@ UNSUPPORTED_KEYWORD_MESSAGE = "{path}: palabra clave no soportada: {keyword}"
 UNSUPPORTED_TYPE_MESSAGE = "{path}: tipo no soportado: {name}"
 NOT_AN_OBJECT_MESSAGE = "{path}: forma no soportada: el esquema debe ser un objeto"
 UNSUPPORTED_SHAPE_MESSAGE = "{path}: forma no soportada: {keyword} debe ser {expected}"
-EXPECTED_TYPE_DECLARATION = "un nombre o una lista de nombres"
+EXPECTED_TYPE_DECLARATION = "un nombre o una lista no vacía de nombres"
 EXPECTED_TEXT_LIST = "una lista de textos"
 EXPECTED_OBJECT = "un objeto"
 EXPECTED_BOOLEAN = "verdadero o falso"
 EXPECTED_LIST = "una lista"
-EXPECTED_INTEGER = "un entero"
+EXPECTED_COUNT = "un entero no negativo"
 EXPECTED_NUMBER = "un número"
 
 PLAN_STAGE = "stage"
@@ -193,8 +193,9 @@ def as_type_list(declared: Any) -> List[Any]:
 
 
 def is_type_declaration(value: Any) -> bool:
-    """Tell whether ``value`` is a type name or a list of type names."""
-    return all(isinstance(name, str) for name in as_type_list(value))
+    """Tell whether ``value`` is a type name or a non-empty list of type names."""
+    names = as_type_list(value)
+    return bool(names) and all(isinstance(name, str) for name in names)
 
 
 def is_text_list(value: Any) -> bool:
@@ -202,9 +203,9 @@ def is_text_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
-def is_integer(value: Any) -> bool:
-    """Tell whether ``value`` is an integer (a boolean is not)."""
-    return type_name(value) == TYPE_INTEGER
+def is_count(value: Any) -> bool:
+    """Tell whether ``value`` is a non-negative integer (a boolean is not)."""
+    return type_name(value) == TYPE_INTEGER and value >= 0
 
 
 def is_number(value: Any) -> bool:
@@ -218,9 +219,9 @@ SHAPE_RULES = {
     KEYWORD_PROPERTIES: (lambda value: isinstance(value, dict), EXPECTED_OBJECT),
     KEYWORD_ADDITIONAL: (lambda value: isinstance(value, bool), EXPECTED_BOOLEAN),
     KEYWORD_ENUM: (lambda value: isinstance(value, list), EXPECTED_LIST),
-    KEYWORD_MIN_ITEMS: (is_integer, EXPECTED_INTEGER),
-    KEYWORD_MAX_ITEMS: (is_integer, EXPECTED_INTEGER),
-    KEYWORD_MIN_LENGTH: (is_integer, EXPECTED_INTEGER),
+    KEYWORD_MIN_ITEMS: (is_count, EXPECTED_COUNT),
+    KEYWORD_MAX_ITEMS: (is_count, EXPECTED_COUNT),
+    KEYWORD_MIN_LENGTH: (is_count, EXPECTED_COUNT),
     KEYWORD_MINIMUM: (is_number, EXPECTED_NUMBER),
     KEYWORD_MAXIMUM: (is_number, EXPECTED_NUMBER),
 }
