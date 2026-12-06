@@ -67,7 +67,7 @@ Todo código se desarrolla con la regla `T-12` de [`testing-standards`](./skills
 1. El orquestador asegura la rama de trabajo y anota el SHA base de la etapa.
 2. El `implementer` implementa la etapa: hace un commit 🔴 rojo con solo pruebas y un commit 🟢 verde con el código (🔵 refactor opcional).
 3. Los revisores reciben el SHA base de la etapa y su número, y verifican el rango `<base>..HEAD`; el `test-reviewer` (solo si la etapa tiene código) comprueba la evidencia TDD y corre la suite completa una sola vez, en `HEAD` y con cobertura (`T-12`).
-4. Cuando la etapa se aprueba, se corre `telemetry_export.py --stage <N>` (los hooks ya midieron tiempos y tokens), pega su tabla en el reporte de telemetría, fuera del repo, y escribe solo lo cualitativo (rechazos y fricciones) y anota la línea de la etapa en la bitácora del plan. **No hay commit de aprobación** (el plan es local): la base de la etapa siguiente es el `HEAD` al aprobar, anotado como `base siguiente: <SHA>`.
+4. Cuando la etapa se aprueba **no hay commit de aprobación** (el plan es local): la base de la etapa siguiente es el `HEAD` al aprobar.
 
 Convención de commits: `test(<TICKET>-E<N>): 🔴 …`, `feat(<TICKET>-E<N>): 🟢 …` (o `fix`), `refactor(<TICKET>-E<N>): 🔵 …`; las correcciones tras un rechazo o una devolución de una persona empiezan por `revisión <k>:` (`<k>` es el número de ronda de corrección de la etapa, que fija el orquestador; no es el `i<k>` de los archivos de veredicto). Detalle y casos especiales en `T-12`. En el [camino directo](#camino-directo) (sin plan) el ámbito es `<id>` sin `-E<N>`: `test(<id>): 🔴 …`, `feat(<id>): 🟢 …`, `refactor(<id>): 🔵 …`.
 

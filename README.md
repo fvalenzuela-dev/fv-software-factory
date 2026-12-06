@@ -34,8 +34,6 @@ Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harne
 
 Los planes viven en `.harness/planes/<id>-<yyyymmdd>.md`: son locales, no se commitean ni viajan con la rama (para seguir en otra máquina hay que copiar `.harness/`), y las etapas se aprueban sin commit de aprobación.
 
-Los tiempos y los tokens se capturan solos con hooks y `board/telemetry_export.py` los exporta al aprobar cada etapa (si faltan datos, los completa a mano, marcando la línea con `fuente`). Cada plan deja un reporte en `~/.harness/telemetria/<proyecto>/<yyyymmdd>_<id>.md` (con `<id>` = la rama sin `feature/` ni `fix/`; fuera del repo, nunca se commitea) con los tiempos, los tokens por agente, los rechazos y las fricciones de cada etapa, y agrega una línea por medición a `eventos.jsonl` de esa carpeta para analizar todos los proyectos juntos. El camino directo (cambios chicos sin plan) solo agrega líneas a `eventos.jsonl`, sin reporte, y cada línea indica su `camino`. Para cambiar la carpeta, define `HARNESS_TELEMETRY_DIR`, por ejemplo en `env` de `~/.claude/settings.json`: `{"env": {"HARNESS_TELEMETRY_DIR": "/ruta/telemetria"}}`. La primera escritura fuera del proyecto puede pedir permiso. Ver [AGENTS.md → Skills compartidas](./AGENTS.md#skills-compartidas).
-
 Cada cambio deja `README.md` y `AGENTS.md` al día en la misma etapa (regla `R-09`). Ver [AGENTS.md → Documentación viva](./AGENTS.md#documentación-viva).
 
 ## Estructura propuesta

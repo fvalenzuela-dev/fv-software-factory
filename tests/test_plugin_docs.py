@@ -17,7 +17,6 @@ SKILL_CITATION_PATTERN = re.compile(r"(?<![/\w])harness:([\w-]+)")
 CITATION_SOURCES = ["skills/*/SKILL.md", "commands/*.md", "agents/*.md"]
 LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "agents/*.md", "skills/*/SKILL.md", "commands/*.md"]
 PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
-SETTINGS_FILE = "settings.json"
 AGENTS_FILE = "AGENTS.md"
 CHANGELOG_FILE = "CHANGELOG.md"
 EXISTING_SKILLS = ["coding-standards", "testing-standards", "lang-python"]
