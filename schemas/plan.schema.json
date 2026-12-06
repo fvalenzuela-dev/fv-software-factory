@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plan de una etapa",
+  "description": "Contrato del plan que escribe el planner. Claves en inglés; los textos van en español. Lo valida board/schema_check.py, que además aplica reglas cruzadas: con tests.tdd verdadero hace falta al menos un caso, docs trae cambios o un motivo (nunca los dos ni ninguno) y tests.load es obligatorio si tests.types incluye load.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "branch", "title", "goal", "context", "blockers", "stage", "risks", "out_of_scope"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1, "description": "Versión del contrato; hoy 1."},
+    "id": {"type": "string", "minLength": 1, "description": "Identificador del trabajo: la rama sin feature/ ni fix/."},
+    "branch": {"type": "string", "minLength": 1, "description": "Rama de trabajo, por ejemplo feature/<id>."},
+    "title": {"type": "string", "minLength": 1, "description": "Título corto del trabajo."},
+    "goal": {"type": "string", "minLength": 1, "description": "Qué queremos lograr y por qué."},
+    "context": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Lo que sabemos hoy: referencias al código con su nota.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref", "note"],
+        "properties": {
+          "ref": {"type": "string", "minLength": 1, "description": "Ruta y línea, por ejemplo board/board.py:120."},
+          "note": {"type": "string", "minLength": 1, "description": "Qué hay ahí y por qué importa."}
+        }
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "description": "Motivos por los que la etapa no puede empezar: falta un requisito, el pedido no cabe en una etapa o hay una decisión de diseño que pide una persona. Si no está vacía, la corrida termina como no aceptada.",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "summary", "files", "estimated_lines", "docs", "tests", "verification", "acceptance"],
+      "description": "La única etapa del plan.",
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "description": "Nombre corto de la etapa."},
+        "summary": {"type": "string", "minLength": 1, "description": "Qué vamos a hacer."},
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "Archivos que se tocan (de 1 a 8).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "change"],
+            "properties": {
+              "path": {"type": "string", "minLength": 1, "description": "Ruta del archivo."},
+              "change": {"type": "string", "minLength": 1, "description": "Qué cambia en ese archivo."}
+            }
+          }
+        },
+        "estimated_lines": {"type": "integer", "minimum": 1, "maximum": 400, "description": "Líneas estimadas de cambio, sin contar las pruebas (de 1 a 400)."},
+        "docs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["changes", "no_change_reason"],
+          "description": "Documentación (R-09): cambios o un motivo, nunca los dos ni ninguno.",
+          "properties": {
+            "changes": {
+              "type": "array",
+              "description": "Documentación que se actualiza; vacía si hay motivo.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file", "section"],
+                "properties": {
+                  "file": {"type": "string", "minLength": 1, "description": "Archivo de documentación."},
+                  "section": {"type": "string", "minLength": 1, "description": "Sección que cambia."}
+                }
+              }
+            },
+            "no_change_reason": {"type": ["string", "null"], "minLength": 1, "description": "Por qué no hay cambios de documentación; null si los hay."}
+          }
+        },
+        "tests": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tdd", "types", "critical", "load", "cases"],
+          "description": "Pruebas de la etapa (testing-standards).",
+          "properties": {
+            "tdd": {"type": "boolean", "description": "Verdadero si la etapa tiene código y se hace con TDD."},
+            "types": {
+              "type": "array",
+              "description": "Tipos de prueba exigidos (T-03).",
+              "items": {"type": "string", "enum": ["unit", "functional", "integration", "component", "e2e", "regression", "load", "mutation"]}
+            },
+            "critical": {"type": "boolean", "description": "Verdadero si toca lógica crítica y exige mutación (T-11)."},
+            "load": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["users", "duration_seconds", "p95_ms", "max_error_rate"],
+              "description": "Umbrales de carga (T-10); null si types no incluye load.",
+              "properties": {
+                "users": {"type": "integer", "minimum": 1, "description": "Usuarios concurrentes."},
+                "duration_seconds": {"type": "integer", "minimum": 1, "description": "Duración de la prueba en segundos."},
+                "p95_ms": {"type": "integer", "minimum": 1, "description": "Latencia p95 máxima en milisegundos."},
+                "max_error_rate": {"type": "number", "minimum": 0, "maximum": 1, "description": "Tasa de error máxima, de 0 a 1."}
+              }
+            },
+            "cases": {
+              "type": "array",
+              "description": "Casos de prueba que se escriben primero; al menos uno si tdd es verdadero.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["given", "expected"],
+                "properties": {
+                  "given": {"type": "string", "minLength": 1, "description": "Situación o entrada."},
+                  "expected": {"type": "string", "minLength": 1, "description": "Resultado esperado."}
+                }
+              }
+            }
+          }
+        },
+        "verification": {"type": "array", "minItems": 1, "description": "Cómo lo comprobamos: comandos o verificaciones.", "items": {"type": "string", "minLength": 1}},
+        "acceptance": {"type": "array", "minItems": 1, "description": "Lista para aprobar cuando: criterios concretos que verifican los revisores.", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "risks": {"type": "array", "description": "Riesgos y cosas a vigilar.", "items": {"type": "string", "minLength": 1}},
+    "out_of_scope": {"type": "array", "description": "Lo que no se hace en esta etapa.", "items": {"type": "string", "minLength": 1}}
+  }
+}
