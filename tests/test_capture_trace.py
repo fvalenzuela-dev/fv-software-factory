@@ -812,3 +812,19 @@ def test_the_sandbox_hooks_experiment_passes_with_the_denials_the_hook_records(r
     finally:
         conn.close()
     assert outcome.status == experiment_checks.PASSED
+
+
+def test_subagent_stop_stores_the_tool_use_count_only_when_there_is_a_transcript(root, tmp_path):
+    transcript = tmp_path / "agent-a1.jsonl"
+    append_transcript(transcript, [assistant("m1", usage(1, 1), ["t1", "t2"], sidechain=True)])
+    fire(root, EVENT_SUBAGENT_START, agent_id="a1", agent_type="implementer")
+    fire(root, EVENT_SUBAGENT_START, agent_id="a2", agent_type="implementer")
+
+    fire(root, EVENT_SUBAGENT_STOP, agent_id="a1", agent_type="implementer", agent_transcript_path=str(transcript))
+    fire(root, EVENT_SUBAGENT_STOP, agent_id="a2", agent_type="implementer")
+
+    details = {
+        event["agent_id"]: json.loads(event["detail_json"])["tool_uses"]
+        for event in events(root, "subagent_stop")
+    }
+    assert details == {"a1": 2, "a2": None}

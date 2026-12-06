@@ -449,3 +449,24 @@ def test_read_tool_errors_without_ids_is_empty(tmp_path):
     path = write_transcript(tmp_path / "t.jsonl", [tool_result("t1", "boom")])
 
     assert traces_tokens.read_tool_errors(path, []) == {}
+
+
+def test_read_tool_errors_skips_other_blocks_of_the_same_message_before_the_result(tmp_path):
+    entry = tool_result("t1", "boom")
+    entry["message"]["content"].insert(0, {"type": "text", "text": "before"})
+    entry["message"]["content"].insert(1, {"type": "tool_result", "tool_use_id": "t0", "content": "fine"})
+    path = write_transcript(tmp_path / "t.jsonl", [entry])
+
+    errors = traces_tokens.read_tool_errors(path, ["t1"])
+
+    assert errors == {"t1": "boom"}
+
+
+def test_read_tool_errors_keeps_the_first_error_of_an_id_and_stops_reading_there(tmp_path):
+    path = write_transcript(
+        tmp_path / "t.jsonl", [tool_result("t1", "first"), tool_result("t1", "second")]
+    )
+
+    errors = traces_tokens.read_tool_errors(path, ["t1"])
+
+    assert errors == {"t1": "first"}
