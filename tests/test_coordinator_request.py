@@ -290,9 +290,10 @@ def test_invalid_ticket_is_rejected(data, ticket):
     assert any(error.startswith("ticket") for error in errors_of(data))
 
 
+@pytest.mark.parametrize("value", [0, -1])
 @pytest.mark.parametrize("field", ["budget_usd", "agent_timeout_s", "total_timeout_s"])
-def test_non_positive_limit_is_rejected(data, field):
-    data["limits"] = {field: 0}
+def test_non_positive_limit_is_rejected(data, field, value):
+    data["limits"] = {field: value}
 
     assert any(error.startswith(f"limits.{field}") and "mayor que 0" in error for error in errors_of(data))
 
@@ -301,6 +302,32 @@ def test_infinite_limit_is_rejected(data):
     data["limits"] = json.loads('{"budget_usd": 1e999}')
 
     assert any(error.startswith("limits.budget_usd") and "finito" in error for error in errors_of(data))
+
+
+@pytest.mark.parametrize("field", ["budget_usd", "agent_timeout_s", "total_timeout_s"])
+def test_huge_integer_limit_is_rejected_instead_of_crashing(data, field):
+    data["limits"] = {field: 10**400}
+
+    assert any(error.startswith(f"limits.{field}") for error in errors_of(data))
+
+
+def test_non_numeric_limit_is_reported_once_by_the_schema(data):
+    data["limits"] = {"budget_usd": "mucho"}
+
+    errors = errors_of(data)
+
+    assert len(errors) == 1
+    assert errors[0].startswith("limits.budget_usd:")
+
+
+@pytest.mark.parametrize(("field", "value"), [("slug", "abc\n"), ("ticket", "LLT-101\n")])
+def test_trailing_newline_is_rejected_by_the_name_rule(data, field, value):
+    data[field] = value
+
+    errors = errors_of(data)
+
+    assert any(error.startswith(field) for error in errors)
+    assert not any("no es válida para un plan" in error for error in errors)
 
 
 def test_agent_timeout_above_the_derived_total_is_rejected(data):
