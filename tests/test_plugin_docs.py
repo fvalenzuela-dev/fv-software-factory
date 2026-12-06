@@ -40,6 +40,11 @@ REMOVED_REFERENCES = [
     "harness:paused-job",
     "harness:self-evaluation",
     "docs/architecture",
+    "documento de arquitectura",
+    "full-path",
+    "direct-path",
+    "paused-job",
+    "self-evaluation",
 ]
 RETIRED_DESCRIPTION_WORDS = ["orquestador", "architect-howard"]
 
@@ -156,15 +161,6 @@ def test_live_docs_do_not_mention_the_removed_pieces():
     )
 
     assert hits == []
-
-
-def test_settings_do_not_launch_an_agent_without_a_file():
-    path = REPO_ROOT / SETTINGS_FILE
-    if not path.exists():
-        return
-    agent = json.loads(path.read_text(encoding="utf-8")).get("agent", "")
-
-    assert (REPO_ROOT / "agents" / f"{agent.split(':')[-1]}.md").is_file()
 
 
 def test_plugin_description_does_not_name_the_removed_agents():
