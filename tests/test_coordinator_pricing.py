@@ -270,3 +270,33 @@ def test_zero_tokens_cost_zero(unit_price):
 
 def test_overflowing_estimate_is_none(unit_price):
     assert pricing.estimate_cost_usd(unit_price, 0, 0, 0, 1e308) is None
+
+
+def test_blank_model_name_does_not_hide_the_problems_of_later_models(data):
+    data["models"] = {"": data["models"][SMALL], "later": {"input": 0, "output": 1, "cache_read": 1, "cache_write": 1}}
+
+    errors = errors_of(data)
+
+    assert len(errors) == 2
+    assert errors[1].startswith("models.later.input")
+
+
+def test_model_that_is_not_an_object_lists_the_expected_prices(data):
+    data["models"][SMALL] = 5
+
+    assert "input, output, cache_read, cache_write" in errors_of(data)[0]
+
+
+def test_document_that_is_not_an_object_has_its_own_message():
+    assert errors_of([]) == ["la tabla de precios debe ser un objeto JSON"]
+
+
+def test_parsed_prices_cannot_be_modified(table):
+    with pytest.raises(Exception):
+        table.models[SMALL].input = 99
+    with pytest.raises(Exception):
+        table.source = "other"
+
+
+def test_estimate_divides_by_exactly_one_million(unit_price):
+    assert pricing.estimate_cost_usd(unit_price, 500_000, 0, 0, 0) == 0.5

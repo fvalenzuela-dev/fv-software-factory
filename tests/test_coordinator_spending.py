@@ -486,3 +486,33 @@ def test_clean_amounts_do_not_accumulate_float_error(table):
 
     assert (first, second) == (None, None)
     assert meter.spent_micro_usd == 300000
+
+
+def test_sources_are_the_documented_words():
+    assert spending.SOURCE_REPORTED == "reported"
+    assert spending.SOURCE_ESTIMATED == "estimated"
+    assert spending.SOURCE_ASSUMED == "assumed"
+    assert spending.SOURCE_NOT_STARTED == "not_started"
+
+
+def test_invalid_limit_message_names_the_limit(table):
+    with pytest.raises(ValueError) as caught:
+        spending.RunMeter(request.Limits(0, 900, 3600), table)
+
+    assert str(caught.value) == "budget_usd must be a finite number greater than 0"
+
+
+def test_value_objects_are_immutable():
+    with pytest.raises(Exception):
+        spending.Allowance(1.0, 1).budget_usd = 2.0
+    with pytest.raises(Exception):
+        spending.LaunchDecision(None, None).stop_reason = "x"
+
+
+def test_meter_prices_tokens_with_its_table(table):
+    meter, _ = make_meter(table)
+    run = make_run(models=[usage(SMALL, input_tokens=MILLION)])
+
+    meter.charge(run, spending.Allowance(5.0, 900))
+
+    assert meter.spent_micro_usd == 1 * MICRO
