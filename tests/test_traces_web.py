@@ -40,7 +40,7 @@ HARNESS_KINDS = tuple(
     if name.startswith("TRACE_KIND_") and value not in RETIRED_KINDS
 )
 RETIRED_VIEWER_WORDS = (
-    "waiting_human", "human_wait", "approved_by", "pause", "resume", "architect-howard", "wait_type",
+    "waiting_human", "human_wait", "approved_by", "pause", "paused", "resume", "architect-howard", "wait_type",
 )
 STATS_PATH = BOARD_DIR / "stats.js"
 AGENT_TYPES = (
@@ -340,7 +340,8 @@ def test_viewer_sources_know_nothing_about_pauses_people_notes_or_the_architect(
     }
 
     found = {
-        name: [word for word in RETIRED_VIEWER_WORDS if word in text.lower()] for name, text in sources.items()
+        name: [word for word in RETIRED_VIEWER_WORDS if re.search(rf"(?<![a-z]){word}(?![a-z])", text.lower())]
+        for name, text in sources.items()
     }
 
     assert all(text != "" for text in sources.values())

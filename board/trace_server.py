@@ -9,7 +9,7 @@ SQLite and would expose the whole ``.harness`` folder. This server:
 * rejects any ``Host`` header that is not ``127.0.0.1:<port>`` or ``localhost:<port>``
   (protection against DNS rebinding);
 * serves **only** a whitelist of files: the plugin page ``/``, ``/traces.js``, ``/stats.js``,
-  ``/board.json`` and ``/trabajos/<id>/(veredictos|notas)/<file>.md``. Never ``traces.db*``
+  ``/board.json`` and ``/trabajos/<id>/veredictos/<file>.md``. Never ``traces.db*``
   (nor its WAL files), the plans or anything outside ``.harness``;
 * opens the database read-only and never creates it.
 
@@ -83,7 +83,7 @@ PAGE_FILE = "dashboard.html"
 WEB_FILES = frozenset(("traces.js", "stats.js"))
 BOARD_FILE = "board.json"
 JOBS_SEGMENT = "trabajos"
-JOB_SUBDIRS = frozenset(("veredictos", "notas"))
+JOB_SUBDIRS = frozenset(("veredictos",))
 JOB_FILE_SUFFIX = ".md"
 JOB_PATH_LENGTH = 4
 SINGLE_SEGMENT_LENGTH = 1
@@ -164,7 +164,7 @@ def _safe_file(candidate: str, allowed: str) -> Optional[str]:
 
 
 def _job_file(segments: Segments, harness_dir: str) -> Optional[str]:
-    """Resolve ``trabajos/<id>/(veredictos|notas)/<file>.md`` below ``harness_dir``."""
+    """Resolve ``trabajos/<id>/veredictos/<file>.md`` below ``harness_dir``."""
     folder, job_id, subdir, name = segments
     if folder != JOBS_SEGMENT or subdir not in JOB_SUBDIRS:
         return None

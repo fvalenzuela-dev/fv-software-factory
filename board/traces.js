@@ -31,16 +31,14 @@ const KEY_ENTER = "Enter";
 const KEY_SPACE = " ";
 const LANE_AGENT = "agent";
 const LANE_ORCHESTRATOR = "orchestrator";
-const LANE_HUMAN_WAIT = "human_wait";
 const STATUS_RUNNING = "running";
 const STATUS_ERROR = "error";
 const GROUP_SESSION = "session";
 const GROUP_UNASSIGNED = "unassigned";
 const GROUP_SEPARATOR = ":";
-const KNOWN_BAR_CLASSES = ["orchestrator", "implementer", "reviewer", "test-reviewer", "planner", "architect-howard"];
+const KNOWN_BAR_CLASSES = ["orchestrator", "implementer", "reviewer", "test-reviewer", "planner"];
 const BAR_PREFIX = "bar-";
 const BAR_OTHER = "bar-other";
-const WAIT_PREFIX = "bar-wait-";
 const ACTOR_REVIEWER_PREFIX = "reviewer:";
 const REVIEWER_TYPE = "reviewer";
 const KIND_PROMPT = "prompt";
@@ -79,8 +77,6 @@ const KIND_LABELS = {
   "stage_set": "Cambio de estado de una etapa",
   "review_start": "Ronda de revisión iniciada",
   "verdict": "Veredicto",
-  "pause": "Pausa para una persona",
-  "resume": "Reanudación",
   "close": "Trabajo cerrado",
   "plan_path": "Plan registrado"
 };
@@ -89,12 +85,10 @@ const AGENT_TYPE_LABELS = {
   "implementer": "Implementador",
   "reviewer": "Revisor",
   "test-reviewer": "Revisor de pruebas",
-  "architect-howard": "Arquitecto",
   "planner": "Planificador"
 };
 const JOB_STATUS_LABELS = {
   "running": "En curso",
-  "paused": "En pausa",
   "approved": "Aprobado",
   "stopped": "Detenido",
   "escalated": "Escalado"
@@ -104,13 +98,8 @@ const TOOL_STATUS_LABELS = {
   "ok": "Correcta",
   "error": "Con error"
 };
-const WAIT_LABELS = {
-  "formal": "Espera formal de una persona",
-  "informal": "Espera informal de una persona"
-};
 const ACTOR_LABELS = {
-  "orchestrator": "orquestador",
-  "human": "persona"
+  "orchestrator": "orquestador"
 };
 
 const TEXT_KIND_INTERNAL_PROMPT = "Resultado de un sub-agente";
@@ -229,19 +218,13 @@ function showTracesNotice(payload) {
   return missing;
 }
 
-/** Builds the label of a lane: the wait label of a person or the Spanish name of the agent type. */
+/** Builds the label of a lane: the Spanish name of its agent type. */
 function laneLabel(lane) {
-  if (lane.lane_kind === LANE_HUMAN_WAIT) {
-    return label(WAIT_LABELS, lane.wait_type);
-  }
   return label(AGENT_TYPE_LABELS, lane.agent_type);
 }
 
 /** Returns the CSS class that colors a lane bar. */
 function barClass(lane) {
-  if (lane.lane_kind === LANE_HUMAN_WAIT) {
-    return WAIT_PREFIX + lane.wait_type;
-  }
   return KNOWN_BAR_CLASSES.includes(lane.agent_type) ? BAR_PREFIX + lane.agent_type : BAR_OTHER;
 }
 
@@ -336,8 +319,7 @@ function buildBar(item, y, scale) {
   const { lane, span } = item;
   const x = LABEL_WIDTH + (span.start - scale.start) * scale.perMs;
   const width = Math.max((span.end - span.start) * scale.perMs, BAR_MIN_WIDTH);
-  const clickable = lane.lane_kind !== LANE_HUMAN_WAIT;
-  const group = svg("g", { "class": "lane" + (clickable ? " lane-clickable" : "") });
+  const group = svg("g", { "class": "lane lane-clickable" });
   const duration = formatDuration(laneSeconds(item));
   group.appendChild(svg("rect", { "class": "bar " + barClass(lane), x, y, width, height: BAR_HEIGHT, rx: 3 }));
   const nearEdge = x + width > CHART_WIDTH - CHART_PADDING - TEXT_EDGE_SPACE;
@@ -348,19 +330,17 @@ function buildBar(item, y, scale) {
   caption.textContent = duration;
   group.appendChild(caption);
   group.appendChild(svg("title", {})).textContent = laneTooltip(lane, laneSeconds(item));
-  if (clickable) {
-    group.setAttribute("role", "button");
-    group.setAttribute("tabindex", "0");
-    group.setAttribute("aria-label", fill(TEXT_ARIA_LANE, { label: laneLabel(lane), duration }));
-    group.dataset.agentId = lane.agent_id;
-    group.addEventListener("click", () => selectAgent(lane));
-    group.addEventListener("keydown", (event) => {
-      if (event.key === KEY_ENTER || event.key === KEY_SPACE) {
-        event.preventDefault();
-        selectAgent(lane);
-      }
-    });
-  }
+  group.setAttribute("role", "button");
+  group.setAttribute("tabindex", "0");
+  group.setAttribute("aria-label", fill(TEXT_ARIA_LANE, { label: laneLabel(lane), duration }));
+  group.dataset.agentId = lane.agent_id;
+  group.addEventListener("click", () => selectAgent(lane));
+  group.addEventListener("keydown", (event) => {
+    if (event.key === KEY_ENTER || event.key === KEY_SPACE) {
+      event.preventDefault();
+      selectAgent(lane);
+    }
+  });
   return group;
 }
 

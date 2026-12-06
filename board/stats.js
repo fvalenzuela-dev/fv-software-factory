@@ -42,15 +42,11 @@ const STAT_LABELS = {
   "job_count": "Trabajos",
   "avg_tokens_per_job": "Tokens promedio por trabajo",
   "avg_rejections_per_stage": "Rechazos promedio por etapa",
-  "human_wait_percent": "Espera de una persona (% del tiempo)",
   "reviewers": "Aprobaciones de los revisores",
-  "human": "Aprobaciones de una persona",
   "count": "Agentes medidos",
   "median_seconds": "Mediana de duración",
   "p95_seconds": "Percentil 95 de duración",
   "total_seconds": "Tiempo total",
-  "harness_seconds": "Tiempo del harness (sin esperas)",
-  "human_wait_seconds": "Espera de una persona",
   "tokens": "Tokens consumidos",
   "agents": "Agentes",
   "seconds": "Tiempo",
@@ -66,15 +62,11 @@ const STAT_FORMATS = {
   "job_count": FORMAT_COUNT,
   "avg_tokens_per_job": FORMAT_COUNT,
   "avg_rejections_per_stage": FORMAT_DECIMAL,
-  "human_wait_percent": FORMAT_PERCENT,
   "reviewers": FORMAT_COUNT,
-  "human": FORMAT_COUNT,
   "count": FORMAT_COUNT,
   "median_seconds": FORMAT_SECONDS,
   "p95_seconds": FORMAT_SECONDS,
   "total_seconds": FORMAT_SECONDS,
-  "harness_seconds": FORMAT_SECONDS,
-  "human_wait_seconds": FORMAT_SECONDS,
   "tokens": FORMAT_COUNT,
   "agents": FORMAT_COUNT,
   "seconds": FORMAT_SECONDS,
@@ -231,8 +223,8 @@ function paintOverall(stats) {
   const durations = stats.agent_durations;
   const pairs = [
     ["job_count", stats.job_count], ["avg_tokens_per_job", stats.avg_tokens_per_job],
-    ["avg_rejections_per_stage", stats.avg_rejections_per_stage], ["human_wait_percent", stats.human_wait_percent],
-    ["reviewers", stats.approvals.reviewers], ["human", stats.approvals.human]
+    ["avg_rejections_per_stage", stats.avg_rejections_per_stage],
+    ["reviewers", stats.approvals.reviewers]
   ];
   const rows = durations.map((item) => ({ name: agentLabel(item.agent_type), values: item }));
   statsElements.overall.replaceChildren(
@@ -262,9 +254,8 @@ function paintJob(stats) {
   }));
   const toolRows = stats.tools.map((item) => ({ name: item.tool_name, values: item }));
   const summary = [
-    ["total_seconds", stats.total_seconds], ["harness_seconds", stats.harness_seconds],
-    ["human_wait_seconds", stats.human_wait_seconds], ["tokens", stats.tokens],
-    ["tool_error_rate", stats.tool_error_rate], ["reviewers", stats.approvals.reviewers], ["human", stats.approvals.human]
+    ["total_seconds", stats.total_seconds], ["tokens", stats.tokens],
+    ["tool_error_rate", stats.tool_error_rate], ["reviewers", stats.approvals.reviewers]
   ];
   statsElements.job.replaceChildren(
     buildBlock(TEXT_SUMMARY_TITLE, [el("p", "stats-note", fill(TEXT_SHARED_NOTE, { shared: TEXT_SHARED })), buildPairs(summary)]),

@@ -4,7 +4,7 @@ Nothing here writes to the database. Durations are always derived (``ended_at - 
 or ``now`` for what is still running); the clock is injected through ``now`` so results are
 deterministic. Stage and iteration are attributed by time, never stored:
 
-* ``architect-howard`` and ``planner`` belong to stage 0.
+* ``planner`` belongs to stage 0.
 * An ``implementer`` belongs to the stage of the last ``stage_set`` (``implementing`` or
   ``returned``) before its start; its iteration is 1 + the ``review_start`` events of that
   stage before it.
@@ -32,26 +32,19 @@ import traces_store
 
 EVENT_LIMIT = 500
 KIND_PROMPT = traces_store.KIND_PROMPT
-KIND_TURN_END = traces_store.KIND_TURN_END
 KIND_STAGE_SET = board.TRACE_KIND_STAGE_SET
 KIND_REVIEW_START = board.TRACE_KIND_REVIEW_START
-KIND_PAUSE = board.TRACE_KIND_PAUSE
-KIND_RESUME = board.TRACE_KIND_RESUME
 KIND_CLOSE = board.TRACE_KIND_CLOSE
 KIND_JOB_START = board.TRACE_KIND_JOB_START
 KIND_PLAN_PATH = board.TRACE_KIND_PLAN_PATH
 IMPLEMENTING_STATUSES = frozenset((board.STATUS_IMPLEMENTING, board.STATUS_RETURNED))
 STATE_RUNNING = "running"
-STATE_PAUSED = "paused"
 LANE_AGENT = "agent"
 LANE_ORCHESTRATOR = "orchestrator"
-LANE_HUMAN_WAIT = "human_wait"
-WAIT_FORMAL = "formal"
-WAIT_INFORMAL = "informal"
 ORCHESTRATOR_TYPE = traces_store.ORCHESTRATOR_TYPE
 IMPLEMENTER_TYPE = "implementer"
 REVIEWER_TYPES = frozenset(("reviewer", "test-reviewer"))
-PLANNING_TYPES = frozenset(("architect-howard", "planner"))
+PLANNING_TYPES = frozenset(("planner",))
 PLANNING_STAGE = 0
 AGENT_MESSAGE_PREFIX = "<agent-message"
 AGENT_TYPE_SEPARATOR = ":"
@@ -297,80 +290,17 @@ def _agent_lane(agent: Row, events: Sequence[Row], now: str) -> Row:
         "batch": batch,
         "tokens": agent_tokens(agent),
         "tool_uses": agent["tool_uses"],
-        "actor": None,
-        "wait_type": None,
     }
     lane.update(_span(agent["started_at"], ended_at, now))
     return lane
 
 
-def _wait_lane(wait_type: str, started_at: str, ended_at: Optional[str], now: str) -> Row:
-    """Build the lane of a wait for a person."""
-    lane = {
-        "lane_kind": LANE_HUMAN_WAIT,
-        "agent_id": None,
-        "agent_type": None,
-        "description": None,
-        "stage": None,
-        "iteration": None,
-        "batch": None,
-        "tokens": None,
-        "tool_uses": None,
-        "actor": board.TRACE_ACTOR_HUMAN,
-        "wait_type": wait_type,
-    }
-    lane.update(_span(started_at, ended_at, now))
-    return lane
-
-
-def _formal_waits(events: Sequence[Row], now: str) -> List[Row]:
-    """Waits from each ``pause`` to the next ``resume`` (open when never resumed)."""
-    waits: List[Row] = []
-    opened: Optional[str] = None
-    for event in events:
-        if event["kind"] == KIND_PAUSE and opened is None:
-            opened = event["at"]
-        elif event["kind"] == KIND_RESUME and opened is not None:
-            waits.append(_wait_lane(WAIT_FORMAL, opened, event["at"], now))
-            opened = None
-    if opened is not None:
-        waits.append(_wait_lane(WAIT_FORMAL, opened, None, now))
-    return waits
-
-
-def _informal_waits(events: Sequence[Row], formal: Sequence[Row], now: str) -> List[Row]:
-    """Waits from a main-thread ``turn_end`` to the next prompt typed by a person.
-
-    A sub-agent result (internal prompt) means the orchestrator goes on working, so it
-    cancels the pending wait; waits that start inside a formal one are not counted twice.
-    """
-    pending: Dict[Optional[str], str] = {}
-    waits: List[Row] = []
-    for event in events:
-        session = event["session_id"]
-        if event["kind"] == KIND_TURN_END:
-            pending[session] = event["at"]
-        elif event["kind"] == KIND_PROMPT:
-            started_at = pending.pop(session, None)
-            if started_at is not None and not event["internal"]:
-                waits.append(_wait_lane(WAIT_INFORMAL, started_at, event["at"], now))
-    return [wait for wait in waits if not _inside_any(wait["started_at"], formal)]
-
-
-def _inside_any(moment: str, waits: Sequence[Row]) -> bool:
-    """Tell whether ``moment`` falls inside any of the given wait intervals."""
-    return any(
-        wait["started_at"] <= moment and (wait["ended_at"] is None or moment <= wait["ended_at"])
-        for wait in waits
-    )
-
-
 def job_timeline(conn: sqlite3.Connection, job_id: str, now: Optional[str] = None) -> List[Row]:
     """Return the lanes of the cascade of a job ordered by start.
 
-    Lanes are the orchestrator (one per session of the job), every agent of the job and the
-    waits for a person, each with start, end, derived duration, ``running`` flag, tokens and
-    the stage and iteration attributed by time (``batch`` only for old grouped rounds).
+    Lanes are the orchestrator (one per session of the job) and every agent of the job, each
+    with start, end, derived duration, ``running`` flag, tokens and the stage and iteration
+    attributed by time (``batch`` only for old grouped rounds).
 
     Args:
         conn: Open connection (read-only is enough).
@@ -378,25 +308,19 @@ def job_timeline(conn: sqlite3.Connection, job_id: str, now: Optional[str] = Non
         now: ISO 8601 UTC "current time" used for what is still running.
 
     Returns:
-        Lane dictionaries with ``lane_kind`` (``orchestrator``, ``agent`` or ``human_wait``).
+        Lane dictionaries with ``lane_kind`` (``orchestrator`` or ``agent``).
     """
     current = now or traces_store.utc_now_iso()
     events = fetch_job_events(conn, job_id)
-    formal = _formal_waits(events, current)
     lanes = [_agent_lane(agent, events, current) for agent in job_agent_rows(conn, job_id)]
-    lanes += formal + _informal_waits(events, formal, current)
     return sorted(lanes, key=lambda lane: lane["started_at"] or "")
 
 
 def _job_status(events: Sequence[Row]) -> str:
-    """Return the closing result, ``paused`` while a pause is open, else ``running``."""
+    """Return the closing result, else ``running``."""
     for event in reversed(events):
         if event["kind"] == KIND_CLOSE:
             return event["detail"].get("result") or STATE_RUNNING
-        if event["kind"] == KIND_PAUSE:
-            return STATE_PAUSED
-        if event["kind"] == KIND_RESUME:
-            return STATE_RUNNING
     return STATE_RUNNING
 
 
@@ -450,7 +374,7 @@ def list_jobs(conn: sqlite3.Connection, now: Optional[str] = None) -> List[Row]:
 
     Returns:
         One dictionary per job with ``job_id``, ``title``, ``branch``, ``status``
-        (``running``, ``paused`` or the closing result), ``started_at``, ``ended_at``,
+        (``running`` or the closing result), ``started_at``, ``ended_at``,
         ``duration_seconds``, ``tokens`` (consumed, ``None`` counted as 0) and ``agent_count``.
     """
     current = now or traces_store.utc_now_iso()

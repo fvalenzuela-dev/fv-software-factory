@@ -13,10 +13,9 @@
   --bad-bg: #fbe0e0; --bad-fg: #8f1d1d;
   --warn-bg: #fdecc8; --warn-fg: #6b4700;
   --idle-bg: #e8ebef; --idle-fg: #4a5560;
-  --wait-bg: #fff4d6; --wait-border: #d98e00;
   --trace-orchestrator: #6b7a8c; --trace-implementer: #0b5cad; --trace-reviewer: #2e8b57;
-  --trace-test-reviewer: #1a8a8a; --trace-planner: #8a5cc2; --trace-architect-howard: #b4529a;
-  --trace-other: #8d8d8d; --trace-wait-formal: #d98e00; --trace-wait-informal: #e8c26a;
+  --trace-test-reviewer: #1a8a8a; --trace-planner: #8a5cc2;
+  --trace-other: #8d8d8d;
   --trace-axis: #8a94a0;
 }
 @media (prefers-color-scheme: dark) {
@@ -27,10 +26,9 @@
     --bad-bg: #4a1c1c; --bad-fg: #ffb1b1;
     --warn-bg: #4a3a12; --warn-fg: #ffd98a;
     --idle-bg: #2a323c; --idle-fg: #aab4bf;
-    --wait-bg: #3d3010; --wait-border: #f0b429;
     --trace-orchestrator: #93a1b3; --trace-implementer: #6cb2ff; --trace-reviewer: #6fcf97;
-    --trace-test-reviewer: #5fd0d0; --trace-planner: #c4a0f0; --trace-architect-howard: #f08fd0;
-    --trace-other: #a8a8a8; --trace-wait-formal: #f0b429; --trace-wait-informal: #a8842e;
+    --trace-test-reviewer: #5fd0d0; --trace-planner: #c4a0f0;
+    --trace-other: #a8a8a8;
     --trace-axis: #6f7b88;
   }
 }
@@ -48,12 +46,9 @@ h1 { margin: 0; font-size: 1.15rem; }
 .card { display: block; width: 100%; margin: 0 0 8px; padding: 10px; text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
 .card:hover { border-color: var(--accent); }
 .card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
-.card.waiting { border: 3px solid var(--wait-border); background: var(--wait-bg); }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .title { font-weight: 600; display: block; }
 .meta { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
-.pause { display: block; margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: var(--warn-bg); color: var(--warn-fg); font-size: 0.85rem; }
-.pause strong { display: block; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .chip { padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; background: var(--idle-bg); color: var(--idle-fg); border: 1px solid var(--border); }
 .chip.ok { background: var(--ok-bg); color: var(--ok-fg); }
@@ -96,10 +91,7 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 .bar-reviewer { fill: var(--trace-reviewer); }
 .bar-test-reviewer { fill: var(--trace-test-reviewer); }
 .bar-planner { fill: var(--trace-planner); }
-.bar-architect-howard { fill: var(--trace-architect-howard); }
 .bar-other { fill: var(--trace-other); }
-.bar-wait-formal { fill: var(--trace-wait-formal); }
-.bar-wait-informal { fill: var(--trace-wait-informal); }
 .tool-call { margin: 0 0 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .tool-call summary { cursor: pointer; overflow-wrap: anywhere; }
 .tool-call h4 { margin: 8px 0 2px; font-size: 0.8rem; color: var(--muted); }
@@ -112,7 +104,6 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 }
 @media (max-width: 700px) {
   #columns { grid-template-columns: minmax(0, 1fr); }
-  .waiting-column { order: -1; }
 }
 @media (max-width: 480px) {
   body { font-size: 14px; }
@@ -173,10 +164,9 @@ const FETCH_OPTIONS = { cache: "no-store" };
 const PHASE_PLANNING = "planning";
 const PHASE_IMPLEMENTING = "implementing";
 const PHASE_REVIEWING = "reviewing";
-const PHASE_WAITING = "waiting_human";
 const PHASE_DONE = "done";
 const PHASE_STOPPED = "stopped";
-const PHASE_ORDER = [PHASE_PLANNING, PHASE_IMPLEMENTING, PHASE_REVIEWING, PHASE_WAITING, PHASE_DONE, PHASE_STOPPED];
+const PHASE_ORDER = [PHASE_PLANNING, PHASE_IMPLEMENTING, PHASE_REVIEWING, PHASE_DONE, PHASE_STOPPED];
 const STATUS_APPROVED = "approved";
 const PENDING_CLASS = "";
 const CLASS_OK = "ok";
@@ -188,19 +178,14 @@ const CARD_CLASS = "card";
 const TYPE_STRING = "string";
 const PERCENT = 100;
 const SECOND_MS = 1000;
-const MINUTE_SECONDS = 60;
-const HOUR_MINUTES = 60;
-const DAY_HOURS = 24;
 
 const LABEL_IMPLEMENTING = "En implementación";
 const LABEL_REVIEWING = "En revisión";
-const LABEL_WAITING_HUMAN = "Espera a una persona";
 
 const PHASE_LABELS = {
   "planning": "En planificación",
   "implementing": LABEL_IMPLEMENTING,
   "reviewing": LABEL_REVIEWING,
-  "waiting_human": LABEL_WAITING_HUMAN,
   "done": "Terminados",
   "stopped": "Detenidos"
 };
@@ -209,18 +194,11 @@ const STATUS_LABELS = {
   "implementing": LABEL_IMPLEMENTING,
   "reviewing": LABEL_REVIEWING,
   "returned": "Devuelta",
-  "waiting_human": LABEL_WAITING_HUMAN,
   "approved": "Aprobada"
 };
 const PATH_LABELS = {
   "completo": "Camino completo",
   "directo": "Camino directo"
-};
-const PAUSE_REASON_LABELS = {
-  "manual_review": "Revisión manual solicitada por un revisor",
-  "low_confidence": "Confianza baja en un veredicto",
-  "three_rejections": "Tres rechazos en una misma etapa",
-  "decision": "Se necesita una decisión"
 };
 const VERDICT_LABELS = {
   "APROBADA": "Aprobada",
@@ -242,8 +220,6 @@ const TEXT_NOTICE_INVALID = "El archivo board.json no tiene un formato válido; 
 const TEXT_NOTICE_RENDER_FAILED = "No se pudo dibujar el tablero con los datos recibidos; se sigue consultando.";
 const TEXT_EMPTY_COLUMN = "Sin trabajos";
 const TEXT_NO_JOBS = "Todavía no hay trabajos registrados.";
-const TEXT_PAUSE_TITLE = LABEL_WAITING_HUMAN;
-const TEXT_PAUSE_SINCE = "desde {since}";
 const TEXT_PENDING_REVIEWER = "{reviewer}: pendiente";
 const TEXT_VERDICT_CHIP = "{reviewer}{stage}: {result} ({confidence} %)";
 const TEXT_STAGE_PART = " · etapa {stage}";
@@ -253,20 +229,11 @@ const TEXT_ITERATION = "Iteración {iteration}";
 const TEXT_STAGES_PROGRESS = "Etapas aprobadas: {done} de {total}";
 const TEXT_NO_REVIEW = "Sin ronda de revisión todavía";
 const TEXT_DETAIL_TITLE = "Archivos de {title}";
-const TEXT_DETAIL_EMPTY = "Este trabajo todavía no tiene archivos de veredicto ni notas.";
+const TEXT_DETAIL_EMPTY = "Este trabajo todavía no tiene archivos de veredicto.";
 const TEXT_FILE_LOADING = "Cargando archivo…";
 const TEXT_FILE_FAILED = "No se pudo leer este archivo.";
-const TEXT_NOTES_HEADING = "Nota de una persona";
 const TEXT_STAGES_HEADING = "Etapas";
 const TEXT_STAGE_LINE = "Etapa {number}: {name} — {status}";
-const TEXT_APPROVED_BY_HUMAN = " (aprobada por una persona)";
-const TEXT_DATE_WITH_AGO = "{date} ({ago})";
-const TEXT_UNKNOWN_DATE = "fecha desconocida";
-const TEXT_AGO_NOW = "hace un momento";
-const TEXT_AGO_MINUTES = "hace {n} min";
-const TEXT_AGO_HOURS = "hace {n} h";
-const TEXT_AGO_DAYS = "hace {n} d";
-const APPROVED_BY_HUMAN = "human";
 
 const columnsElement = document.getElementById("columns");
 const detailElement = document.getElementById("detail");
@@ -301,27 +268,6 @@ function label(labels, value) {
   return Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : String(value);
 }
 
-/** Describes how long ago an ISO date was, in Spanish. */
-function describeSince(isoDate) {
-  const moment = Date.parse(isoDate);
-  if (Number.isNaN(moment)) {
-    return TEXT_UNKNOWN_DATE;
-  }
-  const full = new Date(moment).toLocaleString("es");
-  const minutes = Math.floor((Date.now() - moment) / SECOND_MS / MINUTE_SECONDS);
-  const hours = Math.floor(minutes / HOUR_MINUTES);
-  const days = Math.floor(hours / DAY_HOURS);
-  let ago = TEXT_AGO_NOW;
-  if (days > 0) {
-    ago = fill(TEXT_AGO_DAYS, { n: days });
-  } else if (hours > 0) {
-    ago = fill(TEXT_AGO_HOURS, { n: hours });
-  } else if (minutes > 0) {
-    ago = fill(TEXT_AGO_MINUTES, { n: minutes });
-  }
-  return fill(TEXT_DATE_WITH_AGO, { date: full, ago });
-}
-
 /** Builds the chips of one reviewer: pending until its verdicts arrive. */
 function reviewerChips(reviewer, verdicts) {
   const own = verdicts.filter((verdict) => verdict.reviewer === reviewer);
@@ -346,9 +292,6 @@ function buildCard(job) {
   card.type = "button";
   card.dataset.jobId = job.id;
   card.setAttribute("aria-pressed", String(job.id === selectedJobId));
-  if (job.pause) {
-    card.classList.add("waiting");
-  }
   card.appendChild(el("span", "title", job.title || job.id));
   card.appendChild(el("span", "meta", [label(PATH_LABELS, job.path), job.branch].filter(Boolean).join(" · ")));
 
@@ -369,16 +312,6 @@ function buildCard(job) {
   if (stages.length > 0) {
     const done = stages.filter((stage) => stage.status === STATUS_APPROVED).length;
     card.appendChild(el("span", "meta", fill(TEXT_STAGES_PROGRESS, { done, total: stages.length })));
-  }
-
-  if (job.pause) {
-    const pause = el("span", "pause");
-    pause.appendChild(el("strong", "", TEXT_PAUSE_TITLE + ": " + label(PAUSE_REASON_LABELS, job.pause.reason)));
-    if (job.pause.detail) {
-      pause.appendChild(document.createTextNode(job.pause.detail));
-    }
-    pause.appendChild(el("span", "meta", fill(TEXT_PAUSE_SINCE, { since: describeSince(job.pause.since) })));
-    card.appendChild(pause);
   }
 
   if (review && Array.isArray(review.expected_reviewers) && review.expected_reviewers.length > 0) {
@@ -406,7 +339,7 @@ function renderBoard(board) {
     columnsElement.appendChild(el("p", "empty", TEXT_NO_JOBS));
   }
   PHASE_ORDER.forEach((phase) => {
-    const column = el("section", "column" + (phase === PHASE_WAITING ? " waiting-column" : ""));
+    const column = el("section", "column");
     const phaseJobs = jobs.filter((job) => job.phase === phase);
     const heading = el("h2", "", label(PHASE_LABELS, phase));
     heading.appendChild(el("span", "count", String(phaseJobs.length)));
@@ -440,19 +373,13 @@ function isSafePath(path) {
   }
 }
 
-/** Lists the files of a job: verdicts of the current round and notes. */
+/** Lists the files of a job: verdicts of the current round. */
 function jobFiles(job) {
   const files = [];
   const verdicts = job.review && Array.isArray(job.review.verdicts) ? job.review.verdicts : [];
   verdicts.forEach((verdict) => {
     if (isSafePath(verdict.file)) {
       files.push({ path: verdict.file, heading: verdict.file });
-    }
-  });
-  (Array.isArray(job.notes) ? job.notes : []).forEach((note) => {
-    const path = typeof note === TYPE_STRING ? note : note && note.file;
-    if (isSafePath(path)) {
-      files.push({ path, heading: TEXT_NOTES_HEADING + ": " + path });
     }
   });
   return files;
@@ -491,12 +418,11 @@ function renderDetail() {
     detailElement.appendChild(el("h3", "", TEXT_STAGES_HEADING));
     const list = el("ul");
     stages.forEach((stage) => {
-      const human = stage.approved_by === APPROVED_BY_HUMAN ? TEXT_APPROVED_BY_HUMAN : "";
       list.appendChild(el("li", "", fill(TEXT_STAGE_LINE, {
         number: stage.number,
         name: stage.name || "",
         status: label(STATUS_LABELS, stage.status)
-      }) + human));
+      })));
     });
     detailElement.appendChild(list);
   }

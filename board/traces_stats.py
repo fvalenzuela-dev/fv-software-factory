@@ -1,6 +1,6 @@
 """Read-only statistics over ``.harness/traces.db``: tool details, per-job and cross-job numbers.
 
-The stage, iteration and wait attribution is reused from ``traces_query`` (the cascade lanes
+The stage and iteration attribution is reused from ``traces_query`` (the cascade lanes
 and the harness events), never copied. Percentages and rates are ``None`` when there is nothing
 to divide by, and ``None`` token totals count as 0 so unmeasured agents never break a sum.
 """
@@ -17,9 +17,7 @@ import traces_store
 
 TOOL_CALL_LIMIT = 500
 P95_RANK = 0.95
-PERCENT = 100
 KIND_VERDICT = board.TRACE_KIND_VERDICT
-KIND_RESUME = board.TRACE_KIND_RESUME
 KIND_REVIEW_START = board.TRACE_KIND_REVIEW_START
 TOOL_CALLS_SQL = (
     "SELECT id, tool_use_id, agent_id, tool_name, input_json, result_snippet, status, "
@@ -91,8 +89,6 @@ def _agent_type_stats(timeline: Sequence[Row]) -> List[Row]:
     """Aggregate agents, derived seconds and consumed tokens per agent type."""
     totals: Dict[str, Row] = {}
     for lane in timeline:
-        if lane["lane_kind"] == traces_query.LANE_HUMAN_WAIT:
-            continue
         entry = totals.setdefault(
             lane["agent_type"],
             {"agent_type": lane["agent_type"], "agents": 0, "seconds": 0, "tokens": 0},
@@ -141,26 +137,16 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
     timeline = traces_query.job_timeline(conn, job_id, now)
     events = traces_query.fetch_job_events(conn, job_id)
     summary = traces_query.job_summary(conn, job_id, now)
-    waits = sum(
-        lane["duration_seconds"] or 0 for lane in timeline
-        if lane["lane_kind"] == traces_query.LANE_HUMAN_WAIT
-    )
     total = summary["duration_seconds"]
     rejections, approved = _verdict_counts(events)
     rounds: Dict[Optional[int], int] = defaultdict(int)
     for event in events:
         if event["kind"] == KIND_REVIEW_START:
             rounds[traces_query.round_stage(event)] += 1
-    human_approvals = sum(
-        event["kind"] == KIND_RESUME and event["detail"].get("decision") == board.DECISION_APPROVE
-        for event in events
-    )
     tools, error_rate = _tool_stats(conn, job_id)
     stats = {
         "job_id": job_id,
         "total_seconds": total,
-        "harness_seconds": None if total is None else max(total - waits, 0),
-        "human_wait_seconds": waits,
         "tokens": summary["tokens"],
         "by_agent_type": _agent_type_stats(timeline),
         "rounds_by_stage": [
@@ -172,7 +158,7 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
         ],
         "tools": tools,
         "tool_error_rate": error_rate,
-        "approvals": {"reviewers": approved, "human": human_approvals},
+        "approvals": {"reviewers": approved},
     }
     return timeline, stats
 
@@ -186,13 +172,11 @@ def job_stats(conn: sqlite3.Connection, job_id: str, now: Optional[str] = None) 
         now: ISO 8601 UTC "current time" for what is still running.
 
     Returns:
-        ``total_seconds``, ``harness_seconds`` (total minus waits for a person),
-        ``human_wait_seconds``, consumed ``tokens``, ``by_agent_type`` (agents, seconds,
+        ``total_seconds``, consumed ``tokens``, ``by_agent_type`` (agents, seconds,
         tokens), ``rounds_by_stage`` (``None`` for old rounds of several stages),
         ``rejections_by_stage`` (``RECHAZADA`` verdicts),
         ``tools`` (calls, errors, error rate), ``tool_error_rate`` (errors / closed calls;
-        running calls do not count) and ``approvals`` (approved verdicts vs ``resume approve``;
-        ``reviewers`` counts the ``APROBADA`` verdicts of every round, and the old ones keep their
+        running calls do not count) and ``approvals`` (``reviewers`` counts the ``APROBADA`` verdicts of every round, and the old ones keep their
         batch in the key, so a stage re-reviewed and approved in another batch adds 2).
     """
     return _job_data(conn, job_id, now or traces_store.utc_now_iso())[1]
@@ -208,7 +192,7 @@ def _unique_agent_lanes(timelines: Sequence[Sequence[Row]]) -> List[Row]:
     lanes = []
     for timeline in timelines:
         for lane in timeline:
-            if lane["lane_kind"] != traces_query.LANE_HUMAN_WAIT and lane["agent_id"] not in seen:
+            if lane["agent_id"] not in seen:
                 seen.add(lane["agent_id"])
                 lanes.append(lane)
     return lanes
@@ -245,9 +229,8 @@ def overall_stats(conn: sqlite3.Connection, now: Optional[str] = None) -> Row:
         ``job_count``, ``agent_durations`` (count, median and p95 seconds per agent type),
         ``avg_tokens_per_job`` (tokens of every agent counted once, over the number of
         jobs), ``avg_rejections_per_stage`` (rejections over the (job, stage) pairs that
-        got a verdict), ``human_wait_percent`` (share of the total
-        time spent waiting for a person) and ``approvals`` (reviewers vs person; reviewer
-        approvals are counted per old batch, see ``job_stats``). Rates are
+        got a verdict) and ``approvals`` (reviewer approvals, counted per old batch, see
+        ``job_stats``). Rates are
         ``None`` when there is nothing to divide by.
     """
     current = now or traces_store.utc_now_iso()
@@ -256,7 +239,6 @@ def overall_stats(conn: sqlite3.Connection, now: Optional[str] = None) -> Row:
     lanes = _unique_agent_lanes([timeline for timeline, _ in data])
     all_stats = [stats for _, stats in data]
     stage_entries = [entry for stats in all_stats for entry in stats["rejections_by_stage"]]
-    total_seconds = sum(stats["total_seconds"] or 0 for stats in all_stats)
     return {
         "job_count": len(all_stats),
         "agent_durations": _durations_by_type(lanes),
@@ -270,13 +252,7 @@ def overall_stats(conn: sqlite3.Connection, now: Optional[str] = None) -> Row:
             if stage_entries
             else None
         ),
-        "human_wait_percent": (
-            PERCENT * sum(stats["human_wait_seconds"] for stats in all_stats) / total_seconds
-            if total_seconds
-            else None
-        ),
         "approvals": {
             "reviewers": sum(stats["approvals"]["reviewers"] for stats in all_stats),
-            "human": sum(stats["approvals"]["human"] for stats in all_stats),
         },
     }
