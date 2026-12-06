@@ -171,7 +171,7 @@ def resolve_limits(data: Dict[str, Any], errors: List[str]) -> Limits:
             continue
         try:
             check_positive_number(given[name], INVALID_LIMIT_INTERNAL_MESSAGE)
-        except (ValueError, OverflowError):
+        except ValueError:
             errors.append(INVALID_LIMIT_MESSAGE.format(name=name))
             continue
         values[name] = given[name]

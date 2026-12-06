@@ -45,10 +45,14 @@ def check_positive_number(value: float, message: str) -> None:
         message: Error message used when the value is rejected.
 
     Raises:
-        ValueError: If ``value`` is a ``bool``, is not finite or is not
-            greater than 0.
+        ValueError: If ``value`` is a ``bool``, is not finite, is an integer too
+            large to convert to a float, or is not greater than 0.
     """
-    if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+    try:
+        rejected = isinstance(value, bool) or not math.isfinite(value) or value <= 0
+    except OverflowError as error:
+        raise ValueError(message) from error
+    if rejected:
         raise ValueError(message)
 
 
