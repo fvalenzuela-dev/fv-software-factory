@@ -305,7 +305,7 @@ def is_valid_job(job: Any) -> bool:
     )
 
 
-def drop_removed_pause_fields(job: Job) -> bool:
+def drop_removed_legacy_fields(job: Job) -> bool:
     """Remove the fields of schema versions 1 and 2 that version 3 no longer has, in memory.
 
     Drops ``current_batch``, ``pause`` and ``notes`` from the job and ``batch``,
@@ -373,7 +373,7 @@ def normalize_legacy_job(job: Job) -> None:
     Raises:
         ValueError: If ``review.stages`` is neither ``None`` nor a list.
     """
-    stale_phase = drop_removed_pause_fields(job)
+    stale_phase = drop_removed_legacy_fields(job)
     normalize_legacy_review(job)
     if stale_phase:
         job["phase"] = derive_phase(job)
