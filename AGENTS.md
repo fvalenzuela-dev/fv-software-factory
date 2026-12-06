@@ -109,13 +109,11 @@ Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harne
   | Estado actual de trabajos, etapas, ronda en curso y pausas | `.harness/board.json` |
   | Texto completo de cada veredicto, por etapa e iteración (los de planes viejos conservan su nombre anterior) | `.harness/trabajos/<id>/veredictos/` |
   | Historia de eventos, herramientas, tiempos y tokens | `.harness/traces.db` (esquema y escritor en [`board/traces_store.py`](./board/traces_store.py); local, nunca se commitea; el tablero nunca la sirve: solo responde lo de la lista blanca y la consulta por la API) |
-  | Tiempos y tokens | Salen de `.harness/traces.db`; `board/telemetry_export.py --id <id> (--stage N \| --planner \| --direct)` los deriva a `eventos.jsonl` (con `fuente: "hooks"` y `tokens_entrada`, `tokens_salida`, `tokens_cache_lectura`, `tokens_cache_escritura`; `tokens` sigue siendo la ocupación de contexto), reemplaza las líneas `hooks` de ese plan, camino y etapa, y las `hooks+manual` y `manual` de la misma clave (agente, iteración, etapa) conservando los valores manuales en los campos que el nuevo cálculo deja en `null` (`fuente` vuelve a `hooks` si no queda ninguno; una de ellas sin contraparte se conserva), sin tocar las de otros planes, las viejas sin `fuente` ni las históricas con `tanda`; las líneas nuevas no llevan `tanda`, `etapas` ni `tanda_total` (el costo de la etapa va en `etapa_total`, con tiempo y tokens, y `--planner` escribe `etapa: 0`); imprime la tabla Markdown del reporte; lo que falta va `null`, nunca estimado. Código 2 si no hay base o datos del trabajo |
-  | Rechazos históricos y fricciones | `eventos.jsonl` y el reporte `.md` (fuera del repo; los escribe el orquestador) |
   | Estado aprobado y bitácora | El plan en `.harness/planes/` (manda sobre `board.json`) |
 
 - **Planes locales:** los planes viven en `.harness/planes/<id>-<yyyymmdd>.md`, locales y fuera de git, y no viajan con la rama: para seguir un trabajo en otra máquina o clon hay que copiar `.harness/` a mano; sin plan, el orquestador se detiene y pregunta, nunca lo reconstruye desde `board.json`. Los planes que versiones anteriores del harness dejaron versionados en el repo se ignoran: un trabajo en curso se termina con la versión anterior o se mueve su plan a mano. El orquestador pide la ruta con `plan-path` antes de delegar en el `planner` y, si falla, arma la ruta con la misma regla y comprueba `git check-ignore -q <ruta>`.
 - **Veredictos:** los escribe el **orquestador**, tal cual los respondió el revisor, en la ruta que da `verdict-path` y luego los registra con `verdict`; los revisores siguen sin herramientas de escritura. Si `board.py` falla, el orquestador anota la fricción y sigue: es visibilidad, no un control.
-- **Pruebas:** `tests/test_board_jobs.py`, `tests/test_board_reviews.py`, `tests/test_board_resume.py`, `tests/test_board_plan_path.py`, `tests/test_board_git_queries.py`, `tests/test_board_diff_check.py`, `tests/test_board_combine.py`, `tests/test_board_traces.py`, `tests/test_board_dashboard.py`, `tests/test_trace_server.py`, `tests/test_dashboard_html.py`, `tests/test_traces_web.py`, `tests/test_telemetry_export.py` y `tests/test_plugin_docs.py` (estructura del plugin: piezas borradas, enlaces, skills citadas y contrato de veredicto; helpers compartidos en `tests/board_support.py`).
+- **Pruebas:** `tests/test_board_jobs.py`, `tests/test_board_reviews.py`, `tests/test_board_resume.py`, `tests/test_board_plan_path.py`, `tests/test_board_git_queries.py`, `tests/test_board_diff_check.py`, `tests/test_board_combine.py`, `tests/test_board_traces.py`, `tests/test_board_dashboard.py`, `tests/test_trace_server.py`, `tests/test_dashboard_html.py`, `tests/test_traces_web.py`, `tests/test_plugin_docs.py` (estructura del plugin: piezas borradas, enlaces, skills citadas y contrato de veredicto; helpers compartidos en `tests/board_support.py`).
 
 ## Reglas de seguridad (obligatorias, aplicadas por hooks)
 
@@ -139,7 +137,6 @@ Para ampliar la lista, agrega el patrón en el script correspondiente y documén
 
 | Variable | Uso | Por defecto |
 |---|---|---|
-| `HARNESS_TELEMETRY_DIR` | Carpeta global donde el orquestador guarda los reportes de autoevaluación y `eventos.jsonl`, separados por proyecto ; `board/telemetry_export.py` la usa si no se pasa `--telemetry-dir` | `~/.harness/telemetria` |
 | `HARNESS_TRACES` | Con el valor `off`, el hook `capture_trace.py` no escribe nada en `.harness/traces.db` | sin definir (captura activa si el proyecto tiene `.harness/`) |
 
 ## Hooks informativos
