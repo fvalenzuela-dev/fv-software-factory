@@ -120,14 +120,10 @@ def test_run_process_without_env_inherits_the_environment(monkeypatch):
     assert outcome.stdout.strip() == ENV_VALUE
 
 
-def test_run_process_timeout_kills_the_whole_process_group(tmp_path):
-    marker = tmp_path / "grandchild-survived"
-    grandchild = (
-        f"import time, pathlib; time.sleep(2); pathlib.Path({str(marker)!r}).touch()"
-    )
+def test_run_process_timeout_kills_the_whole_process_group():
     code = (
         "import subprocess, sys, time\n"
-        f"g = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
         "print(g.pid, flush=True)\n"
         "time.sleep(60)\n"
     )
@@ -138,8 +134,53 @@ def test_run_process_timeout_kills_the_whole_process_group(tmp_path):
     assert outcome.timed_out is True
     assert outcome.returncode != 0
     assert wait_until(lambda: process_is_gone(grandchild_pid))
-    time.sleep(2.5)
-    assert not marker.exists()
+
+
+def test_run_process_returns_even_if_an_escaped_descendant_keeps_the_pipes():
+    escaped_sleep_s = 8
+    code = (
+        "import subprocess, sys, time\n"
+        "g = subprocess.Popen(\n"
+        f"    [sys.executable, '-c', 'import time; time.sleep({escaped_sleep_s})'],\n"
+        "    start_new_session=True,\n"
+        ")\n"
+        "print(g.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    max_return_s = SHORT_TIMEOUT_S + SHORT_GRACE_S + 3
+    started = time.monotonic()
+
+    outcome = run_python(code, timeout_s=SHORT_TIMEOUT_S, kill_grace_s=SHORT_GRACE_S)
+
+    elapsed = time.monotonic() - started
+    escaped_pid = int(outcome.stdout.split()[0])
+    try:
+        assert outcome.timed_out is True
+        assert elapsed < max_return_s
+    finally:
+        try:
+            os.kill(escaped_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_run_process_stops_the_child_if_on_start_raises(error):
+    seen: List[int] = []
+
+    def on_start(pid: int) -> None:
+        seen.append(pid)
+        raise error
+
+    try:
+        with pytest.raises(error):
+            run_python("import time; time.sleep(20)", on_start=on_start)
+        assert wait_until(lambda: process_is_gone(seen[0]))
+    finally:
+        try:
+            os.killpg(seen[0], signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def test_run_process_escalates_to_sigkill_when_sigterm_is_ignored():
