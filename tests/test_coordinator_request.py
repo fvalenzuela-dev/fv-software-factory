@@ -1,0 +1,389 @@
+"""Unit tests for ``coordinator/request.py``: no git, no processes, no network."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import board
+import request
+import schema_check
+
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_PATH = ROOT / "schemas" / "request.schema.json"
+SCHEMA_CHECK_SCRIPT = ROOT / "board" / "schema_check.py"
+FIXTURE_PATH = ROOT / "tests" / "fixtures" / "request_valid.json"
+
+SLUG = "campo-telefono"
+TICKET = "LLT-101"
+EXIT_OK = 0
+MAX_SLUG_LENGTH = 60
+
+
+@pytest.fixture()
+def data():
+    """Return a fresh valid request that each test may break."""
+    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+
+
+def errors_of(data):
+    """Return the rejection reasons of ``data``, failing if it is accepted."""
+    with pytest.raises(request.RequestError) as caught:
+        request.parse_request(data)
+    return caught.value.errors
+
+
+def joined(errors):
+    """Return all reasons as one text, to look for field names."""
+    return "\n".join(errors)
+
+
+# check_json against the real schema
+
+def test_real_schema_uses_only_supported_keywords():
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    assert schema_check.check_schema(schema) == []
+
+
+def test_fixture_is_valid_with_the_cli():
+    result = subprocess.run(
+        [sys.executable, str(SCHEMA_CHECK_SCRIPT), "--schema", str(SCHEMA_PATH), "--file", str(FIXTURE_PATH)],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == EXIT_OK, result.stderr
+
+
+# happy path
+
+def test_minimal_request_gets_derived_values_and_default_limits(data):
+    result = request.parse_request(data)
+
+    assert result.id == SLUG
+    assert result.branch == f"feature/{SLUG}"
+    assert result.kind == "feature"
+    assert result.path == "completo"
+    assert result.path_declared is False
+    assert result.diff_mode == "stage"
+    assert result.limits == request.Limits(
+        budget_usd=request.DEFAULT_BUDGET_USD,
+        agent_timeout_s=request.DEFAULT_AGENT_TIMEOUT_S,
+        total_timeout_s=request.DEFAULT_TOTAL_TIMEOUT_S,
+    )
+
+
+def test_default_limits_match_the_approved_values():
+    assert request.DEFAULT_BUDGET_USD == 5
+    assert request.DEFAULT_AGENT_TIMEOUT_S == 900
+    assert request.DEFAULT_TOTAL_TIMEOUT_S == 3600
+
+
+def test_ticket_and_fix_kind_shape_id_and_branch(data):
+    data["ticket"] = TICKET
+    data["kind"] = "fix"
+
+    result = request.parse_request(data)
+
+    assert result.id == f"{TICKET}-{SLUG}"
+    assert result.branch == f"fix/{TICKET}-{SLUG}"
+    assert result.ticket == TICKET
+
+
+def test_null_ticket_is_like_no_ticket(data):
+    data["ticket"] = None
+
+    result = request.parse_request(data)
+
+    assert result.id == SLUG
+    assert result.ticket is None
+
+
+def test_direct_path_is_declared_and_uses_direct_diff_mode(data):
+    data["path"] = "directo"
+
+    result = request.parse_request(data)
+
+    assert result.path == "directo"
+    assert result.path_declared is True
+    assert result.diff_mode == "direct"
+
+
+def test_complete_path_declared(data):
+    data["path"] = "completo"
+
+    result = request.parse_request(data)
+
+    assert result.path == "completo"
+    assert result.path_declared is True
+    assert result.diff_mode == "stage"
+
+
+def test_null_path_resolves_to_complete(data):
+    data["path"] = None
+
+    result = request.parse_request(data)
+
+    assert result.path == "completo"
+    assert result.path_declared is False
+
+
+def test_limits_are_used_as_given(data):
+    data["limits"] = {"budget_usd": 2.5, "agent_timeout_s": 100, "total_timeout_s": 200}
+
+    result = request.parse_request(data)
+
+    assert result.limits == request.Limits(budget_usd=2.5, agent_timeout_s=100, total_timeout_s=200)
+
+
+def test_partial_limits_keep_the_other_defaults(data):
+    data["limits"] = {"budget_usd": 1}
+
+    result = request.parse_request(data)
+
+    assert result.limits.budget_usd == 1
+    assert result.limits.agent_timeout_s == request.DEFAULT_AGENT_TIMEOUT_S
+    assert result.limits.total_timeout_s == request.DEFAULT_TOTAL_TIMEOUT_S
+
+
+def test_acceptance_is_a_tuple_in_the_same_order(data):
+    result = request.parse_request(data)
+
+    assert result.acceptance == tuple(data["acceptance"])
+    assert result.title == data["title"]
+    assert result.description == data["description"]
+
+
+def test_agent_timeout_equal_to_total_is_accepted(data):
+    data["limits"] = {"agent_timeout_s": 500, "total_timeout_s": 500}
+
+    assert request.parse_request(data).limits.agent_timeout_s == 500
+
+
+def test_integer_limits_are_numbers(data):
+    data["limits"] = {"budget_usd": 2}
+
+    assert request.parse_request(data).limits.budget_usd == 2
+
+
+def test_agent_timeout_below_the_default_total_is_accepted(data):
+    data["limits"] = {"agent_timeout_s": 1000}
+
+    assert request.parse_request(data).limits.agent_timeout_s == 1000
+
+
+# schema rejections
+
+@pytest.mark.parametrize("field", ["slug", "kind", "title", "description", "acceptance"])
+def test_missing_required_field_names_it(data, field):
+    del data[field]
+
+    assert field in joined(errors_of(data))
+
+
+def test_empty_acceptance_is_rejected(data):
+    data["acceptance"] = []
+
+    assert any("acceptance" in error and "al menos 1" in error for error in errors_of(data))
+
+
+@pytest.mark.parametrize(("field", "value"), [("kind", "chore"), ("path", "rapido")])
+def test_enum_violation_names_the_field(data, field, value):
+    data[field] = value
+
+    assert any(error.startswith(f"{field}:") and "debe ser uno de" in error for error in errors_of(data))
+
+
+def test_unknown_key_in_the_root_is_rejected(data):
+    data["prioridad"] = "alta"
+
+    assert "prioridad: propiedad no permitida" in errors_of(data)
+
+
+def test_unknown_key_in_limits_is_rejected(data):
+    data["limits"] = {"max_turns": 3}
+
+    assert "limits.max_turns: propiedad no permitida" in errors_of(data)
+
+
+def test_wrong_schema_version_is_rejected(data):
+    data["schema_version"] = 2
+
+    assert any(error.startswith("schema_version:") and "debe valer" in error for error in errors_of(data))
+
+
+def test_boolean_limit_is_not_a_number(data):
+    data["limits"] = {"budget_usd": True}
+
+    assert any(error.startswith("limits.budget_usd:") and "tipo" in error for error in errors_of(data))
+
+
+@pytest.mark.parametrize("document", [[], "texto", None, 5])
+def test_non_object_document_is_rejected_without_crashing(document):
+    errors = errors_of(document)
+
+    assert errors and "object" in joined(errors)
+
+
+def test_several_schema_problems_are_all_reported(data):
+    del data["title"]
+    data["kind"] = "chore"
+    data["acceptance"] = []
+
+    text = joined(errors_of(data))
+
+    assert "title" in text
+    assert "kind" in text
+    assert "acceptance" in text
+
+
+# code rules
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("title", "   ", "title"),
+        ("description", "\n", "description"),
+        ("acceptance", ["bien", " "], "acceptance[1]"),
+    ],
+)
+def test_blank_text_is_rejected_naming_the_field(data, field, value, expected):
+    data[field] = value
+
+    assert any(expected in error and "en blanco" in error for error in errors_of(data))
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "Campo",
+        "teléfono",
+        "ñandu",
+        "con espacio",
+        "con_guion_bajo",
+        "con/barra",
+        "-inicio",
+        "final-",
+        "doble--guion",
+        "a" * (MAX_SLUG_LENGTH + 1),
+    ],
+)
+def test_invalid_slug_is_rejected(data, slug):
+    data["slug"] = slug
+
+    assert any(error.startswith("slug") for error in errors_of(data))
+
+
+def test_slug_of_maximum_length_is_accepted(data):
+    data["slug"] = "a" * MAX_SLUG_LENGTH
+
+    assert request.parse_request(data).id == "a" * MAX_SLUG_LENGTH
+
+
+@pytest.mark.parametrize("ticket", ["llt-101", "LLT", "LLT101", ""])
+def test_invalid_ticket_is_rejected(data, ticket):
+    data["ticket"] = ticket
+
+    assert any(error.startswith("ticket") for error in errors_of(data))
+
+
+@pytest.mark.parametrize("field", ["budget_usd", "agent_timeout_s", "total_timeout_s"])
+def test_non_positive_limit_is_rejected(data, field):
+    data["limits"] = {field: 0}
+
+    assert any(error.startswith(f"limits.{field}") and "mayor que 0" in error for error in errors_of(data))
+
+
+def test_infinite_limit_is_rejected(data):
+    data["limits"] = json.loads('{"budget_usd": 1e999}')
+
+    assert any(error.startswith("limits.budget_usd") and "finito" in error for error in errors_of(data))
+
+
+def test_agent_timeout_above_the_derived_total_is_rejected(data):
+    data["limits"] = {"agent_timeout_s": 4000}
+
+    assert any("agent_timeout_s" in error and "total_timeout_s" in error for error in errors_of(data))
+
+
+def test_protected_branch_uses_the_board_rule(data):
+    data["slug"] = "main"
+
+    message = board.INVALID_BRANCH_MESSAGE.format(
+        value="feature/main", protected=", ".join(board.PROTECTED_BRANCHES)
+    )
+    assert message in errors_of(data)
+
+
+def test_schema_and_code_rules_are_reported_together(data):
+    data["kind"] = "chore"
+    data["slug"] = "Mayuscula"
+
+    errors = errors_of(data)
+
+    assert any(error.startswith("kind") for error in errors)
+    assert any(error.startswith("slug") for error in errors)
+
+
+# load_request
+
+def write(path, data):
+    """Write ``data`` as JSON and return the path as text."""
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def test_load_request_matches_parse_request(tmp_path, data):
+    file = write(tmp_path / "pedido.json", data)
+
+    assert request.load_request(file) == request.parse_request(data)
+
+
+def test_missing_file_names_the_path(tmp_path):
+    missing = str(tmp_path / "no-existe.json")
+
+    with pytest.raises(request.RequestError) as caught:
+        request.load_request(missing)
+
+    assert missing in joined(caught.value.errors)
+
+
+@pytest.mark.parametrize("content", ["{roto", '{"schema_version": NaN}', ""])
+def test_unreadable_json_is_a_request_error(tmp_path, content):
+    file = tmp_path / "pedido.json"
+    file.write_text(content, encoding="utf-8")
+
+    with pytest.raises(request.RequestError) as caught:
+        request.load_request(str(file))
+
+    assert str(file) in joined(caught.value.errors)
+
+
+def test_loading_has_no_side_effects(tmp_path, data, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("no process may start")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    valid = write(tmp_path / "valido.json", data)
+    invalid = write(tmp_path / "invalido.json", {})
+    before = sorted(path.name for path in tmp_path.iterdir())
+    monkeypatch.chdir(tmp_path)
+
+    request.load_request(valid)
+    with pytest.raises(request.RequestError):
+        request.load_request(invalid)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == before
+
+
+def test_missing_schema_is_an_installation_error(tmp_path, data, monkeypatch):
+    monkeypatch.setattr(request, "SCHEMA_PATH", str(tmp_path / "ausente.json"))
+    file = write(tmp_path / "pedido.json", data)
+
+    with pytest.raises(request.RequestError) as caught:
+        request.load_request(file)
+
+    assert "ausente.json" in joined(caught.value.errors)

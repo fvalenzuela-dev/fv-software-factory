@@ -801,3 +801,33 @@ def test_script_guard_runs_main_and_exits_with_its_code(monkeypatch):
         runpy.run_path(str(SCRIPT_PATH), run_name="__main__")
 
     assert raised.value.code == EXIT_OK
+
+
+def test_check_json_accepts_a_valid_document():
+    toy_schema = {"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}}
+
+    assert schema_check.check_json(toy_schema, {"a": "x"}) == []
+
+
+def test_check_json_reports_the_same_errors_as_check_plan_with_the_field_path():
+    toy_schema = {"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}}
+    document = {"a": 5}
+
+    errors = schema_check.check_json(toy_schema, document)
+
+    assert errors == ["a: debe ser de tipo string, no integer"]
+    assert errors == schema_check.check_plan(toy_schema, document)
+
+
+def test_check_json_returns_only_the_schema_error_for_an_unsupported_keyword():
+    assert schema_check.check_json({"$ref": "#/x"}, 5) == [
+        "esquema: palabra clave no soportada: $ref"
+    ]
+
+
+def test_check_json_does_not_apply_plan_rules_but_check_plan_does(schema, plan):
+    plan["stage"]["tests"]["critical"] = True
+    plan["stage"]["tests"]["types"] = ["unit"]
+
+    assert schema_check.check_json(schema, plan) == []
+    assert schema_check.check_plan(schema, plan) != []

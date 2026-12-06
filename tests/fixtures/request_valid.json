@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "slug": "campo-telefono",
+  "kind": "feature",
+  "title": "Agregar el campo teléfono",
+  "description": "El formulario de registro debe pedir un teléfono opcional y guardarlo.",
+  "acceptance": [
+    "El formulario muestra el campo teléfono.",
+    "El teléfono se guarda al registrar."
+  ]
+}
