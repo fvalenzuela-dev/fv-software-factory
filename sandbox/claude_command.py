@@ -31,6 +31,29 @@ BARE_MESSAGE = "the --bare flag is not allowed in {field}: it skips the hooks"
 OPTION_LIKE_MESSAGE = "{field} must not start with '-'"
 NOT_JSON_MESSAGE = "Claude output is not a JSON object"
 MISSING_SESSION_MESSAGE = "Claude output has no session_id"
+MODEL_USAGE_KEY = "modelUsage"
+NO_COST_RANK = -1.0
+
+
+@dataclass(frozen=True)
+class ModelUsage:
+    """Usage and cost of one model inside a ``claude -p`` call.
+
+    Attributes:
+        model: Model name, as it appears in ``modelUsage``.
+        input_tokens: Input tokens, or ``None`` if not a number.
+        output_tokens: Output tokens, or ``None`` if not a number.
+        cache_read_tokens: Cache read tokens, or ``None`` if not a number.
+        cache_write_tokens: Cache creation tokens, or ``None`` if not a number.
+        cost_usd: Cost reported for this model, or ``None`` if not a number.
+    """
+
+    model: str
+    input_tokens: Optional[float]
+    output_tokens: Optional[float]
+    cache_read_tokens: Optional[float]
+    cache_write_tokens: Optional[float]
+    cost_usd: Optional[float]
 
 
 @dataclass(frozen=True)
@@ -52,6 +75,8 @@ class AgentResult:
         structured_output: Output that matches ``--json-schema``, if any.
         output_keys: Top-level keys of the JSON the call printed, to diagnose a
             format that differs from what is expected.
+        model_usage: Usage per model, sorted by model name; empty if the output
+            has no readable ``modelUsage``.
     """
 
     session_id: str
@@ -65,6 +90,68 @@ class AgentResult:
     total_cost_usd: Optional[float]
     structured_output: Optional[Any]
     output_keys: Tuple[str, ...] = ()
+    model_usage: Tuple[ModelUsage, ...] = ()
+
+    @property
+    def model(self) -> Optional[str]:
+        """Return the main model: the one with the highest cost.
+
+        Ties go to the first model in alphabetical order; ``None`` if there is
+        no model usage. A model without a readable cost ranks last.
+        """
+        main: Optional[ModelUsage] = None
+        for item in self.model_usage:
+            if main is None or _cost_rank(item) > _cost_rank(main):
+                main = item
+        return main.model if main is not None else None
+
+
+def _cost_rank(usage: ModelUsage) -> float:
+    """Return the cost used to rank models, with a floor for a missing cost."""
+    return NO_COST_RANK if usage.cost_usd is None else usage.cost_usd
+
+
+def _number_or_none(value: Any) -> Optional[float]:
+    """Return ``value`` if it is a real number (not a ``bool``), else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def parse_model_usage(data: Dict[str, Any]) -> Tuple[ModelUsage, ...]:
+    """Read the ``modelUsage`` block of a Claude output, never raising.
+
+    The block comes from an external process, so anything unexpected is
+    tolerated: a block that is not an object gives an empty tuple, an entry
+    that is not an object is skipped and a counter that is not a number
+    becomes ``None``.
+
+    Args:
+        data: Parsed JSON object printed by Claude Code.
+
+    Returns:
+        The usage per model, sorted by model name.
+    """
+    block = data.get(MODEL_USAGE_KEY)
+    if not isinstance(block, dict):
+        return ()
+    usages = []
+    for name, entry in block.items():
+        if not isinstance(entry, dict):
+            continue
+        usages.append(
+            ModelUsage(
+                model=str(name),
+                input_tokens=_number_or_none(entry.get("inputTokens")),
+                output_tokens=_number_or_none(entry.get("outputTokens")),
+                cache_read_tokens=_number_or_none(entry.get("cacheReadInputTokens")),
+                cache_write_tokens=_number_or_none(
+                    entry.get("cacheCreationInputTokens")
+                ),
+                cost_usd=_number_or_none(entry.get("costUSD")),
+            )
+        )
+    return tuple(sorted(usages, key=lambda usage: usage.model))
 
 
 def _check_text(field: str, value: str) -> None:
@@ -170,7 +257,8 @@ def parse_result(stdout: str) -> AgentResult:
         stdout: Standard output of the Claude call.
 
     Returns:
-        The parsed result. Missing counters and cost stay ``None``.
+        The parsed result. Missing counters and cost stay ``None``; the
+        per-model usage is read tolerantly (see ``parse_model_usage``).
 
     Raises:
         ValueError: If the text is not a JSON object or has no ``session_id``.
@@ -199,4 +287,5 @@ def parse_result(stdout: str) -> AgentResult:
         total_cost_usd=data.get("total_cost_usd"),
         structured_output=data.get("structured_output"),
         output_keys=tuple(data),
+        model_usage=parse_model_usage(data),
     )
