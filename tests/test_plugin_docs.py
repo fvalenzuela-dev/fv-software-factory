@@ -8,6 +8,7 @@ from typing import Dict, Iterable, List
 import pytest
 
 import board
+import schema_check
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "skills"
@@ -97,6 +98,20 @@ BATCH_VOCABULARY_PATTERN = re.compile(
     r"\btandas?\b|\bbatch(?:es)?\b|--batch|--scope|approve_batch|overlap-check|batch-flow|--mode batch",
     re.IGNORECASE,
 )
+PLANNER_FILE = "agents/planner.md"
+PLAN_SCHEMA_FILE = "schemas/plan.schema.json"
+PLAN_SCHEMA_KEY = "stage"
+JSON_BLOCK_PATTERN = re.compile(r"```json\n(.*?)\n```", re.DOTALL)
+PLANNER_FORBIDDEN_PHRASES = ["Etapa 2", "Bitácora", "plantilla del plan"]
+PLANNER_REQUIRED_PHRASES = [PLAN_SCHEMA_FILE, "blockers", "una sola línea", "schema_check.py"]
+PLANNER_REQUIRED_TOOLS = ["Write", "Bash"]
+PLANNER_REQUIRED_SKILLS = ["coding-standards", "testing-standards"]
+PLAN_READERS = ["agents/implementer.md", "agents/reviewer.md", "agents/test-reviewer.md"]
+OLD_PLAN_SECTION_PHRASES = ["Lista para aprobar cuando", "sección **Pruebas**"]
+ACCEPTANCE_KEY = "stage.acceptance"
+PLAN_JSON_PATH = "<id>-<yyyymmdd>.json"
+PLAN_MD_PATH = "<id>-<yyyymmdd>.md"
+PLAN_DOCS_WITH_PATH = ["AGENTS.md", "README.md", PLANNER_FILE]
 AGENT_CATALOG_ROWS = ["`planner`", "`implementer`", "`reviewer`", "`test-reviewer`"]
 
 
@@ -430,3 +445,67 @@ def test_current_changelog_has_a_removed_subsection_with_the_removed_agents():
 
     assert section.splitlines().count("### Eliminado") == 1
     assert "architect-howard" in changelog_section(section, "### Eliminado")
+
+
+def plan_schema() -> dict:
+    """Return the decoded plan schema of the repo."""
+    return json.loads(read_repo_file(PLAN_SCHEMA_FILE))
+
+
+def planner_required_keys() -> List[str]:
+    """Return the required keys of the plan and of its stage, read from the schema."""
+    schema = plan_schema()
+    stage = schema["properties"][PLAN_SCHEMA_KEY]
+    return schema["required"] + stage["required"]
+
+
+def test_planner_example_is_a_valid_plan():
+    blocks = JSON_BLOCK_PATTERN.findall(read_repo_file(PLANNER_FILE))
+
+    assert blocks, "the planner prompt has no json example"
+    assert schema_check.check_plan(plan_schema(), json.loads(blocks[0])) == []
+
+
+def test_planner_names_every_required_key_of_the_schema():
+    text = read_repo_file(PLANNER_FILE)
+
+    missing = [key for key in planner_required_keys() if f"`{key}`" not in text]
+
+    assert missing == []
+
+
+def test_planner_cites_the_schema_the_blockers_and_the_single_line_answer():
+    text = read_repo_file(PLANNER_FILE)
+
+    assert [phrase for phrase in PLANNER_REQUIRED_PHRASES if phrase not in text] == []
+
+
+def test_planner_does_not_describe_the_markdown_plan():
+    text = read_repo_file(PLANNER_FILE)
+
+    assert [phrase for phrase in PLANNER_FORBIDDEN_PHRASES if phrase in text] == []
+
+
+def test_planner_frontmatter_keeps_its_tools_and_preloaded_skills():
+    fields = parse_frontmatter(read_repo_file(PLANNER_FILE))
+
+    tools = [name.strip() for name in fields["tools"].split(",")]
+    skills = [name.strip() for name in fields["skills"].split(",")]
+    assert [name for name in PLANNER_REQUIRED_TOOLS if name not in tools] == []
+    assert [name for name in PLANNER_REQUIRED_SKILLS if name not in skills] == []
+
+
+@pytest.mark.parametrize("relative", PLAN_READERS)
+def test_plan_readers_use_the_json_keys_of_the_plan(relative):
+    text = read_repo_file(relative)
+
+    assert [phrase for phrase in OLD_PLAN_SECTION_PHRASES if phrase in text] == []
+    assert ACCEPTANCE_KEY in text
+
+
+@pytest.mark.parametrize("relative", PLAN_DOCS_WITH_PATH)
+def test_plan_path_is_documented_with_the_json_extension(relative):
+    text = read_repo_file(relative)
+
+    assert PLAN_MD_PATH not in text
+    assert PLAN_JSON_PATH in text

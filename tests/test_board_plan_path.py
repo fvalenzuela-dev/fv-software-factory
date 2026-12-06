@@ -37,10 +37,10 @@ def exclude_lines(root):
 @pytest.mark.parametrize(
     "branch, expected_name",
     [
-        ("feature/planes-locales", "planes-locales-20261129.md"),
-        ("fix/error-x", "error-x-20261129.md"),
-        ("feature/LLT-101-campo-telefono", "LLT-101-campo-telefono-20261129.md"),
-        ("otra-rama", "otra-rama-20261129.md"),
+        ("feature/planes-locales", "planes-locales-20261129.json"),
+        ("fix/error-x", "error-x-20261129.json"),
+        ("feature/LLT-101-campo-telefono", "LLT-101-campo-telefono-20261129.json"),
+        ("otra-rama", "otra-rama-20261129.json"),
     ],
 )
 def test_prints_plan_path_without_creating_the_file(tmp_path, capsys, branch, expected_name):
@@ -54,7 +54,7 @@ def test_prints_plan_path_without_creating_the_file(tmp_path, capsys, branch, ex
 
 def test_returns_existing_plan_to_keep_its_creation_date(tmp_path, capsys):
     planes_dir(tmp_path).mkdir(parents=True)
-    existing = planes_dir(tmp_path) / "planes-locales-20261120.md"
+    existing = planes_dir(tmp_path) / "planes-locales-20261120.json"
     existing.write_text("plan", encoding="utf-8")
 
     exit_code = plan_path(tmp_path, "feature/planes-locales")
@@ -66,20 +66,29 @@ def test_returns_existing_plan_to_keep_its_creation_date(tmp_path, capsys):
 def test_returns_the_most_recent_existing_plan(tmp_path, capsys):
     planes_dir(tmp_path).mkdir(parents=True)
     for date in (OLD_DATE, MIDDLE_DATE):
-        (planes_dir(tmp_path) / f"planes-locales-{date}.md").write_text("plan", encoding="utf-8")
+        (planes_dir(tmp_path) / f"planes-locales-{date}.json").write_text("plan", encoding="utf-8")
 
     plan_path(tmp_path, "feature/planes-locales")
 
-    assert capsys.readouterr().out.strip() == str(planes_dir(tmp_path) / "planes-locales-20261125.md")
+    assert capsys.readouterr().out.strip() == str(planes_dir(tmp_path) / "planes-locales-20261125.json")
 
 
 def test_does_not_take_a_plan_whose_id_only_starts_with_the_requested_id(tmp_path, capsys):
     planes_dir(tmp_path).mkdir(parents=True)
-    (planes_dir(tmp_path) / "planes-locales-extra-20261120.md").write_text("plan", encoding="utf-8")
+    (planes_dir(tmp_path) / "planes-locales-extra-20261120.json").write_text("plan", encoding="utf-8")
 
     plan_path(tmp_path, "feature/planes-locales")
 
-    assert capsys.readouterr().out.strip() == str(planes_dir(tmp_path) / "planes-locales-20261129.md")
+    assert capsys.readouterr().out.strip() == str(planes_dir(tmp_path) / "planes-locales-20261129.json")
+
+
+def test_ignores_a_markdown_plan_of_the_same_branch(tmp_path, capsys):
+    planes_dir(tmp_path).mkdir(parents=True)
+    (planes_dir(tmp_path) / "planes-locales-20261120.md").write_text("plan", encoding="utf-8")
+
+    plan_path(tmp_path, "feature/planes-locales")
+
+    assert capsys.readouterr().out.strip() == str(planes_dir(tmp_path) / "planes-locales-20261129.json")
 
 
 @pytest.mark.parametrize(
