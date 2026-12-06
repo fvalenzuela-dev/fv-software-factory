@@ -599,6 +599,7 @@ def test_tablero_command_serves_only_on_the_local_address():
 
 def test_pytest_pythonpath_does_not_include_the_removed_statusline_folder():
     lines = read_repo_file(PYTEST_CONFIG_FILE).splitlines()
-    pythonpath = [line for line in lines if line.startswith(PYTHONPATH_PREFIX)][0]
+    pythonpath = [line for line in lines if line.startswith(PYTHONPATH_PREFIX)]
 
-    assert "statusline" not in pythonpath.split()
+    assert len(pythonpath) == 1
+    assert "statusline" not in pythonpath[0].split()
