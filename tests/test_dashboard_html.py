@@ -24,11 +24,8 @@ ENGLISH_UI_WORDS = ("Loading", "Error", "Waiting")
 POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
 POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
 FOCUS_FOUND_CARD = r"(\w+)\s*=\s*\w+\.find\([^;]*dataset\.jobId\s*===\s*focusedJobId[^;]*;(?:.|\n)*?\b\1\.focus\(\)"
-RETIRED_VALUES = ("waiting_human",)
-PHASES = tuple(
-    value for name, value in vars(board).items() if name.startswith("PHASE_") and value not in RETIRED_VALUES
-)
-STATUSES = tuple(status for status in board.STAGE_STATUSES if status not in RETIRED_VALUES)
+PHASES = tuple(value for name, value in vars(board).items() if name.startswith("PHASE_"))
+STATUSES = board.STAGE_STATUSES
 LABEL_MAPS = {
     "PHASE_LABELS": PHASES,
     "STATUS_LABELS": STATUSES,

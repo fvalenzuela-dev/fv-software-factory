@@ -20,9 +20,7 @@ JOB_ID = "demo"
 BRANCH_JOB_ID = "abc"
 ISO_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 ACTOR_ORCHESTRATOR = "orchestrator"
-ACTOR_HUMAN = "human"
 REVIEWER_NAME = "reviewer"
-NOTE_TEXT = "Corrija el nombre."
 CORRUPT_DB_BYTES = b"this is not a sqlite database" * 50
 
 
@@ -152,51 +150,6 @@ def test_verdict_appends_event_with_reviewer_actor_result_and_confidence(harness
     assert events[0]["detail"]["confidence"] == 0.7
 
 
-def test_pause_appends_event_with_reason(harness_root):
-    start_job(harness_root)
-
-    exit_code = run(
-        harness_root, "pause", "--id", JOB_ID, "--reason", "low_confidence", "--detail", "Dudas", "--stage", "2"
-    )
-
-    events = events_of(harness_root, "pause")
-    assert exit_code == SUCCESS_EXIT_CODE
-    assert len(events) == 1
-    assert events[0]["actor"] == ACTOR_ORCHESTRATOR
-    assert events[0]["detail"]["reason"] == "low_confidence"
-    assert events[0]["detail"]["stages"] == [2]
-    assert events[0]["detail"]["detail"] == "Dudas"
-
-
-def test_resume_appends_event_with_human_actor_and_decision(harness_root):
-    start_job(harness_root)
-    run(harness_root, "pause", "--id", JOB_ID, "--reason", "decision", "--detail", "Dudas", "--stage", "2")
-
-    exit_code = run(harness_root, "resume", "--id", JOB_ID, "--decision", "approve")
-
-    events = events_of(harness_root, "resume")
-    assert exit_code == SUCCESS_EXIT_CODE
-    assert len(events) == 1
-    assert events[0]["actor"] == ACTOR_HUMAN
-    assert events[0]["job_id"] == JOB_ID
-    assert events[0]["detail"]["decision"] == "approve"
-
-
-def test_resume_return_records_decision_return(harness_root):
-    start_job(harness_root)
-    run(harness_root, "pause", "--id", JOB_ID, "--reason", "decision", "--detail", "Dudas", "--stage", "2")
-    note = harness_root / ".harness" / "trabajos" / JOB_ID / "notas" / "n.md"
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(NOTE_TEXT, encoding="utf-8")
-
-    exit_code = run(harness_root, "resume", "--id", JOB_ID, "--decision", "return", "--note-file", str(note))
-
-    events = events_of(harness_root, "resume")
-    assert exit_code == SUCCESS_EXIT_CODE
-    assert len(events) == 1
-    assert events[0]["detail"]["decision"] == "return"
-
-
 def test_close_appends_event_with_result(harness_root):
     start_job(harness_root)
 
@@ -241,7 +194,6 @@ def test_read_only_subcommands_append_no_event(harness_root):
     start_job(harness_root)
     before = len(read_events(harness_root))
 
-    run(harness_root, "note-path", "--id", JOB_ID)
     run(harness_root, "verdict-path", "--id", JOB_ID, "--iteration", "1", "--reviewer", REVIEWER_NAME, "--stage", "1")
 
     assert before == 1

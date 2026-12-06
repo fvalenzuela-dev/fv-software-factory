@@ -50,14 +50,14 @@ def test_job_start_creates_board_with_job_in_planning(tmp_path):
     data = load(tmp_path)
     job = get_job(tmp_path)
     assert exit_code == SUCCESS_EXIT_CODE
-    assert data["schema_version"] == 2
+    assert data["schema_version"] == 3
     assert job["phase"] == "planning"
     assert job["stages"] == []
     assert job["path"] == "directo"
     assert job["branch"] == BRANCH
     assert job["result"] is None
-    assert job["pause"] is None
-    assert job["notes"] == []
+    assert "pause" not in job
+    assert "notes" not in job
 
 
 def test_job_start_with_stages_creates_pending_stages_and_implementing_phase(tmp_path):
@@ -67,10 +67,8 @@ def test_job_start_with_stages_creates_pending_stages_and_implementing_phase(tmp
     assert job["phase"] == "implementing"
     assert job["plan"] == ".harness/planes/demo-20261129.md"
     assert job["stages"] == [
-        {"number": 1, "name": "First", "status": "pending",
-         "rejections": 0, "rejection_base": 0, "approved_by": None},
-        {"number": 2, "name": "Second", "status": "pending",
-         "rejections": 0, "rejection_base": 0, "approved_by": None},
+        {"number": 1, "name": "First", "status": "pending", "rejections": 0},
+        {"number": 2, "name": "Second", "status": "pending", "rejections": 0},
     ]
 
 
@@ -426,11 +424,10 @@ def corrupt_job(root, mutate):
     [
         lambda job: job.pop("stages"),
         lambda job: job.pop("result"),
-        lambda job: job.pop("pause"),
         lambda job: job["stages"][0].pop("status"),
         lambda job: job.update(stages="not a list"),
     ],
-    ids=["no-stages", "no-result", "no-pause", "stage-without-status", "stages-not-a-list"],
+    ids=["no-stages", "no-result", "stage-without-status", "stages-not-a-list"],
 )
 def test_job_with_incomplete_structure_fails_and_keeps_board_unchanged(tmp_path, capsys, mutate):
     start_staged_job(tmp_path)
@@ -441,6 +438,16 @@ def test_job_with_incomplete_structure_fails_and_keeps_board_unchanged(tmp_path,
     assert exit_code == INVALID_USAGE_EXIT_CODE
     assert "Traceback" not in capsys.readouterr().err
     assert board_path(tmp_path).read_bytes() == before
+
+
+def test_job_without_the_removed_pause_and_notes_keys_is_valid(tmp_path):
+    start_staged_job(tmp_path)
+    corrupt_job(tmp_path, lambda job: [job.pop("pause", None), job.pop("notes", None)])
+
+    exit_code = set_stage(tmp_path, 1, "reviewing")
+
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert get_job(tmp_path)["stages"][0]["status"] == "reviewing"
 
 
 def test_job_that_is_not_an_object_fails_and_keeps_board_unchanged(tmp_path):
@@ -494,9 +501,6 @@ INVALID_ID_COMMANDS = [
         "verdict", "--reviewer", "reviewer", "--result", "APROBADA", "--confidence", "0.9",
         "--file", "x.md", "--reviewed-sha", "abc1234",
     ),
-    ("pause", "--reason", "decision", "--detail", "Detalle"),
-    ("note-path",),
-    ("resume", "--decision", "approve"),
 ]
 
 
@@ -513,3 +517,51 @@ def test_every_command_with_an_id_rejects_one_that_could_leave_the_jobs_folder(t
     assert "El valor de --id no es válido" in capsys.readouterr().err
     assert board_path(tmp_path).read_bytes() == before
     assert not (tmp_path / ".harness" / "trabajos").exists()
+
+
+REMOVED_COMMANDS = [
+    ("pause", "--id", JOB_ID, "--reason", "manual_review", "--detail", "d"),
+    ("resume", "--id", JOB_ID, "--decision", "approve"),
+    ("note-path", "--id", JOB_ID),
+]
+
+
+@pytest.mark.parametrize("command", REMOVED_COMMANDS, ids=[command[0] for command in REMOVED_COMMANDS])
+def test_removed_pause_commands_fail_as_incorrect_usage_and_keep_board(tmp_path, capsys, command):
+    start_staged_job(tmp_path)
+    before = board_path(tmp_path).read_bytes()
+    capsys.readouterr()
+
+    exit_code = run(tmp_path, *command)
+
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    assert "invalid choice" in capsys.readouterr().err
+    assert board_path(tmp_path).read_bytes() == before
+
+
+def test_stage_set_rejects_the_removed_waiting_human_status(tmp_path, capsys):
+    start_staged_job(tmp_path)
+    before = board_path(tmp_path).read_bytes()
+    capsys.readouterr()
+
+    exit_code = set_stage(tmp_path, 1, "waiting_human")
+
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    assert "no es válido" in capsys.readouterr().err
+    assert board_path(tmp_path).read_bytes() == before
+
+
+def test_stage_statuses_have_no_waiting_human():
+    assert board.STAGE_STATUSES == ("pending", "implementing", "reviewing", "returned", "approved")
+
+
+IMPLEMENTING_STAGE = {"number": 1, "status": "implementing", "rejections": 0}
+
+
+@pytest.mark.parametrize(
+    "stages, expected_phase", [([], "planning"), ([IMPLEMENTING_STAGE], "implementing")], ids=["direct", "staged"]
+)
+def test_derive_phase_ignores_a_leftover_pause(stages, expected_phase):
+    job = {"result": None, "stages": stages, "review": None, "pause": {"reason": "decision", "stages": []}}
+
+    assert board.derive_phase(job) == expected_phase

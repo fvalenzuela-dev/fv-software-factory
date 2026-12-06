@@ -29,16 +29,11 @@ API_CONSTANT = re.compile(r"^const API_[A-Z_]+ = (.+?);$", re.MULTILINE)
 POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
 POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
 TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
-RETIRED_KINDS = ("pause", "resume")
 HOOK_KINDS = (
     capture_trace.KIND_SESSION_START, traces_store.KIND_PROMPT, traces_store.KIND_TURN_END,
     capture_trace.KIND_SUBAGENT_START, capture_trace.KIND_SUBAGENT_STOP, capture_trace.KIND_SESSION_END,
 )
-HARNESS_KINDS = tuple(
-    value
-    for name, value in vars(board).items()
-    if name.startswith("TRACE_KIND_") and value not in RETIRED_KINDS
-)
+HARNESS_KINDS = tuple(value for name, value in vars(board).items() if name.startswith("TRACE_KIND_"))
 RETIRED_VIEWER_WORDS = (
     "waiting_human", "human_wait", "approved_by", "pause", "paused", "resume", "architect-howard", "wait_type",
 )
@@ -334,13 +329,32 @@ def test_batch_wording_only_appears_in_the_historic_templates():
     assert lines == ['const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";']
 
 
+def mentions_word(word, text):
+    """Return whether ``text`` uses ``word`` alone, in capitals or glued to other camelCase words.
+
+    ``pauseCard`` and ``showPause`` count for ``pause``; ``Resumen`` does not count for ``resume``
+    because the word cannot be followed by a lowercase letter.
+    """
+    separated = re.search(rf"(?<![a-z]){word}(?![a-z])", text.lower())
+    camel = re.search(rf"(?<![A-Za-z]){word}(?![a-z])|{word.capitalize()}(?![a-z])", text)
+    return bool(separated or camel)
+
+
+def test_mentions_word_detects_camel_case_without_matching_longer_words():
+    assert mentions_word("pause", "const pauseCard = 1;")
+    assert mentions_word("pause", "function showPause() {}")
+    assert mentions_word("resume", "RESUME_BUTTON")
+    assert not mentions_word("resume", "Resumen de la etapa")
+    assert not mentions_word("pause", "const paused = true;")
+
+
 def test_viewer_sources_know_nothing_about_pauses_people_notes_or_the_architect():
     sources = {
         "traces.js": read_traces(), "stats.js": read_source(STATS_PATH), "dashboard.html": read_source(DASHBOARD_PATH),
     }
 
     found = {
-        name: [word for word in RETIRED_VIEWER_WORDS if re.search(rf"(?<![a-z]){word}(?![a-z])", text.lower())]
+        name: [word for word in RETIRED_VIEWER_WORDS if mentions_word(word, text)]
         for name, text in sources.items()
     }
 

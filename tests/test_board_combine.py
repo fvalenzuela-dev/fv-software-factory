@@ -26,7 +26,7 @@ OMITTED_FRAGMENT = "omitió"
 OUTPUT_KEYS = {"id", "path", "stage", "iteration", "action", "reasons", "rejections_so_far", "reject"}
 
 
-def make_job(stage=STAGE, verdicts=(), reviewers=(REVIEWER,), rejections=0, base=0, iteration=1):
+def make_job(stage=STAGE, verdicts=(), reviewers=(REVIEWER,), rejections=0, iteration=1):
     """Build a job with an open round of one stage; ``stage=None`` means the direct path."""
     review = {
         "stage": stage,
@@ -36,7 +36,7 @@ def make_job(stage=STAGE, verdicts=(), reviewers=(REVIEWER,), rejections=0, base
     }
     job_stages = []
     if stage is not None:
-        job_stages = [{"number": stage, "status": "reviewing", "rejections": rejections, "rejection_base": base}]
+        job_stages = [{"number": stage, "status": "reviewing", "rejections": rejections}]
     return {"id": JOB_ID, "path": "completo", "stages": job_stages, "review": review}
 
 
@@ -226,7 +226,7 @@ def test_second_rejection_returns_with_one_rejection_so_far():
 
 
 def test_third_rejection_rejects_with_three_rejections():
-    """Row: the third rejection since ``rejection_base`` stops the stage and asks a person."""
+    """Row: the third rejection of the stage ends the run as not accepted."""
     job = make_job(verdicts=[verdict(result=REJECTED)], rejections=2)
 
     outcome = combine(job)
@@ -238,21 +238,21 @@ def test_third_rejection_rejects_with_three_rejections():
     assert any("número 3" in reason for reason in outcome["reasons"])
 
 
-def test_rejections_count_from_the_rejection_base():
-    """Row: 4 rejections with base 3 is only the second since the decision of a person."""
-    job = make_job(verdicts=[verdict(result=REJECTED)], rejections=4, base=3)
+def test_third_rejection_reason_does_not_mention_a_person():
+    job = make_job(verdicts=[verdict(result=REJECTED)], rejections=2)
 
     outcome = combine(job)
 
-    assert outcome["action"] == "return"
-    assert outcome["rejections_so_far"] == 1
+    assert "Sería el rechazo número 3." in outcome["reasons"]
 
 
-def test_third_rejection_since_the_rejection_base_rejects():
-    job = make_job(verdicts=[verdict(result=REJECTED)], rejections=5, base=3)
+def test_a_leftover_rejection_base_is_not_subtracted_from_the_rejections():
+    job = make_job(verdicts=[verdict(result=REJECTED)], rejections=2)
+    job["stages"][0]["rejection_base"] = 2
 
     outcome = combine(job)
 
+    assert outcome["action"] == "reject"
     assert outcome["reject"]["reason"] == "three_rejections"
     assert outcome["rejections_so_far"] == 2
 
@@ -289,17 +289,6 @@ def test_past_rejections_do_not_block_an_approval():
     assert outcome["rejections_so_far"] == 2
 
 
-def test_missing_rejection_base_counts_from_zero():
-    """Characterization: a stage without ``rejection_base`` counts every rejection."""
-    job = make_job(verdicts=[verdict(result=REJECTED)], rejections=2)
-    del job["stages"][0]["rejection_base"]
-
-    outcome = combine(job)
-
-    assert outcome["reject"]["reason"] == "three_rejections"
-    assert outcome["rejections_so_far"] == 2
-
-
 def test_reviewer_after_an_omission_is_still_evaluated():
     """Characterization: an omitted reviewer does not hide the next reviewer's manual review."""
     job = make_job(reviewers=(TEST_REVIEWER, REVIEWER), verdicts=[verdict(result=MANUAL)])
@@ -325,7 +314,7 @@ def test_direct_path_approved_uses_null_stage():
 def test_direct_path_rejection_returns_and_never_counts_rejections():
     """Characterization: without stages there is no counter, so a rejection only returns."""
     job = make_job(stage=None, verdicts=[verdict(result=REJECTED, stage=None)])
-    job["stages"] = [{"number": 1, "status": "reviewing", "rejections": 5, "rejection_base": 0}]
+    job["stages"] = [{"number": 1, "status": "reviewing", "rejections": 5}]
 
     outcome = combine(job)
 
@@ -467,3 +456,12 @@ def test_combine_unknown_job_fails_with_message(tmp_path, capsys):
     captured = capsys.readouterr()
     assert exit_code == INVALID_USAGE_EXIT_CODE
     assert UNKNOWN_JOB_FRAGMENT in captured.err
+
+
+def test_reject_reason_codes_are_named_as_reasons():
+    assert (board.REASON_MANUAL_REVIEW, board.REASON_LOW_CONFIDENCE, board.REASON_THREE_REJECTIONS) == (
+        "manual_review", "low_confidence", "three_rejections",
+    )
+    assert board.REJECT_PRECEDENCE == (
+        board.REASON_MANUAL_REVIEW, board.REASON_LOW_CONFIDENCE, board.REASON_THREE_REJECTIONS,
+    )

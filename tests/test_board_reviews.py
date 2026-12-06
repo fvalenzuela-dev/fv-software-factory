@@ -1,4 +1,4 @@
-"""Unit tests for the review round, verdict and pause commands of ``board.py``.
+"""Unit tests for the review round and verdict commands of ``board.py``.
 
 Every test runs ``board.main`` against a temporary project folder and reads
 the resulting ``.harness/board.json``. Error cases assert a specific Spanish
@@ -7,7 +7,6 @@ message so they cannot pass because of a generic usage error.
 
 import json
 import os
-import re
 
 import pytest
 
@@ -20,7 +19,6 @@ REVIEWER = "reviewer"
 TEST_REVIEWER = "test-reviewer"
 BASE_SHA = "24257cd"
 REVIEWED_SHA = "abc1234"
-ISO_UTC_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
 def get_job(root):
@@ -417,55 +415,6 @@ def test_verdict_accepts_a_path_relative_to_the_harness_folder_and_stores_it_unc
     assert get_job(tmp_path)["review"]["verdicts"][0]["file"] == "trabajos/demo/veredictos/answer.md"
 
 
-def test_pause_records_reason_stages_and_waiting_human_phase(tmp_path):
-    start_staged_job(tmp_path)
-
-    exit_code = run(
-        tmp_path, "pause", "--id", JOB_ID, "--reason", "low_confidence", "--detail", "Confianza baja",
-        "--stage", "2",
-    )
-
-    job = get_job(tmp_path)
-    assert exit_code == SUCCESS_EXIT_CODE
-    assert job["pause"]["reason"] == "low_confidence"
-    assert job["pause"]["stages"] == [2]
-    assert job["pause"]["detail"] == "Confianza baja"
-    assert ISO_UTC_PATTERN.match(job["pause"]["since"])
-    assert [stage["status"] for stage in job["stages"]] == ["pending", "waiting_human"]
-    assert job["phase"] == "waiting_human"
-
-
-def test_pause_without_stages_still_sets_waiting_human_phase(tmp_path):
-    start_staged_job(tmp_path)
-
-    run(tmp_path, "pause", "--id", JOB_ID, "--reason", "decision", "--detail", "Elegir diseño")
-
-    job = get_job(tmp_path)
-    assert job["pause"]["stages"] == []
-    assert job["phase"] == "waiting_human"
-
-
-def test_pause_with_invalid_reason_fails_and_keeps_board(tmp_path, capsys):
-    start_staged_job(tmp_path)
-    before = board_path(tmp_path).read_bytes()
-
-    exit_code = run(tmp_path, "pause", "--id", JOB_ID, "--reason", "boredom", "--detail", "x", "--stage", "1")
-
-    assert_rejected(tmp_path, capsys, before, "motivo", exit_code)
-
-
-def test_pause_with_unknown_stage_fails_and_keeps_board(tmp_path, capsys):
-    start_staged_job(tmp_path)
-    before = board_path(tmp_path).read_bytes()
-
-    exit_code = run(
-        tmp_path, "pause", "--id", JOB_ID, "--reason", "decision", "--detail", "x",
-        "--stage", "9",
-    )
-
-    assert_rejected(tmp_path, capsys, before, "no tiene la etapa 9", exit_code)
-
-
 def start_direct_job(root):
     return run(
         root, "job-start", "--id", JOB_ID, "--title", "Demo", "--path", "directo", "--branch", "feature/demo",
@@ -523,15 +472,6 @@ def test_direct_job_is_reviewing_again_when_a_new_round_starts(tmp_path):
     start_direct_round(tmp_path)
 
     assert get_job(tmp_path)["phase"] == "reviewing"
-
-
-def test_direct_job_with_an_open_round_and_a_pause_is_waiting_human(tmp_path):
-    start_direct_job(tmp_path)
-    start_direct_round(tmp_path)
-
-    run(tmp_path, "pause", "--id", JOB_ID, "--reason", "decision", "--detail", "Elegir diseño")
-
-    assert get_job(tmp_path)["phase"] == "waiting_human"
 
 
 @pytest.mark.parametrize(
@@ -667,7 +607,7 @@ def test_version_one_round_of_one_stage_is_normalized_on_write(tmp_path):
     board = load(tmp_path)
     job = get_job(tmp_path)
     assert exit_code == SUCCESS_EXIT_CODE
-    assert board["schema_version"] == 2
+    assert board["schema_version"] == 3
     assert job["review"] == {"stage": 2, "iteration": 2, "expected_reviewers": [REVIEWER], "verdicts": []}
     assert "current_batch" not in job
     assert all("batch" not in stage for stage in job["stages"])
@@ -700,19 +640,91 @@ def test_version_one_direct_round_keeps_a_null_stage(tmp_path):
     assert set(review) == {"stage", "iteration", "expected_reviewers", "verdicts"}
 
 
-def test_version_one_pause_keeps_its_stage_list(tmp_path):
+def test_version_one_pause_is_dropped_on_write(tmp_path):
     pause = {"reason": "low_confidence", "stages": [2], "since": "2026-01-01T00:00:00Z", "detail": "x"}
     write_legacy_board(tmp_path, None, pause=pause)
 
     touch_board(tmp_path)
 
-    assert get_job(tmp_path)["pause"] == pause
+    job = get_job(tmp_path)
+    assert "pause" not in job
+    assert "notes" not in job
+    assert all("rejection_base" not in stage and "approved_by" not in stage for stage in job["stages"])
 
 
-def test_version_two_board_is_written_with_schema_version_two(tmp_path):
+def test_a_new_board_is_written_with_schema_version_three(tmp_path):
     start_staged_job(tmp_path)
 
-    assert load(tmp_path)["schema_version"] == 2
+    assert load(tmp_path)["schema_version"] == 3
+
+
+def write_version_two_board(root, jobs):
+    """Write a version 2 ``board.json`` whose jobs still carry pauses, notes and approvers."""
+    board = {"schema_version": 2, "updated_at": "2026-01-01T00:00:00Z", "jobs": jobs}
+    path = board_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(board), encoding="utf-8")
+
+
+def version_two_job(job_id, statuses, pause):
+    """Build a version 2 job with one stage per status, carrying every field removed in version 3."""
+    stages = [
+        {"number": number, "name": "Stage %d" % number, "status": status, "rejections": 2,
+         "rejection_base": 1, "approved_by": "human" if status == "approved" else None}
+        for number, status in enumerate(statuses, start=1)
+    ]
+    return {
+        "id": job_id, "title": "Demo", "path": "completo", "branch": "feature/demo", "plan": None,
+        "phase": "waiting_human" if pause else "implementing", "base_sha": BASE_SHA,
+        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z", "result": None,
+        "stages": stages, "review": None, "pause": pause, "notes": ["trabajos/%s/notas/n.md" % job_id],
+    }
+
+
+PAUSE = {"reason": "low_confidence", "stages": [2], "since": "2026-01-01T00:00:00Z", "detail": "x"}
+
+
+def test_version_two_board_with_a_pause_is_loaded_and_rewritten_as_version_three(tmp_path):
+    write_version_two_board(tmp_path, [version_two_job(JOB_ID, ["pending", "waiting_human"], PAUSE)])
+
+    exit_code = run(tmp_path, "stage-set", "--id", JOB_ID, "--stage", "1", "--status", "implementing")
+
+    job = get_job(tmp_path)
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert load(tmp_path)["schema_version"] == 3
+    assert "pause" not in job
+    assert "notes" not in job
+    assert [stage["status"] for stage in job["stages"]] == ["implementing", "returned"]
+    assert all(set(stage) == {"number", "name", "status", "rejections"} for stage in job["stages"])
+    assert [stage["rejections"] for stage in job["stages"]] == [2, 2]
+    assert job["phase"] == "implementing"
+
+
+def test_version_two_job_that_was_not_touched_gets_a_phase_without_waiting_human(tmp_path):
+    other = version_two_job("other", ["approved", "waiting_human"], PAUSE)
+    write_version_two_board(tmp_path, [version_two_job(JOB_ID, ["pending"], None), other])
+
+    run(tmp_path, "stage-set", "--id", JOB_ID, "--stage", "1", "--status", "implementing")
+
+    job = next(job for job in load(tmp_path)["jobs"] if job["id"] == "other")
+    assert [stage["status"] for stage in job["stages"]] == ["approved", "returned"]
+    assert job["phase"] == "implementing"
+
+
+def test_version_two_direct_job_with_a_pause_loses_it_and_keeps_its_round(tmp_path):
+    review = {"stage": None, "iteration": 1, "expected_reviewers": [REVIEWER], "verdicts": []}
+    pause = {"reason": "decision", "stages": [], "since": "2026-01-01T00:00:00Z", "detail": "x"}
+    job = version_two_job(JOB_ID, [], pause)
+    job["path"] = "directo"
+    job["review"] = review
+    write_version_two_board(tmp_path, [job])
+
+    run(tmp_path, "close", "--id", JOB_ID, "--result", "stopped")
+
+    stored = get_job(tmp_path)
+    assert "pause" not in stored
+    assert stored["review"] == review
+    assert stored["phase"] == "stopped"
 
 
 def test_verdict_path_without_stage_fails_on_a_complete_job(tmp_path, capsys):
