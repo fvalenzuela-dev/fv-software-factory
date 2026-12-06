@@ -502,3 +502,34 @@ def test_validate_does_not_mutate_its_inputs(schema, plan):
     schema_check.check_plan(schema, plan)
 
     assert (schema, plan) == (schema_before, plan_before)
+
+
+def test_check_schema_ignores_sub_schemas_that_are_not_objects():
+    assert schema_check.check_schema({"properties": {"a": True}}) == []
+
+
+def test_check_plan_reports_only_schema_errors_when_the_schema_is_unsupported(plan):
+    plan["stage"]["tests"]["cases"] = []
+    toy_schema = {"type": "object", "oneOf": []}
+
+    assert schema_check.check_plan(toy_schema, plan) == [
+        "esquema: palabra clave no soportada: oneOf"
+    ]
+
+
+def test_main_requires_the_schema_option(capsys):
+    with pytest.raises(SystemExit) as raised:
+        schema_check.main(["--file", str(VALID_PLAN_PATH)])
+
+    assert raised.value.code == EXIT_INVALID
+    assert "--schema" in capsys.readouterr().err
+
+
+def test_main_help_describes_the_command_and_its_options(capsys):
+    with pytest.raises(SystemExit) as raised:
+        schema_check.main(["--help"])
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert raised.value.code == EXIT_OK
+    assert "FILE Valida un JSON contra un esquema (subconjunto de JSON Schema) y las reglas cruzadas del plan. " in out
+    assert "--schema SCHEMA Ruta del esquema JSON --file FILE Ruta del JSON que se valida" in out
