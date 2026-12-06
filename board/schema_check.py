@@ -82,6 +82,15 @@ MINIMUM_MESSAGE = "{path}: debe ser mayor o igual que {limit}"
 MAXIMUM_MESSAGE = "{path}: debe ser menor o igual que {limit}"
 UNSUPPORTED_KEYWORD_MESSAGE = "{path}: palabra clave no soportada: {keyword}"
 UNSUPPORTED_TYPE_MESSAGE = "{path}: tipo no soportado: {name}"
+NOT_AN_OBJECT_MESSAGE = "{path}: forma no soportada: el esquema debe ser un objeto"
+UNSUPPORTED_SHAPE_MESSAGE = "{path}: forma no soportada: {keyword} debe ser {expected}"
+EXPECTED_TYPE_DECLARATION = "un nombre o una lista de nombres"
+EXPECTED_TEXT_LIST = "una lista de textos"
+EXPECTED_OBJECT = "un objeto"
+EXPECTED_BOOLEAN = "verdadero o falso"
+EXPECTED_LIST = "una lista"
+EXPECTED_INTEGER = "un entero"
+EXPECTED_NUMBER = "un número"
 
 PLAN_STAGE = "stage"
 PLAN_DOCS = "docs"
@@ -99,6 +108,7 @@ LOAD_REQUIRED_MESSAGE = "{path}: es obligatorio si types incluye load"
 
 READ_ERROR_MESSAGE = "{file}: no se pudo leer el archivo ({detail})"
 INVALID_JSON_MESSAGE = "{file}: no es JSON válido ({detail})"
+NON_JSON_CONSTANT_MESSAGE = "{name} no es un valor JSON válido"
 FILE_ERROR_LINE = "{file}: {message}"
 FILE_ENCODING = "utf-8"
 DESCRIPTION = (
@@ -149,6 +159,9 @@ def matches_type(value: Any, expected: str) -> bool:
 def same_value(left: Any, right: Any) -> bool:
     """Compare two JSON values without letting ``True`` equal ``1``.
 
+    Unlike JSON Schema 2020-12, ``1.0`` is not equal to ``1`` here: an integer and a
+    float are different types, so ``enum`` and ``const`` stay strict.
+
     Args:
         left: First value.
         right: Second value.
@@ -179,31 +192,82 @@ def as_type_list(declared: Any) -> List[Any]:
     return list(declared) if isinstance(declared, list) else [declared]
 
 
+def is_type_declaration(value: Any) -> bool:
+    """Tell whether ``value`` is a type name or a list of type names."""
+    return all(isinstance(name, str) for name in as_type_list(value))
+
+
+def is_text_list(value: Any) -> bool:
+    """Tell whether ``value`` is a list of strings."""
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def is_integer(value: Any) -> bool:
+    """Tell whether ``value`` is an integer (a boolean is not)."""
+    return type_name(value) == TYPE_INTEGER
+
+
+def is_number(value: Any) -> bool:
+    """Tell whether ``value`` is an integer or a float (a boolean is not)."""
+    return matches_type(value, TYPE_NUMBER)
+
+
+SHAPE_RULES = {
+    KEYWORD_TYPE: (is_type_declaration, EXPECTED_TYPE_DECLARATION),
+    KEYWORD_REQUIRED: (is_text_list, EXPECTED_TEXT_LIST),
+    KEYWORD_PROPERTIES: (lambda value: isinstance(value, dict), EXPECTED_OBJECT),
+    KEYWORD_ADDITIONAL: (lambda value: isinstance(value, bool), EXPECTED_BOOLEAN),
+    KEYWORD_ENUM: (lambda value: isinstance(value, list), EXPECTED_LIST),
+    KEYWORD_MIN_ITEMS: (is_integer, EXPECTED_INTEGER),
+    KEYWORD_MAX_ITEMS: (is_integer, EXPECTED_INTEGER),
+    KEYWORD_MIN_LENGTH: (is_integer, EXPECTED_INTEGER),
+    KEYWORD_MINIMUM: (is_number, EXPECTED_NUMBER),
+    KEYWORD_MAXIMUM: (is_number, EXPECTED_NUMBER),
+}
+
+
 def check_schema(schema: Any, path: str = SCHEMA_ROOT_LABEL) -> List[str]:
-    """List the unsupported keywords and type names of a schema.
+    """List what the validator cannot handle in a schema.
+
+    Reports unsupported keywords and type names, sub-schemas that are not objects (such
+    as ``true`` or an ``items`` list) and keyword values of the wrong shape, so that
+    validating never crashes and never ignores a keyword silently.
 
     Args:
         schema: Decoded schema (or sub-schema).
         path: Location of ``schema``, used in the messages.
 
     Returns:
-        One message per unsupported keyword or type name; empty when the schema only
-        uses what the validator understands.
+        One message per problem; empty when the schema only uses what the validator
+        understands.
     """
     if not isinstance(schema, dict):
-        return []
+        return [NOT_AN_OBJECT_MESSAGE.format(path=path)]
     errors = [
         UNSUPPORTED_KEYWORD_MESSAGE.format(path=path, keyword=keyword)
         for keyword in schema
         if keyword not in SUPPORTED_KEYWORDS and keyword not in ANNOTATION_KEYWORDS
     ]
+    bad_shapes = [
+        keyword
+        for keyword, (is_valid, _) in SHAPE_RULES.items()
+        if keyword in schema and not is_valid(schema[keyword])
+    ]
     errors.extend(
-        UNSUPPORTED_TYPE_MESSAGE.format(path=path, name=name)
-        for name in as_type_list(schema.get(KEYWORD_TYPE, []))
-        if name not in JSON_TYPES
+        UNSUPPORTED_SHAPE_MESSAGE.format(
+            path=path, keyword=keyword, expected=SHAPE_RULES[keyword][1]
+        )
+        for keyword in bad_shapes
     )
-    for name, sub_schema in schema.get(KEYWORD_PROPERTIES, {}).items():
-        errors.extend(check_schema(sub_schema, child_path(path, name)))
+    if KEYWORD_TYPE in schema and KEYWORD_TYPE not in bad_shapes:
+        errors.extend(
+            UNSUPPORTED_TYPE_MESSAGE.format(path=path, name=name)
+            for name in as_type_list(schema[KEYWORD_TYPE])
+            if name not in JSON_TYPES
+        )
+    if KEYWORD_PROPERTIES not in bad_shapes:
+        for name, sub_schema in schema.get(KEYWORD_PROPERTIES, {}).items():
+            errors.extend(check_schema(sub_schema, child_path(path, name)))
     if KEYWORD_ITEMS in schema:
         errors.extend(check_schema(schema[KEYWORD_ITEMS], child_path(path, KEYWORD_ITEMS)))
     return errors
@@ -310,10 +374,7 @@ def validate(schema: Any, instance: Any) -> List[str]:
         Every error found, or only the schema errors when the schema uses a keyword the
         validator does not support (the document is not checked in that case).
     """
-    schema_errors = check_schema(schema)
-    if schema_errors:
-        return schema_errors
-    return check_node(schema, instance, "")
+    return check_schema(schema) or check_node(schema, instance, "")
 
 
 def get_path(data: Any, *names: str) -> Any:
@@ -356,6 +417,19 @@ def check_plan_rules(plan: Any) -> List[str]:
     return errors
 
 
+def check_document(schema: Any, plan: Any) -> List[str]:
+    """Validate a plan against a schema already known to be supported, then apply the rules.
+
+    Args:
+        schema: Decoded plan schema, already accepted by ``check_schema``.
+        plan: Decoded plan.
+
+    Returns:
+        Schema errors followed by rule errors; empty when the plan is valid.
+    """
+    return check_node(schema, plan, "") + check_plan_rules(plan)
+
+
 def check_plan(schema: Any, plan: Any) -> List[str]:
     """Validate a plan against its schema and then apply the plan rules.
 
@@ -367,10 +441,19 @@ def check_plan(schema: Any, plan: Any) -> List[str]:
         Schema errors followed by rule errors; empty when the plan is valid. When the
         schema itself uses an unsupported keyword, only the schema errors.
     """
-    schema_errors = check_schema(schema)
-    if schema_errors:
-        return schema_errors
-    return validate(schema, plan) + check_plan_rules(plan)
+    return check_schema(schema) or check_document(schema, plan)
+
+
+def reject_constant(name: str) -> Any:
+    """Refuse ``NaN``, ``Infinity`` and ``-Infinity``, which are not valid JSON.
+
+    Args:
+        name: The constant that ``json`` found.
+
+    Raises:
+        ValueError: Always, so the file is reported as invalid JSON.
+    """
+    raise ValueError(NON_JSON_CONSTANT_MESSAGE.format(name=name))
 
 
 def read_json(file: str) -> Any:
@@ -387,7 +470,7 @@ def read_json(file: str) -> Any:
     """
     try:
         with open(file, encoding=FILE_ENCODING) as handle:
-            return json.load(handle)
+            return json.load(handle, parse_constant=reject_constant)
     except OSError as error:
         raise ValueError(READ_ERROR_MESSAGE.format(file=file, detail=error.strerror)) from error
     except (ValueError, RecursionError) as error:
@@ -428,7 +511,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     schema_errors = check_schema(schema)
     if schema_errors:
         return report(args.schema, schema_errors)
-    return report(args.file, check_plan(schema, plan))
+    return report(args.file, check_document(schema, plan))
 
 
 if __name__ == "__main__":
