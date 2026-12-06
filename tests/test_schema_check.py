@@ -299,16 +299,16 @@ def test_unsupported_keyword_in_nested_schema_names_its_path():
     ]
 
 
-def test_validate_returns_schema_errors_without_checking_the_data():
+def test_check_plan_returns_schema_errors_without_checking_the_data():
     toy_schema = {"$ref": "#/x"}
 
-    assert schema_check.validate(toy_schema, 5) == ["esquema: palabra clave no soportada: $ref"]
+    assert schema_check.check_plan(toy_schema, 5) == ["esquema: palabra clave no soportada: $ref"]
 
 
 def test_annotation_keywords_are_accepted():
     toy_schema = {"$schema": "x", "$id": "y", "title": "t", "description": "d", "type": "string"}
 
-    assert schema_check.validate(toy_schema, "a") == []
+    assert schema_check.check_plan(toy_schema, "a") == []
 
 
 def test_unknown_type_name_in_schema_is_reported():
@@ -318,8 +318,8 @@ def test_unknown_type_name_in_schema_is_reported():
 def test_type_list_accepts_any_listed_type():
     toy_schema = {"type": ["string", "null"]}
 
-    assert [schema_check.validate(toy_schema, value) for value in ("a", None)] == [[], []]
-    assert schema_check.validate(toy_schema, 3) == [
+    assert [schema_check.check_plan(toy_schema, value) for value in ("a", None)] == [[], []]
+    assert schema_check.check_plan(toy_schema, 3) == [
         "(raíz): debe ser de tipo string o null, no integer"
     ]
 
@@ -340,14 +340,14 @@ def test_type_list_accepts_any_listed_type():
 def test_each_json_type_is_checked(type_name, good, bad, bad_name):
     toy_schema = {"type": type_name}
 
-    assert schema_check.validate(toy_schema, good) == []
-    assert schema_check.validate(toy_schema, bad) == [
+    assert schema_check.check_plan(toy_schema, good) == []
+    assert schema_check.check_plan(toy_schema, bad) == [
         f"(raíz): debe ser de tipo {type_name}, no {bad_name}"
     ]
 
 
 def test_boolean_is_not_a_number():
-    assert schema_check.validate({"type": "number"}, True) == [
+    assert schema_check.check_plan({"type": "number"}, True) == [
         "(raíz): debe ser de tipo number, no boolean"
     ]
 
@@ -355,39 +355,39 @@ def test_boolean_is_not_a_number():
 def test_enum_is_type_aware():
     toy_schema = {"enum": [1, "a"]}
 
-    assert schema_check.validate(toy_schema, 1) == []
-    assert schema_check.validate(toy_schema, True) == ["(raíz): debe ser uno de 1, 'a'"]
+    assert schema_check.check_plan(toy_schema, 1) == []
+    assert schema_check.check_plan(toy_schema, True) == ["(raíz): debe ser uno de 1, 'a'"]
 
 
 def test_number_limits_are_inclusive_and_apply_to_numbers_only():
     toy_schema = {"minimum": 1, "maximum": 3}
 
-    assert [schema_check.validate(toy_schema, value) for value in (1, 3, "x")] == [[], [], []]
-    assert schema_check.validate(toy_schema, 0) == ["(raíz): debe ser mayor o igual que 1"]
-    assert schema_check.validate(toy_schema, 4) == ["(raíz): debe ser menor o igual que 3"]
+    assert [schema_check.check_plan(toy_schema, value) for value in (1, 3, "x")] == [[], [], []]
+    assert schema_check.check_plan(toy_schema, 0) == ["(raíz): debe ser mayor o igual que 1"]
+    assert schema_check.check_plan(toy_schema, 4) == ["(raíz): debe ser menor o igual que 3"]
 
 
 def test_array_and_string_limits_are_inclusive():
     array_schema = {"minItems": 1, "maxItems": 2}
     string_schema = {"minLength": 2}
 
-    assert schema_check.validate(array_schema, [1]) == []
-    assert schema_check.validate(array_schema, [1, 2]) == []
-    assert schema_check.validate(string_schema, "ab") == []
-    assert schema_check.validate(string_schema, "a") == ["(raíz): debe tener al menos 2 caracteres"]
+    assert schema_check.check_plan(array_schema, [1]) == []
+    assert schema_check.check_plan(array_schema, [1, 2]) == []
+    assert schema_check.check_plan(string_schema, "ab") == []
+    assert schema_check.check_plan(string_schema, "a") == ["(raíz): debe tener al menos 2 caracteres"]
 
 
 def test_additional_properties_true_allows_unknown_keys():
     toy_schema = {"properties": {"a": {"type": "integer"}}, "additionalProperties": True}
 
-    assert schema_check.validate(toy_schema, {"a": 1, "b": 2}) == []
+    assert schema_check.check_plan(toy_schema, {"a": 1, "b": 2}) == []
 
 
 def test_data_is_never_evaluated_or_executed():
     marker = "__import__('os').system('echo pwned')"
     toy_schema = {"type": "object", "properties": {"a": {"const": 1}}}
 
-    errors = schema_check.validate(toy_schema, {"a": marker})
+    errors = schema_check.check_plan(toy_schema, {"a": marker})
 
     assert errors == ["a: debe valer 1"]
 
@@ -509,7 +509,7 @@ def test_cli_process_rejects_broken_file_without_traceback(tmp_path):
     assert result.stderr.startswith(f"{broken}: no es JSON válido")
 
 
-def test_validate_does_not_mutate_its_inputs(schema, plan):
+def test_check_plan_does_not_mutate_its_inputs(schema, plan):
     schema_before = copy.deepcopy(schema)
     plan_before = copy.deepcopy(plan)
 
@@ -637,8 +637,7 @@ def test_check_schema_reports_unsupported_shapes(bad_schema, message):
 
 
 @pytest.mark.parametrize(("bad_schema", "message"), BAD_SHAPES)
-def test_validate_and_check_plan_stop_on_unsupported_shapes(bad_schema, message, plan):
-    assert guarded(schema_check.validate, bad_schema, plan) == [message]
+def test_check_plan_stops_on_unsupported_shapes(bad_schema, message, plan):
     assert guarded(schema_check.check_plan, bad_schema, plan) == [message]
 
 
@@ -702,7 +701,7 @@ def test_main_checks_the_schema_only_once(monkeypatch):
     assert (code, top_level_calls(calls)) == (EXIT_OK, 1)
 
 
-def test_check_plan_and_validate_check_the_schema_only_once(monkeypatch, schema, plan):
+def test_check_plan_checks_the_schema_only_once(monkeypatch, schema, plan):
     calls = []
     real_check_schema = schema_check.check_schema
     monkeypatch.setattr(
@@ -712,9 +711,8 @@ def test_check_plan_and_validate_check_the_schema_only_once(monkeypatch, schema,
     )
 
     schema_check.check_plan(schema, plan)
-    schema_check.validate(schema, plan)
 
-    assert top_level_calls(calls) == 2
+    assert top_level_calls(calls) == 1
 
 
 def test_stage_files_limit_in_the_schema_matches_the_board_limit(schema):

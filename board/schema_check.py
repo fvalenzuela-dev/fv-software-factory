@@ -364,20 +364,6 @@ def check_node(schema: Dict[str, Any], value: Any, path: str) -> List[str]:
     return errors
 
 
-def validate(schema: Any, instance: Any) -> List[str]:
-    """Validate ``instance`` against ``schema``.
-
-    Args:
-        schema: Decoded schema.
-        instance: Decoded JSON document.
-
-    Returns:
-        Every error found, or only the schema errors when the schema uses a keyword the
-        validator does not support (the document is not checked in that case).
-    """
-    return check_schema(schema) or check_node(schema, instance, "")
-
-
 def get_path(data: Any, *names: str) -> Any:
     """Return ``data[n1][n2]...`` or ``None`` when any step is missing or not an object."""
     for name in names:
