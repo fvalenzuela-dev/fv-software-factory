@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
+import board
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -55,6 +56,26 @@ CHANGELOG_SECTION_PATTERN = re.compile(r"^## ", re.MULTILINE)
 CHANGELOG_SUBSECTION_TITLES = ["### Agregado", "### Cambiado"]
 CHANGELOG_SAMPLE_BODY = "\n### Agregado\n- algo\n\n"
 CHANGELOG_SAMPLE_OLD = "## [0.1.0] - 2026-01-01\n### Agregado\n- viejo\n"
+DOC_FILES = ["AGENTS.md", "README.md"]
+RENAMED_SKILL_OLD_NAME = "batch" + "-flow"
+NO_BATCH_FILES = [
+    "agents/planner.md",
+    "agents/implementer.md",
+    "agents/reviewer.md",
+    "agents/test-reviewer.md",
+    "skills/testing-standards/SKILL.md",
+    "AGENTS.md",
+    "README.md",
+    *sorted(str(path.relative_to(REPO_ROOT)) for path in REPO_ROOT.glob("commands/*.md")),
+]
+HISTORICAL_LINE_PATTERN = re.compile(r"hist[óo]ric[ao]", re.IGNORECASE)
+HISTORICAL_EXEMPT_FILES = ["AGENTS.md", "README.md"]
+HISTORICAL_PROMPT_SAMPLE = "Las tandas ya no existen (nota histórica).\nUna línea limpia."
+BATCH_VOCABULARY_PATTERN = re.compile(
+    r"\btandas?\b|\bbatch(?:es)?\b|--batch|--scope|approve_batch|overlap-check|batch-flow|--mode batch",
+    re.IGNORECASE,
+)
+AGENT_CATALOG_ROWS = ["`planner`", "`implementer`", "`reviewer`", "`test-reviewer`"]
 
 
 def read_repo_file(relative: str) -> str:
@@ -190,6 +211,38 @@ def test_cited_harness_skills_exist_as_skill_folders():
     assert missing == []
 
 
+def batch_vocabulary_lines(text: str, allow_historical: bool = False) -> List[str]:
+    """Return the lines that use the retired batch vocabulary.
+
+    Args:
+        text: Text to scan.
+        allow_historical: When true, lines marked as historical are not reported.
+
+    Returns:
+        The offending lines.
+    """
+    return [
+        line
+        for line in text.splitlines()
+        if BATCH_VOCABULARY_PATTERN.search(line)
+        and not (allow_historical and HISTORICAL_LINE_PATTERN.search(line))
+    ]
+
+
+def direct_threshold_phrases() -> List[str]:
+    """Return the numeric phrases of the direct path limits that only ``board.py`` may state."""
+    return [
+        f"{board.MAX_DIRECT_CHANGE_FILES} archivos de cambio",
+        f"{board.MAX_DIRECT_CHANGE_LINES} líneas",
+        f"{board.MAX_DIRECT_TOTAL_LINES} líneas",
+    ]
+
+
+def stage_threshold_phrases() -> List[str]:
+    """Return the numeric phrases of the stage size limits that live in the planner and ``board.py``."""
+    return ["400 líneas", f"{board.MAX_STAGE_LINES} líneas", f"{board.MAX_STAGE_FILES} archivos"]
+
+
 def verdict_contract_section() -> str:
     """Return the text of the "Contrato de veredicto" section of AGENTS.md."""
     section = []
@@ -205,11 +258,58 @@ def verdict_contract_section() -> str:
     return "\n".join(section)
 
 
-def test_verdict_contract_has_a_single_block():
+def test_verdict_contract_has_a_single_block_without_batch_vocabulary():
     section = verdict_contract_section()
 
     assert section
     assert [phrase for phrase in OBSOLETE_VERDICT_PHRASES if phrase in section] == []
+    assert batch_vocabulary_lines(section) == []
+
+
+@pytest.mark.parametrize("relative", DOC_FILES)
+def test_docs_do_not_repeat_the_direct_path_thresholds(relative):
+    text = read_repo_file(relative)
+
+    assert [phrase for phrase in direct_threshold_phrases() if phrase in text] == []
+
+
+@pytest.mark.parametrize("relative", DOC_FILES)
+def test_docs_do_not_repeat_the_stage_size_thresholds(relative):
+    text = read_repo_file(relative)
+
+    assert [phrase for phrase in stage_threshold_phrases() if phrase in text] == []
+
+
+def test_renamed_skill_old_name_has_no_live_reference_and_no_folder():
+    stale = sorted(
+        str(path.relative_to(REPO_ROOT))
+        for path in live_doc_files()
+        if RENAMED_SKILL_OLD_NAME in path.read_text(encoding="utf-8")
+    )
+
+    assert stale == []
+    assert not (SKILLS_DIR / RENAMED_SKILL_OLD_NAME).exists()
+
+
+@pytest.mark.parametrize("relative", NO_BATCH_FILES)
+def test_file_does_not_mention_batches(relative):
+    allow_historical = relative in HISTORICAL_EXEMPT_FILES
+
+    assert batch_vocabulary_lines(read_repo_file(relative), allow_historical) == []
+
+
+def test_historical_exemption_is_only_for_the_listed_files():
+    assert HISTORICAL_EXEMPT_FILES == ["AGENTS.md", "README.md"]
+    assert batch_vocabulary_lines(HISTORICAL_PROMPT_SAMPLE) == [HISTORICAL_PROMPT_SAMPLE.splitlines()[0]]
+    assert batch_vocabulary_lines(HISTORICAL_PROMPT_SAMPLE, allow_historical=True) == []
+
+
+@pytest.mark.parametrize("name", AGENT_CATALOG_ROWS)
+def test_agents_catalog_row_does_not_mention_batches(name):
+    rows = [line for line in read_repo_file(AGENTS_FILE).splitlines() if line.startswith(f"| [{name}]")]
+
+    assert len(rows) == 1
+    assert batch_vocabulary_lines(rows[0]) == []
 
 
 def test_test_reviewer_does_not_define_extra_valid_red_reasons():
