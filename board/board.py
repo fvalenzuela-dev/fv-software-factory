@@ -217,19 +217,19 @@ COMMAND_DIFF_CHECK = "diff-check"
 COMMAND_COMBINE = "combine"
 MIN_APPROVAL_CONFIDENCE = 0.7
 MAX_REJECTIONS = 3
-ACTION_PAUSE = "pause"
+ACTION_REJECT = "reject"
 ACTION_RETURN = "return"
 ACTION_APPROVE = "approve"
-PAUSE_PRECEDENCE = (PAUSE_MANUAL_REVIEW, PAUSE_LOW_CONFIDENCE, PAUSE_THREE_REJECTIONS)
+REJECT_PRECEDENCE = (PAUSE_MANUAL_REVIEW, PAUSE_LOW_CONFIDENCE, PAUSE_THREE_REJECTIONS)
 REASON_MANUAL_MESSAGE = "{reviewer} pidió revisión manual."
 REASON_LOW_CONFIDENCE_MESSAGE = "{reviewer} dio confianza {confidence}, menor que {minimum}."
 REASON_OMITTED_MESSAGE = "{reviewer} omitió la etapa."
 REASON_NO_REVIEWERS_MESSAGE = "Ningún revisor debía opinar sobre la etapa."
 REASON_REJECTED_MESSAGE = "{reviewer} rechazó la etapa."
 REASON_THIRD_REJECTION_MESSAGE = "Sería el rechazo número {count} desde la última decisión de una persona."
-PAUSE_DETAIL_STAGE_TEMPLATE = "etapa {stage}: {reason}"
-PAUSE_DETAIL_DIRECT_TEMPLATE = "ronda directa: {reason}"
-PAUSE_REASON_SEPARATOR = ", "
+REJECT_DETAIL_STAGE_TEMPLATE = "etapa {stage}: {reason}"
+REJECT_DETAIL_DIRECT_TEMPLATE = "ronda directa: {reason}"
+REJECT_REASON_SEPARATOR = ", "
 SHA_PATTERN = re.compile(r"[0-9a-fA-F]{4,40}")
 GIT_TIMEOUT_SECONDS = 30
 GIT_FIELD_SEPARATOR = "\x1f"
@@ -953,12 +953,12 @@ def evaluate_stage(
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Decide the stage of a round from the verdicts of the reviewers that had to answer it.
 
-    A rejection wins (decision of a person): a stage with any rejection returns and
-    never pauses for the doubts of another reviewer, which stay in ``reasons`` as context
-    for the correction; the only exception is a rejection that would be the third since
-    ``rejection_base``, which pauses. Without rejections, a manual review, a confidence
-    below the minimum, an omission or a round without reviewers pauses; otherwise the
-    stage is approved.
+    A rejection wins: a stage with any rejection returns and never ends the run for the
+    doubts of another reviewer, which stay in ``reasons`` as context for the correction;
+    the only exception is a rejection that would be the third since ``rejection_base``,
+    which ends the run as not accepted. Without rejections, a manual review, a confidence
+    below the minimum, an omission or a round without reviewers also ends the run as not
+    accepted (``reject``); otherwise the stage is approved.
 
     Args:
         review: The current round of the job.
@@ -966,8 +966,8 @@ def evaluate_stage(
         job_stage: The stage entry of the job, or ``None`` when there is none.
 
     Returns:
-        The decision (``action``, ``reasons`` and ``rejections_so_far``) and its pause
-        reasons in precedence order (empty unless it pauses).
+        The decision (``action``, ``reasons`` and ``rejections_so_far``) and its reject
+        reasons in precedence order (empty unless it rejects).
     """
     answers = {
         verdict["reviewer"]: verdict for verdict in review["verdicts"] if verdict["stage"] == stage
@@ -1002,46 +1002,46 @@ def evaluate_stage(
     if third:
         reasons.append(REASON_THIRD_REJECTION_MESSAGE.format(count=rejections_so_far + 1))
     if rejected:
-        pause_reasons = [PAUSE_THREE_REJECTIONS] if third else []
+        reject_reasons = [PAUSE_THREE_REJECTIONS] if third else []
     else:
         doubts = ((PAUSE_MANUAL_REVIEW, manual), (PAUSE_LOW_CONFIDENCE, low))
-        pause_reasons = [reason for reason, found in doubts if found]
-    if pause_reasons:
-        action = ACTION_PAUSE
+        reject_reasons = [reason for reason, found in doubts if found]
+    if reject_reasons:
+        action = ACTION_REJECT
     elif rejected:
         action = ACTION_RETURN
     else:
         action = ACTION_APPROVE
     decision = {"action": action, "reasons": reasons, "rejections_so_far": rejections_so_far}
-    return decision, pause_reasons
+    return decision, reject_reasons
 
 
 def combine_round(job: Job) -> Dict[str, Any]:
-    """Combine the verdicts of the current round into the action the orchestrator must take.
+    """Combine the verdicts of the current round into the action the coordinator must take.
 
     Pure function: it reads ``job`` and returns a new dictionary. The round has one
-    stage (``review.stage``) or none on the direct path, where ``stage`` is ``None`` and
-    ``pause.stages`` stays empty. The pause reason follows ``PAUSE_PRECEDENCE`` and every
-    reason found is listed in ``pause.detail``.
+    stage (``review.stage``) or none on the direct path, where ``stage`` is ``None``.
+    The reject reason follows ``REJECT_PRECEDENCE`` and every reason found is listed in
+    ``reject.detail``.
 
     Args:
         job: A job with an open review round.
 
     Returns:
         ``id``, ``path``, ``stage``, ``iteration``, ``action`` (``approve``, ``return`` or
-        ``pause``), ``reasons``, ``rejections_so_far`` and ``pause`` (or ``None``).
+        ``reject``), ``reasons``, ``rejections_so_far`` and ``reject`` (``None`` or
+        ``{reason, detail}``).
     """
     review = job["review"]
     stage = review["stage"]
     job_stage = next((entry for entry in job["stages"] if entry["number"] == stage), None)
-    decision, pause_reasons = evaluate_stage(review, stage, job_stage)
-    pause = None
-    if pause_reasons:
-        template = PAUSE_DETAIL_DIRECT_TEMPLATE if stage is None else PAUSE_DETAIL_STAGE_TEMPLATE
-        pause = {
-            "reason": next(reason for reason in PAUSE_PRECEDENCE if reason in pause_reasons),
-            "stages": [] if stage is None else [stage],
-            "detail": template.format(stage=stage, reason=PAUSE_REASON_SEPARATOR.join(pause_reasons)),
+    decision, reject_reasons = evaluate_stage(review, stage, job_stage)
+    reject = None
+    if reject_reasons:
+        template = REJECT_DETAIL_DIRECT_TEMPLATE if stage is None else REJECT_DETAIL_STAGE_TEMPLATE
+        reject = {
+            "reason": next(reason for reason in REJECT_PRECEDENCE if reason in reject_reasons),
+            "detail": template.format(stage=stage, reason=REJECT_REASON_SEPARATOR.join(reject_reasons)),
         }
     return {
         "id": job["id"],
@@ -1051,7 +1051,7 @@ def combine_round(job: Job) -> Dict[str, Any]:
         "action": decision["action"],
         "reasons": decision["reasons"],
         "rejections_so_far": decision["rejections_so_far"],
-        "pause": pause,
+        "reject": reject,
     }
 
 
@@ -1645,7 +1645,7 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("--base", required=True)
     diff.add_argument("--mode", required=True)
 
-    combine = subparsers.add_parser(COMMAND_COMBINE, help="Combina los veredictos de la ronda actual.")
+    combine = subparsers.add_parser(COMMAND_COMBINE, help="Combina los veredictos de la ronda actual en approve, return o reject.")
     combine.add_argument("--id", required=True)
 
     dashboard = subparsers.add_parser(COMMAND_DASHBOARD, help="Publica el tablero en la carpeta .harness.")
