@@ -5,9 +5,10 @@ Standard library only. The validator supports ``type`` (a name or a list), ``req
 ``properties``, ``additionalProperties`` (boolean), ``items``, ``enum``, ``const``,
 ``minItems``, ``maxItems``, ``minLength``, ``minimum`` and ``maximum``, plus the annotation
 keywords ``$schema``, ``$id``, ``title`` and ``description``. Any other keyword is reported
-as an error instead of being silently ignored. On top of the schema, ``check_plan`` applies
-the cross rules a schema cannot express well (TDD needs cases, docs carry changes or a
-reason, load settings are required for a ``load`` test type).
+as an error instead of being silently ignored. There are two public entries: ``check_json``
+validates any document against any supported schema, and ``check_plan`` adds on top the cross
+rules a schema cannot express well (TDD needs cases, docs carry changes or a reason, load
+settings are required for a ``load`` test type).
 
 Plan files are text written by a model: nothing here executes or evaluates their content;
 values are only compared and measured. The CLI exits with ``0`` for a valid file and with
@@ -440,6 +441,20 @@ def check_plan(schema: Any, plan: Any) -> List[str]:
         schema itself uses an unsupported keyword, only the schema errors.
     """
     return check_schema(schema) or check_document(schema, plan)
+
+
+def check_json(schema: Any, document: Any) -> List[str]:
+    """Validate a document against a schema without applying any plan rule.
+
+    Args:
+        schema: Decoded schema.
+        document: Decoded document.
+
+    Returns:
+        The schema errors when the schema uses an unsupported keyword; otherwise the
+        document errors. Empty when the document is valid.
+    """
+    return check_schema(schema) or check_node(schema, document, "")
 
 
 def reject_constant(name: str) -> Any:

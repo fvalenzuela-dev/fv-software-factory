@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pedido de una corrida",
+  "description": "Contrato del pedido con que empieza una corrida de la fábrica. Claves en inglés; los textos van en español. Lo valida coordinator/request.py con board/schema_check.py y suma reglas de código: textos sin espacios solamente, ticket con forma Jira (LLT-101), slug en kebab-case ASCII de hasta 60 caracteres, topes finitos y mayores que 0, y agent_timeout_s menor o igual que total_timeout_s. No hay un tope superior para limits: decidirlo es de quien lanza la corrida.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "slug", "kind", "title", "description", "acceptance"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1, "description": "Versión del contrato; hoy 1."},
+    "ticket": {"type": ["string", "null"], "description": "Código del ticket tal como lo dio el usuario (por ejemplo LLT-101), o null si no hay."},
+    "slug": {"type": "string", "minLength": 1, "description": "Descripción corta del trabajo en kebab-case ASCII (hasta 60 caracteres)."},
+    "kind": {"type": "string", "enum": ["feature", "fix"], "description": "Tipo de trabajo: define el prefijo de la rama."},
+    "title": {"type": "string", "minLength": 1, "description": "Título corto del pedido."},
+    "description": {"type": "string", "minLength": 1, "description": "Qué se pide y por qué."},
+    "acceptance": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Criterios de aceptación concretos y verificables.",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "path": {"type": ["string", "null"], "enum": ["directo", "completo", null], "description": "Camino de la corrida; si falta o es null va por completo."},
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Topes de la corrida; lo que falte toma el valor por defecto.",
+      "properties": {
+        "budget_usd": {"type": "number", "minimum": 0, "description": "Gasto máximo de la corrida en USD (mayor que 0)."},
+        "agent_timeout_s": {"type": "number", "minimum": 0, "description": "Segundos máximos por agente (mayor que 0)."},
+        "total_timeout_s": {"type": "number", "minimum": 0, "description": "Segundos máximos de toda la corrida (mayor que 0)."}
+      }
+    }
+  }
+}

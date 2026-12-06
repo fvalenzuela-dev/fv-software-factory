@@ -51,8 +51,8 @@ harness/
 │   └── scripts/           # Scripts que ejecutan los hooks
 ├── commands/              # Slash commands
 ├── board/                 # board.py (estado de trabajos), backlog.py (cola de trabajo; sin comando propio hasta la Fase 3), schema_check.py (validador del plan), dashboard.html (tablero), traces.js y stats.js (pestañas "Trazas" y "Estadísticas"), trace_server.py (servidor local del tablero) y los `traces_*.py` (base de trazas, consultas y estadísticas)
-├── schemas/               # plan.schema.json (contrato del plan de una etapa; lo valida board/schema_check.py)
-├── coordinator/           # Fase 2: runner de procesos (grupo, timeout, PID) y lanzamiento de agentes con `claude -p`, con su costo y modelo
+├── schemas/               # plan.schema.json (contrato del plan de una etapa) y request.schema.json (contrato del pedido); los valida board/schema_check.py
+├── coordinator/           # Fase 2: runner de procesos (grupo, timeout, PID) carga del pedido (valida y deriva id, rama, camino y topes) y lanzamiento de agentes con `claude -p`, con su costo y modelo
 ├── sandbox/               # Fase 0: contenedor Docker, cortafuegos, rescate de traces.db y los experimentos E1 a E12
 ├── docs/                  # sandbox.md (decisiones y experimentos del contenedor)
 ├── AGENTS.md
