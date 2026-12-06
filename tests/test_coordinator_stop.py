@@ -355,5 +355,6 @@ def test_the_default_trace_leaves_a_gate_event_in_traces_db(tmp_path):
     finally:
         connection.close()
     assert len(gates) == 1
+    assert gates[0]["detail"]["gate"] == "external_stop"
     assert gates[0]["detail"]["reason"] == "cortada desde fuera"
     assert gates[0]["detail"]["data"]["agent_signaled"] is True

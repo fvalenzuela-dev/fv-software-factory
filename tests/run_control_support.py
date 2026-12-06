@@ -32,6 +32,8 @@ class FakeOS:
         self.on_wait = None
         self.term_error = None
         self.next_error = None
+        self.alive_error = None
+        self.wait_results = []
 
     def probe(self):
         return run_control.ProcessProbe(
@@ -73,6 +75,8 @@ class FakeOS:
     def killpg(self, pgid, sig):
         self.calls.append(("killpg", pgid, sig))
         if sig == 0:
+            if self.alive_error is not None:
+                raise self.alive_error
             if not self.group_alive(pgid):
                 raise ProcessLookupError(pgid)
             return
@@ -90,7 +94,9 @@ class FakeOS:
         self.calls.append(("wait", timeout_s))
         if self.on_wait is not None:
             self.on_wait(self)
-        return condition()
+        result = condition()
+        self.wait_results.append(result)
+        return result
 
 
 def agent_os():

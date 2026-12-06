@@ -809,3 +809,86 @@ def test_stop_agent_group_stops_a_real_child_and_its_grandchild(tmp_path):
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+
+
+# Characterization tests added after the mutation run: they pin behavior the green code already has.
+
+
+def test_stop_agent_group_waits_for_the_group_to_be_gone_and_keeps_waiting_while_it_lives():
+    dying = agent_os()
+    dying.on_term = lambda system: system.drop_group(AGENT_PID)
+    stubborn = agent_os()
+
+    stop(dying)
+    stop(stubborn)
+
+    assert dying.wait_results == [True]
+    assert stubborn.wait_results == [False]
+
+
+def test_stop_agent_group_refuses_an_agent_that_does_not_lead_its_group():
+    fake = FakeOS({AGENT_PID: (1, 1, AGENT_START)})
+
+    assert stop(fake) is False
+    assert fake.signals == []
+
+
+def test_stop_agent_group_treats_a_group_it_cannot_probe_as_alive_and_kills_it():
+    fake = agent_os()
+    fake.alive_error = PermissionError()
+
+    assert stop(fake) is True
+
+    assert fake.signals == [(AGENT_PID, signal.SIGTERM), (AGENT_PID, signal.SIGKILL)]
+
+
+def test_parse_pids_accepts_pid_2_and_rejects_pid_1_as_literal_boundaries():
+    assert run_control.parse_pids(json.dumps(mutate(["agent", "pid"], 2)), JOB).agent.pid == 2
+    with pytest.raises(run_control.RunControlError):
+        run_control.parse_pids(json.dumps(mutate(["agent", "pid"], 1)), JOB)
+
+
+@pytest.mark.parametrize(
+    "data, where",
+    [
+        (mutate(["coordinator", "pid"], 1), "coordinator.pid"),
+        (mutate(["agent", "pid"], 1), "agent.pid"),
+        (mutate(["agent", "start"], 5), "agent.start"),
+        (mutate(["agent", "name"], ""), "agent.name"),
+        (mutate(["agent", "started_at"], 5), "agent.started_at"),
+        (mutate(["run_token"], "abc"), "32"),
+    ],
+)
+def test_parse_pids_errors_name_the_field_that_is_wrong(data, where):
+    with pytest.raises(run_control.RunControlError, match=where):
+        run_control.parse_pids(json.dumps(data), JOB)
+
+
+def test_read_start_token_needs_more_fields_than_the_start_index(tmp_path):
+    fields = ["S"] + ["0"] * (run_control.STAT_START_FIELD_INDEX - 1)
+    write_stat(tmp_path, 123, "123 (x) %s\n" % " ".join(fields))
+
+    assert run_control.read_start_token(123, proc_dir=str(tmp_path)) is None
+
+
+def test_the_default_probe_uses_the_real_system_primitives():
+    probe = run_control.ProcessProbe()
+
+    assert probe.getpid() == os.getpid()
+    assert probe.getppid() == os.getppid()
+    assert probe.getpgrp() == os.getpgrp()
+    assert probe.getpgid(os.getpid()) == os.getpgid(os.getpid())
+    assert probe.getsid(os.getpid()) == os.getsid(os.getpid())
+    assert probe.killpg is os.killpg
+    assert probe.start_token is run_control.read_start_token
+
+
+def test_the_run_control_state_starts_empty_so_a_mark_before_begin_never_counts(tmp_path):
+    control = make_control(tmp_path)
+    os.makedirs(job_folder(tmp_path))
+    with open(os.path.join(job_folder(tmp_path), "stop.json"), "w", encoding="utf-8") as handle:
+        handle.write("{}")
+
+    assert control.stop_requested() is False
+    with pytest.raises(run_control.RunControlError):
+        control._flush()
