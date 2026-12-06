@@ -43,6 +43,7 @@ GATE_EXTERNAL_STOP = "external_stop"
 
 PROC_DIR = "/proc"
 PROC_STAT_FILE = "stat"
+STAT_NAME_END = ")"
 STAT_START_FIELD_INDEX = 19
 PS_COMMAND = "ps"
 PS_ARGS = ("-o", "lstart=", "-p")
@@ -107,7 +108,7 @@ def _read_proc_start(proc_dir: str, pid: int) -> Optional[str]:
             text = handle.read()
     except OSError:
         return None
-    fields = text[text.rfind(")") + 1 :].split() if ")" in text else []
+    fields = text[text.rfind(STAT_NAME_END) + 1 :].split() if STAT_NAME_END in text else []
     return fields[STAT_START_FIELD_INDEX] if len(fields) > STAT_START_FIELD_INDEX else None
 
 
@@ -207,11 +208,14 @@ def _valid_pid(pid: Any) -> bool:
 def _read_limited(path: str) -> str:
     """Read a regular, non-link file of at most ``MAX_PIDS_BYTES`` as text.
 
+    The file is opened without blocking so a FIFO planted in its place is rejected instead of
+    hanging the caller.
+
     Raises:
         RunControlError: If it is a link, not a regular file, too big or unreadable.
     """
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise RunControlError(NOT_REGULAR_ERROR.format(path=path))
@@ -371,9 +375,30 @@ def is_same_process(
     return _matches_start(probe, pid, token)
 
 
+def _exists(probe: ProcessProbe, pid: int) -> bool:
+    """Return whether ``pid`` exists, telling "gone" apart from "cannot be read".
+
+    Only ``ProcessLookupError`` means the process does not exist; a denied lookup means it does.
+    """
+    try:
+        probe.getpgid(pid)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def process_alive(probe: ProcessProbe, pid: Any, token: Optional[str]) -> bool:
-    """Return whether ``pid`` still runs with the start fingerprint ``token``; never raises."""
-    return _valid_pid(pid) and _matches_start(probe, pid, token)
+    """Return whether ``pid`` still runs as the process registered with ``token``.
+
+    A process that exists but whose start fingerprint cannot be read counts as alive (never
+    close a job on a doubt). Never raises.
+    """
+    if not _valid_pid(pid) or not _exists(probe, pid):
+        return False
+    current = probe.start_token(pid)
+    return current is None or bool(token) and current == token
 
 
 def wait_until(condition: Callable[[], bool], timeout_s: float) -> bool:
@@ -435,7 +460,7 @@ def stop_agent_group(
         return False
     _send(probe, agent.pid, signal.SIGTERM)
     wait(lambda: not _group_alive(probe, agent.pid), grace_s)
-    leader_gone = probe.start_token(agent.pid) is None
+    leader_gone = not _exists(probe, agent.pid)
     if _group_alive(probe, agent.pid) and (leader_gone or verified()):
         _send(probe, agent.pid, signal.SIGKILL)
     return True

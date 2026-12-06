@@ -9,6 +9,7 @@ only if the job is still open. Exit codes: ``0`` cut requested, ``2`` usage or d
 ``3`` no run in progress. Messages are in Spanish.
 """
 
+import argparse
 import os
 import sys
 from typing import Callable, List, Optional
@@ -51,8 +52,18 @@ ClientFactory = Callable[[str], board_client.BoardClient]
 TraceFactory = Callable[[str, str], run_trace.RunTrace]
 
 
-def parse_args(argv: List[str]):
-    """Parse the command line; usage errors raise ``board.BoardError`` (in Spanish)."""
+def parse_args(argv: List[str]) -> argparse.Namespace:
+    """Parse the command line.
+
+    Args:
+        argv: Command line without the program name.
+
+    Returns:
+        The namespace with ``repo`` and ``id``.
+
+    Raises:
+        board.BoardError: On a usage error (message in Spanish).
+    """
     parser = board.BoardArgumentParser(
         prog="stop.py", description="Corta una corrida de la fábrica desde fuera."
     )
