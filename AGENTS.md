@@ -15,7 +15,6 @@ Catálogo y convenciones de los agentes del harness. Este archivo también sirve
    (explorar)      (planificar)    (implementar)   (revisar)
 ```
 
-
 - La **coordinación** pasa a ser código Python (Fase 2 del backlog): clasifica la petición en uno de dos caminos (**directo** para cambios chicos y claros, **completo** con plan y etapas, ver [Camino directo](#camino-directo)), arma el encargo y lanza a cada agente. Hasta entonces no hay un coordinador en este repo.
 - Los **sub-agentes** tienen un propósito único, contexto aislado y devuelven un resultado resumido a quien los lanzó.
 - Las **skills** aportan conocimiento a cualquiera de ellos; los **hooks** imponen reglas que ningún agente puede saltarse.
@@ -59,7 +58,7 @@ El detalle de cómo divide y el tope de tamaño viven en [`agents/planner.md`](.
 
 Los cambios chicos y claros no necesitan plan: el orquestador clasifica cada pedido antes de tocar el repo y, si cumple **todas** las condiciones, delega en un solo `implementer` sin plan. Si falla una o hay duda, va por el **camino completo** (plan, etapas y revisores). Los pedidos que no cambian el repo (preguntas, explicaciones, git) no son de ningún camino.
 
-Los criterios (un solo objetivo, tamaño, requisitos claros, sin decisiones de diseño, fuera de zonas sensibles y sin plan pedido), el aviso y el caso de los cambios de comportamiento de agentes o skills de este repo dejaron de estar escritos en un prompt (la coordinación pasa a Python, Fase 2); los umbrales (constantes de [`board/board.py`](./board/board.py), que `diff-check` mide). El procedimiento (rama, controles, revisión liviana de un solo `reviewer` sin `test-reviewer`, combinación de veredictos con 3 rechazos como tope y escalamiento al flujo completo) lo escribirá Python en la Fase 2. Con código, TDD estricto con ámbito `<id>` sin `-E<N>` (`T-12`); solo documentación o configuración, sin revisor.
+Los criterios (un solo objetivo, tamaño, requisitos claros, sin decisiones de diseño, fuera de zonas sensibles y sin plan pedido), el aviso y el caso de los cambios de comportamiento de agentes o skills de este repo dejaron de estar escritos en un prompt (la coordinación pasa a Python, Fase 2); los umbrales están en las constantes de [`board/board.py`](./board/board.py), que `diff-check` mide. El procedimiento (rama, controles, revisión liviana de un solo `reviewer` sin `test-reviewer`, combinación de veredictos con 3 rechazos como tope y escalamiento al flujo completo) lo escribirá Python en la Fase 2. Con código, TDD estricto con ámbito `<id>` sin `-E<N>` (`T-12`); solo documentación o configuración, sin revisor.
 
 ## Desarrollo guiado por pruebas (TDD)
 
@@ -209,7 +208,7 @@ Devuelve un resumen con: hallazgos, archivos relevantes (ruta:línea) y dudas ab
 
 ### Campos
 
-- **name**: kebab-case, único. Los agentes nuevos se nombran `<rol>-<persona>`: el rol completo en inglés (por ejemplo `reviewer`, no `rev`) y el nombre de pila del personaje en minúsculas (`reviewer-sheldon`); el nombre completo del personaje va en el prompt. Los agentes existentes conservan su nombre.
+- **name**: kebab-case, único. Los agentes nuevos se nombran `<rol>-<persona>`: el rol completo en inglés (por ejemplo `reviewer`, no `rev`) y el nombre de pila del personaje en minúsculas (por ejemplo `reviewer-sheldon`); el nombre completo del personaje va en el prompt. Los agentes existentes conservan su nombre.
 - **description**: cuándo usarlo. Es lo que el orquestador lee para decidir si delegar, así que debe ser específica.
 - **tools**: lista mínima necesaria (principio de menor privilegio). Omitir = hereda todas. Para cargar una skill a demanda el agente necesita `Skill` en `tools`.
 - **skills**: skills que se **precargan** completas al iniciar el agente (nombres sin prefijo de plugin). No limita el acceso a otras skills; las condicionales, como las de lenguaje, no van aquí y se cargan a demanda con `Skill`.

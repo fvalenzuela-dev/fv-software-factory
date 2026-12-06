@@ -1,6 +1,6 @@
 ---
 name: lang-python
-description: Reglas específicas de Python del harness (nombres, type hints, docstrings estilo Google, versión mínima, comandos de pruebas, cobertura y mutación con pytest, diff-cover y mutmut, linter y tipos). Cargar cuando el proyecto sea Python, es decir, cuando tenga pyproject.toml, requirements*.txt, setup.py, setup.cfg o Pipfile, o cuando el documento de arquitectura aprobado indique Python como lenguaje. Complementa a coding-standards y testing-standards sin reemplazarlas. La usan el planner, el implementer, el reviewer y el test-reviewer.
+description: Reglas específicas de Python del harness (nombres, type hints, docstrings estilo Google, versión mínima, comandos de pruebas, cobertura y mutación con pytest, diff-cover y mutmut, linter y tipos). Cargar cuando el proyecto sea Python, es decir, cuando tenga pyproject.toml, requirements*.txt, setup.py, setup.cfg o Pipfile. Complementa a coding-standards y testing-standards sin reemplazarlas. La usan el planner, el implementer, el reviewer y el test-reviewer.
 ---
 
 # Reglas de Python
