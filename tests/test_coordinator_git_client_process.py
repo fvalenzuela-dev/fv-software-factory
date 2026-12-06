@@ -1,0 +1,299 @@
+"""Tests for ``coordinator/git_client.py`` against real git repositories in ``tmp_path`` (no network)."""
+
+import os
+import stat
+import subprocess
+
+import pytest
+
+import board
+import git_client
+
+BRANCH = "feature/demo"
+DEFAULT_BRANCH = "trunk"
+
+
+def git(root, *args):
+    result = subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def commit(root, subject, files=None):
+    for name, content in (files or {"f.txt": subject}).items():
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "--allow-empty", "-m", subject)
+    return git(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    git(tmp_path, "init", "-q", "-b", DEFAULT_BRANCH)
+    commit(tmp_path, "chore: base", {"base.txt": "base", "src/a.py": "a = 1\n"})
+    return tmp_path
+
+
+def make_executable(path, body):
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+# ---------------------------------------------------------------- start_branch
+
+
+def test_start_branch_creates_the_branch_and_returns_previous_head(repo):
+    head = git(repo, "rev-parse", "HEAD")
+
+    started = git_client.start_branch(str(repo), BRANCH)
+
+    assert started == git_client.BranchStart(branch=BRANCH, base_sha=head)
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
+    assert git(repo, "rev-parse", "HEAD") == head
+
+
+def test_start_branch_refuses_tracked_changes(repo):
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+
+    with pytest.raises(git_client.GitError):
+        git_client.start_branch(str(repo), BRANCH)
+
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == DEFAULT_BRANCH
+
+
+def test_start_branch_ignores_untracked_files_and_harness(repo):
+    (repo / "scratch.txt").write_text("x", encoding="utf-8")
+    (repo / ".harness").mkdir()
+    (repo / ".harness" / "board.json").write_text("{}", encoding="utf-8")
+
+    started = git_client.start_branch(str(repo), BRANCH)
+
+    assert started.branch == BRANCH
+
+
+def test_start_branch_refuses_an_existing_branch(repo):
+    git(repo, "branch", BRANCH)
+    head = git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(git_client.GitError):
+        git_client.start_branch(str(repo), BRANCH)
+
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == DEFAULT_BRANCH
+    assert git(repo, "rev-parse", "HEAD") == head
+
+
+def test_start_branch_refuses_a_repo_without_commits(tmp_path):
+    git(tmp_path, "init", "-q", "-b", DEFAULT_BRANCH)
+
+    with pytest.raises(git_client.GitError):
+        git_client.start_branch(str(tmp_path), BRANCH)
+
+
+def test_start_branch_refuses_a_protected_branch_before_calling_git(tmp_path):
+    missing = tmp_path / "does-not-exist"
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.start_branch(str(missing), "main")
+
+    assert "main" in str(error.value)
+
+
+def test_start_branch_allows_a_branch_that_only_prefixes_an_existing_one(repo):
+    git(repo, "branch", "feature/demo-2")
+
+    started = git_client.start_branch(str(repo), BRANCH)
+
+    assert started.branch == BRANCH
+
+
+def test_start_branch_never_runs_repo_hooks(repo):
+    marker = repo / "hook-ran"
+    make_executable(repo / ".git" / "hooks" / "post-checkout", f"#!/bin/sh\ntouch '{marker}'\n")
+
+    git_client.start_branch(str(repo), BRANCH)
+
+    assert not marker.exists()
+
+
+# ---------------------------------------------------------------- snapshot
+
+
+def test_snapshot_reflects_branch_head_refs_and_digest(repo):
+    git_client.start_branch(str(repo), BRANCH)
+
+    snap = git_client.snapshot(str(repo))
+
+    assert snap.branch == BRANCH
+    assert snap.head == git(repo, "rev-parse", "HEAD")
+    assert snap.refs["refs/heads/" + DEFAULT_BRANCH] == snap.head
+    assert snap.refs["refs/heads/" + BRANCH] == snap.head
+    assert snap.config_digest
+
+
+def test_snapshot_changes_after_a_commit_and_a_tag(repo):
+    git_client.start_branch(str(repo), BRANCH)
+    before = git_client.snapshot(str(repo))
+
+    new_head = commit(repo, "feat: algo")
+    git(repo, "tag", "v1")
+    after = git_client.snapshot(str(repo))
+
+    assert after.head == new_head != before.head
+    assert after.refs["refs/heads/" + BRANCH] == new_head
+    assert after.refs["refs/tags/v1"] == new_head
+    assert "refs/tags/v1" not in before.refs
+
+
+def test_snapshot_branch_is_none_on_detached_head(repo):
+    git(repo, "checkout", "-q", "--detach")
+
+    assert git_client.snapshot(str(repo)).branch is None
+
+
+def test_config_digest_is_stable_and_changes_with_config_and_hooks(repo):
+    first = git_client.snapshot(str(repo)).config_digest
+    assert git_client.snapshot(str(repo)).config_digest == first
+
+    git(repo, "config", "core.fsmonitor", "true")
+    second = git_client.snapshot(str(repo)).config_digest
+    assert second != first
+
+    make_executable(repo / ".git" / "hooks" / "pre-commit", "#!/bin/sh\nexit 0\n")
+    third = git_client.snapshot(str(repo)).config_digest
+    assert third not in (first, second)
+
+
+def test_config_digest_changes_when_a_hook_content_changes(repo):
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    make_executable(hook, "#!/bin/sh\nexit 0\n")
+    first = git_client.snapshot(str(repo)).config_digest
+
+    make_executable(hook, "#!/bin/sh\nexit 1\n")
+
+    assert git_client.snapshot(str(repo)).config_digest != first
+
+
+# ---------------------------------------------------------------- commits and ancestry
+
+
+def test_commits_lists_subject_and_files_oldest_first(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "test(demo-E1): 🔴 uno", {"tests/test_a.py": "x"})
+    commit(repo, "feat(demo-E1): 🟢 dos", {"src/a.py": "a = 3\n", "src/b.py": "b"})
+
+    result = git_client.commits(str(repo), base)
+
+    assert [item.subject for item in result] == ["test(demo-E1): 🔴 uno", "feat(demo-E1): 🟢 dos"]
+    assert result[0].files == ("tests/test_a.py",)
+    assert sorted(result[1].files) == ["src/a.py", "src/b.py"]
+    assert result[1].sha == git(repo, "rev-parse", "HEAD")
+
+
+def test_commits_of_an_empty_range_is_empty(repo):
+    assert git_client.commits(str(repo), git(repo, "rev-parse", "HEAD")) == []
+
+
+def test_commits_rejects_an_invalid_base(repo):
+    with pytest.raises(git_client.GitError):
+        git_client.commits(str(repo), "--all")
+
+
+def test_rewritten_is_empty_for_a_normal_commit_and_not_after_amend(repo):
+    before = git(repo, "rev-parse", "HEAD")
+    commit(repo, "feat: uno")
+    child = git(repo, "rev-parse", "HEAD")
+    assert git_client.rewritten(str(repo), before, child) == []
+
+    git(repo, "commit", "-q", "--amend", "-m", "feat: reescrito")
+    amended = git(repo, "rev-parse", "HEAD")
+
+    assert git_client.rewritten(str(repo), child, amended) == [child]
+
+
+def test_merges_detects_a_merge_commit(repo):
+    before = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "-b", "side")
+    commit(repo, "feat: lado", {"side.txt": "s"})
+    git(repo, "checkout", "-q", DEFAULT_BRANCH)
+    commit(repo, "feat: principal", {"main.txt": "m"})
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+    merge = git(repo, "rev-parse", "HEAD")
+
+    assert git_client.merges(str(repo), before, merge) == [merge]
+
+
+def test_ancestry_combines_rewritten_and_merges(repo):
+    before = git(repo, "rev-parse", "HEAD")
+    commit(repo, "feat: uno")
+
+    result = git_client.ancestry(str(repo), before, git(repo, "rev-parse", "HEAD"))
+
+    assert result == git_client.Ancestry(rewritten=(), merges=())
+
+
+# ---------------------------------------------------------------- paths
+
+
+def test_changed_paths_marks_deletes_and_symlinks(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    (repo / "base.txt").unlink()
+    os.symlink("src/a.py", repo / "link")
+    (repo / "src" / "ñandú ü.py").write_text("x", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "feat: cambios")
+
+    changes = {item.path: item for item in git_client.changed_paths(str(repo), base)}
+
+    assert changes["base.txt"].deleted is True
+    assert changes["link"].mode == "120000"
+    assert changes["link"].deleted is False
+    assert changes["src/ñandú ü.py"].mode == "100644"
+
+
+def test_changed_paths_rejects_an_invalid_base(repo):
+    with pytest.raises(git_client.GitError):
+        git_client.changed_paths(str(repo), "zzzz")
+
+
+def test_dirty_paths_sees_tracked_changes_only(repo):
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+    (repo / "untracked.txt").write_text("x", encoding="utf-8")
+    (repo / ".harness").mkdir()
+    (repo / ".harness" / "board.json").write_text("{}", encoding="utf-8")
+
+    assert git_client.dirty_paths(str(repo)) == ["src/a.py"]
+
+
+def test_dirty_paths_never_runs_the_configured_fsmonitor(repo):
+    marker = repo / "fsmonitor-ran"
+    script = repo / "fsmonitor.sh"
+    make_executable(script, f"#!/bin/sh\ntouch '{marker}'\nprintf '\\0'\n")
+    git(repo, "config", "core.fsmonitor", str(script))
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+
+    assert git_client.dirty_paths(str(repo)) == ["src/a.py"]
+    assert not marker.exists()
+
+
+# ---------------------------------------------------------------- errors
+
+
+def test_git_failures_are_git_errors_in_spanish(tmp_path):
+    missing = str(tmp_path / "missing")
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.snapshot(missing)
+
+    assert not isinstance(error.value, board.BoardError)
+    assert "git" in str(error.value)
+
+
+def test_snapshot_outside_a_repository_is_a_git_error(tmp_path):
+    with pytest.raises(git_client.GitError):
+        git_client.snapshot(str(tmp_path))

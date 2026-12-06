@@ -1,0 +1,552 @@
+"""Unit tests for ``coordinator/gates.py``: pure decisions, no git and no processes."""
+
+import dataclasses
+
+import pytest
+
+import gates
+import git_client
+from git_client import ChangedPath, Commit, RepoSnapshot
+
+BRANCH = "feature/x"
+OWN_REF = "refs/heads/feature/x"
+HEAD_A = "a" * 40
+HEAD_B = "b" * 40
+DIGEST = "digest-1"
+EMPTY_ANCESTRY = git_client.Ancestry(rewritten=(), merges=())
+STAGE_SCOPE = "(x-E1)"
+DIRECT_SCOPE = "(x)"
+
+
+def snapshot(head=HEAD_A, branch=BRANCH, refs=None, digest=DIGEST):
+    base_refs = {"refs/heads/main": "m" * 40, OWN_REF: head}
+    return RepoSnapshot(head=head, branch=branch, refs=base_refs if refs is None else refs, config_digest=digest)
+
+
+def untouched(before=None, after=None, ancestry=EMPTY_ANCESTRY, dirty=(), allowed=True):
+    return gates.check_untouched(
+        before or snapshot(), after or snapshot(head=HEAD_B), BRANCH, ancestry, list(dirty), allowed,
+    )
+
+
+# ---------------------------------------------------------------- untouched
+
+
+def test_untouched_passes_when_implementer_only_added_commits():
+    result = untouched()
+
+    assert result.name == gates.GATE_UNTOUCHED
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+    assert result.checked
+
+
+def test_untouched_passes_without_commits_when_head_is_the_same():
+    result = untouched(after=snapshot(), allowed=False)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_untouched_fails_when_read_only_agent_committed():
+    result = untouched(allowed=False)
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert any(HEAD_B[: gates.SHORT_SHA_LENGTH] in reason for reason in result.reasons)
+
+
+@pytest.mark.parametrize("other", [None, "feature/otra"])
+def test_untouched_fails_on_detached_head_or_other_branch(other):
+    result = untouched(after=snapshot(head=HEAD_B, branch=other))
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert len(result.reasons) == 1
+
+
+def test_untouched_fails_when_foreign_ref_moved():
+    refs = {"refs/heads/main": "z" * 40, OWN_REF: HEAD_B}
+
+    result = untouched(after=snapshot(head=HEAD_B, refs=refs))
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "refs/heads/main" in result.reasons[0]
+
+
+def test_untouched_fails_when_foreign_ref_disappeared():
+    result = untouched(after=snapshot(head=HEAD_B, refs={OWN_REF: HEAD_B}))
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "refs/heads/main" in result.reasons[0]
+
+
+def test_untouched_fails_when_a_tag_appeared():
+    refs = {"refs/heads/main": "m" * 40, OWN_REF: HEAD_B, "refs/tags/v1": HEAD_B}
+
+    result = untouched(after=snapshot(head=HEAD_B, refs=refs))
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "refs/tags/v1" in result.reasons[0]
+
+
+def test_untouched_ignores_the_movement_of_the_own_branch():
+    refs = {"refs/heads/main": "m" * 40, OWN_REF: "q" * 40}
+
+    result = untouched(after=snapshot(head=HEAD_B, refs=refs))
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_untouched_fails_when_config_digest_changed():
+    result = untouched(after=snapshot(head=HEAD_B, digest="digest-2"))
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert len(result.reasons) == 1
+
+
+def test_untouched_fails_on_rewritten_history():
+    ancestry = git_client.Ancestry(rewritten=("c" * 40,), merges=())
+
+    result = untouched(ancestry=ancestry)
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "c" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_untouched_fails_on_a_merge():
+    ancestry = git_client.Ancestry(rewritten=(), merges=("d" * 40,))
+
+    result = untouched(ancestry=ancestry)
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "d" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_untouched_ignores_ancestry_when_commits_are_not_allowed():
+    ancestry = git_client.Ancestry(rewritten=("c" * 40,), merges=("d" * 40,))
+
+    result = untouched(after=snapshot(), ancestry=ancestry, allowed=False)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_untouched_returns_when_implementer_left_tracked_changes():
+    result = untouched(dirty=["src/a.py"])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "src/a.py" in result.reasons[0]
+
+
+def test_untouched_fails_when_read_only_agent_left_tracked_changes():
+    result = untouched(after=snapshot(), dirty=["src/a.py"], allowed=False)
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "src/a.py" in result.reasons[0]
+
+
+def test_untouched_reports_every_problem_and_fail_beats_return():
+    ancestry = git_client.Ancestry(rewritten=("c" * 40,), merges=())
+
+    result = untouched(after=snapshot(head=HEAD_B, digest="digest-2"), ancestry=ancestry, dirty=["a.py"])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert len(result.reasons) == 3
+
+
+# ---------------------------------------------------------------- tdd
+
+
+def commit(sha_char, subject, files=()):
+    return Commit(sha=sha_char * 40, subject=subject, files=tuple(files))
+
+
+def red(scope="x-E1", extra="", files=("tests/test_a.py",), sha="1"):
+    return commit(sha, f"test({scope}): 🔴 {extra}pruebas", files)
+
+
+def green(scope="x-E1", extra="", kind="feat", sha="2"):
+    return commit(sha, f"{kind}({scope}): 🟢 {extra}codigo", ("src/a.py",))
+
+
+def tdd(commits, scope=STAGE_SCOPE, required=True, round_k=0):
+    return gates.check_tdd(commits, scope, required, round_k)
+
+
+def test_tdd_passes_red_then_green():
+    result = tdd([red(), green()])
+
+    assert result.name == gates.GATE_TDD
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+
+
+def test_tdd_passes_with_a_trailing_refactor():
+    result = tdd([red(), green(), commit("3", "refactor(x-E1): 🔵 limpieza", ("src/a.py",))])
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_passes_in_direct_scope():
+    result = tdd([red("x"), green("x")], scope=DIRECT_SCOPE)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_requires_the_exact_stage_scope():
+    result = tdd([red("x"), green("x")])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "1" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_tdd_scope_is_literal_not_a_regex():
+    result = tdd([red("aXb"), green("aXb")], scope="(a.b)")
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+def test_tdd_returns_without_commits():
+    result = tdd([])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert len(result.reasons) == 1
+
+
+@pytest.mark.parametrize("subject", ["wip", "style(x-E1): formato", "feat: sin ambito", "feat(x-E1) sin dos puntos"])
+def test_tdd_returns_on_invalid_subject(subject):
+    result = tdd([red(), green(), commit("9", subject)])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "9" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+    assert len(result.reasons) == 1
+
+
+def test_tdd_returns_on_green_without_previous_red():
+    result = tdd([green(), red()])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "2" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_tdd_returns_on_red_without_green():
+    result = tdd([red()])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+def test_tdd_returns_on_green_without_red():
+    result = tdd([green()])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+def test_tdd_returns_when_red_touches_a_non_test_file():
+    result = tdd([red(files=("tests/test_a.py", "src/a.py")), green()])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "src/a.py" in result.reasons[0]
+    assert "tests/test_a.py" not in result.reasons[0]
+
+
+def test_tdd_returns_when_red_has_no_files():
+    result = tdd([red(files=()), green()])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "1" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_tdd_accepts_characterization_test_without_red_marker():
+    characterization = commit("4", "test(x-E1): caracterización", ("tests/test_b.py",))
+
+    result = tdd([characterization, red(), green()])
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_accepts_fix_as_green():
+    result = tdd([red(), green(kind="fix")])
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_correction_round_needs_its_own_red_and_green():
+    commits = [red(), green(), red(extra="revisión 2: ", sha="3"), green(extra="revisión 2: ", sha="4")]
+
+    result = tdd(commits, round_k=2)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_correction_round_may_be_only_a_refactor():
+    refactor = commit("3", "refactor(x-E1): 🔵 revisión 2: forma", ("src/a.py",))
+
+    result = tdd([red(), green(), refactor], round_k=2)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_correction_green_needs_a_red_of_the_same_round():
+    commits = [red(), green(), green(kind="fix", extra="revisión 2: ", sha="3")]
+
+    result = tdd(commits, round_k=2)
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "3" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_tdd_returns_when_current_round_has_no_commits():
+    result = tdd([red(), green()], round_k=2)
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+def test_tdd_returns_on_commit_from_a_future_round():
+    commits = [red(), green(), commit("3", "refactor(x-E1): 🔵 revisión 3: forma", ("a.py",))]
+
+    result = tdd(commits, round_k=2)
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "3" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_tdd_returns_on_revision_commit_in_first_round():
+    commits = [red(), green(), commit("3", "refactor(x-E1): 🔵 revisión 1: forma", ("a.py",))]
+
+    result = tdd(commits, round_k=0)
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+def test_tdd_without_requirement_accepts_only_docs_and_chore():
+    result = tdd([commit("1", "docs(x-E1): guía"), commit("2", "chore(x-E1): ajuste")], required=False)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_without_requirement_rejects_code_commits():
+    result = tdd([commit("1", "docs(x-E1): guía"), commit("2", "feat(x-E1): 🟢 algo")], required=False)
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert "2" * gates.SHORT_SHA_LENGTH in result.reasons[0]
+
+
+def test_tdd_direct_docs_only_does_not_need_red():
+    result = tdd([commit("1", "docs(x): guía"), commit("2", "chore(x): ajuste")], scope=DIRECT_SCOPE, required=False)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_direct_green_without_red_returns():
+    result = tdd([green("x")], scope=DIRECT_SCOPE)
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+def test_tdd_reports_every_violation():
+    result = tdd([commit("8", "wip"), commit("9", "style(x-E1): formato")])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert len(result.reasons) >= 2
+
+
+def test_needs_tdd_is_true_when_any_commit_is_not_docs_or_chore():
+    assert gates.needs_tdd([commit("1", "docs(x): a"), commit("2", "test(x): 🔴 b")]) is True
+    assert gates.needs_tdd([commit("1", "docs(x): a"), commit("2", "chore(x): b")]) is False
+    assert gates.needs_tdd([commit("1", "wip")]) is True
+    assert gates.needs_tdd([]) is False
+
+
+# ---------------------------------------------------------------- paths
+
+
+def change(path, mode="100644", deleted=False):
+    return ChangedPath(path=path, mode=mode, deleted=deleted)
+
+
+def paths(changes, plan_files=("src/a.py",)):
+    return gates.check_paths(changes, None if plan_files is None else list(plan_files))
+
+
+def test_paths_pass_for_plan_files_tests_and_docs():
+    result = paths([change("src/a.py"), change("tests/test_a.py"), change("README.md")])
+
+    assert result.name == gates.GATE_PATHS
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+
+
+def test_paths_friction_for_change_file_outside_plan():
+    result = paths([change("src/otro.py"), change("src/a.py")])
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+    assert len(result.reasons) == 1
+    assert "src/otro.py" in result.reasons[0]
+
+
+def test_paths_plan_entry_with_leading_dot_slash_matches():
+    result = paths([change("src/a.py")], plan_files=("./src/a.py",))
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_paths_direct_mode_does_not_check_the_plan():
+    result = paths([change("anything/at/all.py")], plan_files=None)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+@pytest.mark.parametrize("path", [".harness/board.json", ".HARNESS/x", ".Harness/a/b.md"])
+def test_paths_fail_under_harness_folder(path):
+    result = paths([change(path)])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert path in result.reasons[0]
+
+
+@pytest.mark.parametrize("path", [".git/config", "sub/.git/hooks/pre-commit", "x/.GIT/y"])
+def test_paths_fail_with_a_git_component(path):
+    result = paths([change(path)])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+
+
+def test_paths_allow_names_that_only_look_like_git_or_harness():
+    result = paths([change(".github/ci.yml"), change(".gitignore"), change("harness/a.py")], plan_files=None)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+@pytest.mark.parametrize("path", [".env", "config/.env.local", "deploy/key.pem", "secrets/a.txt"])
+def test_paths_fail_on_secrets(path):
+    result = paths([change(path)], plan_files=None)
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert path in result.reasons[0]
+
+
+def test_paths_allow_env_example_template():
+    result = paths([change(".env.example")], plan_files=None)
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_paths_fail_on_a_deleted_secret():
+    result = paths([change("deploy/key.pem", mode="000000", deleted=True)], plan_files=None)
+
+    assert result.outcome == gates.OUTCOME_FAIL
+
+
+@pytest.mark.parametrize("mode", ["120000", "160000"])
+def test_paths_fail_on_symlinks_and_submodules(mode):
+    result = paths([change("src/a.py", mode=mode)])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "src/a.py" in result.reasons[0]
+
+
+def test_paths_fail_and_friction_together_keep_every_reason():
+    result = paths([change("src/otro.py"), change(".harness/x")])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert len(result.reasons) == 2
+
+
+def test_paths_pass_with_no_changes():
+    result = paths([])
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_paths_deleted_change_file_outside_plan_is_friction():
+    result = paths([change("src/old.py", mode="000000", deleted=True)])
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+
+
+# ---------------------------------------------------------------- size
+
+
+def test_size_passes_when_nothing_exceeded():
+    result = gates.check_size({"mode": "stage", "lines": 10, "exceeded": []}, "stage")
+
+    assert result.name == gates.GATE_SIZE
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+
+
+def test_size_is_friction_in_stage_mode():
+    result = gates.check_size({"mode": "stage", "lines": 900, "exceeded": ["lines"]}, "stage")
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+    assert "lines" in result.reasons[0]
+
+
+def test_size_fails_in_direct_mode():
+    result = gates.check_size({"mode": "direct", "change_files": 9, "exceeded": ["change_files"]}, "direct")
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert "change_files" in result.reasons[0]
+
+
+def test_size_keeps_the_measured_figures():
+    measured = {"mode": "stage", "lines": 900, "files": 2, "exceeded": ["lines"]}
+
+    result = gates.check_size(measured, "stage")
+
+    assert result.data == measured
+
+
+# ---------------------------------------------------------------- record_gate
+
+
+class FakeTrace:
+    def __init__(self):
+        self.calls = []
+
+    def gate(self, **kwargs):
+        self.calls.append(kwargs)
+
+
+def make_result(outcome, reasons=()):
+    return gates.GateResult(name="tdd", outcome=outcome, reasons=tuple(reasons), checked="rango", data={"n": 1})
+
+
+def test_record_gate_pass_has_no_reason():
+    trace = FakeTrace()
+
+    gates.record_gate(trace, make_result(gates.OUTCOME_PASS), 1, 2)
+
+    call = trace.calls[0]
+    assert call["name"] == "tdd"
+    assert call["passed"] is True
+    assert call["reason"] is None
+    assert call["checked"] == "rango"
+    assert call["data"] == {"n": 1}
+    assert call["stage"] == 1
+    assert call["iteration"] == 2
+
+
+def test_record_gate_friction_passes_with_joined_reasons():
+    trace = FakeTrace()
+
+    gates.record_gate(trace, make_result(gates.OUTCOME_FRICTION, ["uno", "dos"]), None, None)
+
+    call = trace.calls[0]
+    assert call["passed"] is True
+    assert call["reason"] == gates.REASON_SEPARATOR.join(["uno", "dos"])
+    assert call["stage"] is None
+
+
+@pytest.mark.parametrize("outcome", [gates.OUTCOME_RETURN, gates.OUTCOME_FAIL])
+def test_record_gate_return_and_fail_do_not_pass(outcome):
+    trace = FakeTrace()
+
+    gates.record_gate(trace, make_result(outcome, ["motivo"]), 1, 1)
+
+    assert trace.calls[0]["passed"] is False
+    assert trace.calls[0]["reason"] == "motivo"
+
+
+def test_gate_result_is_immutable():
+    result = make_result(gates.OUTCOME_PASS)
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.outcome = gates.OUTCOME_FAIL
