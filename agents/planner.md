@@ -24,7 +24,7 @@ Los textos del plan (`title`, `goal`, `summary`, notas, casos, criterios) van en
 
 # El contrato: `schemas/plan.schema.json`
 
-El plan debe cumplir `schemas/plan.schema.json` (léelo: es la fuente única y trae la descripción de cada campo). Todas las claves son obligatorias; no agregues otras. El validador `schema_check.py` lo comprueba y además aplica tres reglas que el esquema no expresa. El coordinador te entrega en el encargo las **rutas absolutas** del esquema y del validador (en la fábrica el plugin está montado en `/factory`): úsalas tal cual. Esos archivos son del plugin y no existen en el proyecto donde trabajas.
+El plan debe cumplir `schemas/plan.schema.json` (léelo: es la fuente única y trae la descripción de cada campo). Todas las claves son obligatorias; no agregues otras. El validador `schema_check.py` lo comprueba y además aplica tres reglas que el esquema no expresa. El coordinador te entrega en el encargo las **rutas absolutas** del esquema y del validador (en la fábrica el plugin está montado en `/factory`): úsalas tal cual. Si el encargo no trae la ruta del esquema, `Read` no expande variables: resuélvela con `Bash` (`echo "${CLAUDE_PLUGIN_ROOT}"`) y léelo desde `${CLAUDE_PLUGIN_ROOT}/schemas/plan.schema.json`. Esos archivos son del plugin y no existen en el proyecto donde trabajas.
 
 - con `tests.tdd` verdadero hace falta al menos un caso en `tests.cases`;
 - `docs` trae cambios o un motivo (`no_change_reason`), nunca los dos ni ninguno;
