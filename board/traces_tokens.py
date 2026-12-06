@@ -17,10 +17,14 @@ offset, so a long main transcript is only read once.
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 ASSISTANT_TYPE = "assistant"
+USER_TYPE = "user"
 TOOL_USE_BLOCK = "tool_use"
+TOOL_RESULT_BLOCK = "tool_result"
+TEXT_BLOCK = "text"
+TEXT_SEPARATOR = "\n"
 META_SUFFIX = ".meta.json"
 TRANSCRIPT_SUFFIX = ".jsonl"
 NEWLINE = b"\n"
@@ -170,6 +174,73 @@ def read_usage(path: str, offset: int = 0, include_sidechain: bool = False) -> U
     summary.tool_use_ids = list(tool_use_ids)
     summary.tool_uses = len(tool_use_ids)
     return summary
+
+
+def _result_text(content: Any) -> str:
+    """Return the text of a ``tool_result`` content: a string, or the joined text blocks of a list."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = [
+        block["text"]
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == TEXT_BLOCK
+        and isinstance(block.get("text"), str)
+    ]
+    return TEXT_SEPARATOR.join(parts)
+
+
+def _error_results(entry: Dict[str, Any]) -> Dict[str, str]:
+    """Return the text of every ``tool_result`` flagged as an error in a ``user`` entry, by id."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if entry.get("type") != USER_TYPE or not isinstance(content, list):
+        return {}
+    errors = {}
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != TOOL_RESULT_BLOCK:
+            continue
+        tool_use_id = _text(block.get("tool_use_id"))
+        if tool_use_id is not None and block.get("is_error") is True:
+            errors[tool_use_id] = _result_text(block.get("content"))
+    return errors
+
+
+def read_tool_errors(path: str, tool_use_ids: Sequence[str]) -> Dict[str, str]:
+    """Find the error results of some tool calls in a transcript.
+
+    A call blocked by a ``PreToolUse`` hook never reaches ``PostToolUse``, but the
+    transcript still carries its ``tool_result`` with ``is_error`` and the hook message.
+    The file is read line by line and the reading stops once every id is found.
+
+    Args:
+        path: Transcript JSONL file.
+        tool_use_ids: Ids of the calls to look for; none means the file is not opened.
+
+    Returns:
+        The raw (not redacted) error text by id, only for ids with an error result. A
+        missing or unreadable file, broken lines and unknown shapes are skipped.
+    """
+    wanted = set(tool_use_ids)
+    found: Dict[str, str] = {}
+    if not wanted:
+        return found
+    try:
+        with open(path, READ_MODE) as handle:
+            for raw in handle:
+                entry = _parse_line(raw)
+                if entry is None:
+                    continue
+                for tool_use_id, text in _error_results(entry).items():
+                    if tool_use_id in wanted:
+                        found.setdefault(tool_use_id, text)
+                if len(found) == len(wanted):
+                    break
+    except OSError:
+        return found
+    return found
 
 
 def read_agent_meta(path: str) -> Optional[AgentMeta]:

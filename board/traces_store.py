@@ -16,7 +16,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 HARNESS_DIR_NAME = ".harness"
 DB_FILE_NAME = "traces.db"
@@ -32,6 +32,7 @@ UTC_OFFSET_SUFFIX = "+00:00"
 
 KIND_PROMPT = "prompt"
 KIND_TURN_END = "turn_end"
+KIND_TOOL_DENIED = "tool_denied"
 ORCHESTRATOR_TYPE = "orchestrator"
 
 STATUS_RUNNING = "running"
@@ -465,6 +466,24 @@ def finish_tool_call(
             status, ended_at,
         ),
     )
+
+
+def open_tool_calls(conn: sqlite3.Connection, agent_id: str) -> List[Tuple[str, Optional[str]]]:
+    """List the tool calls of an agent that are still running, in the order they started.
+
+    Args:
+        conn: Open store connection.
+        agent_id: Agent whose calls are listed.
+
+    Returns:
+        ``(tool_use_id, tool_name)`` pairs of the calls without a result.
+    """
+    rows = conn.execute(
+        "SELECT tool_use_id, tool_name FROM tool_calls WHERE agent_id = ? AND status = ? "
+        "ORDER BY id",
+        (agent_id, STATUS_RUNNING),
+    ).fetchall()
+    return [(row[0], row[1]) for row in rows]
 
 
 def _chunks(items: Sequence[str]) -> Iterable[Sequence[str]]:

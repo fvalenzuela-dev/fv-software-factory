@@ -377,6 +377,41 @@ def store_agent_transcript(conn: Any, agent_id: str, transcript_path: str) -> in
     return usage.tool_uses
 
 
+def close_denied_calls(conn: Any, session_id: str, agent_id: str, transcript_path: str) -> None:
+    """Close the calls of an agent that never got a result because a hook blocked them.
+
+    A ``PreToolUse`` hook that blocks a call prevents ``PostToolUse`` and
+    ``PostToolUseFailure``, so the call stays ``running``. The transcript still holds its
+    ``tool_result`` with ``is_error``. Each open call found there is closed as ``error`` with
+    the hook message (redacted and trimmed) and a ``tool_denied`` event is recorded. Open
+    calls without an error result stay open. The transcript is read only when the agent
+    has open calls.
+
+    Args:
+        conn: Open store connection.
+        session_id: Session of the agent.
+        agent_id: Agent whose open calls are closed.
+        transcript_path: Transcript that holds the results of those calls.
+    """
+    import traces_tokens
+
+    open_calls = traces_store.open_tool_calls(conn, agent_id)
+    if not open_calls:
+        return
+    errors = traces_tokens.read_tool_errors(transcript_path, [call[0] for call in open_calls])
+    for tool_use_id, tool_name in open_calls:
+        if tool_use_id not in errors:
+            continue
+        traces_store.finish_tool_call(
+            conn, tool_use_id, status=traces_store.STATUS_ERROR, ended_at=traces_store.utc_now_iso(),
+            result_snippet=traces_redact.redact_text(errors[tool_use_id], traces_redact.RESULT_LIMIT),
+        )
+        record_event(
+            conn, traces_store.KIND_TOOL_DENIED, session_id, agent_id, tool_name=tool_name,
+            reason=traces_redact.redact_text(errors[tool_use_id], traces_redact.INPUT_LIMIT),
+        )
+
+
 def handle_subagent_stop(conn: Any, payload: Payload, root: str) -> None:
     """Close a sub-agent, read its tokens from its transcript and claim its tool calls."""
     session_id = ensure_session(conn, payload, root)
@@ -388,7 +423,10 @@ def handle_subagent_stop(conn: Any, payload: Payload, root: str) -> None:
         ended_at=traces_store.utc_now_iso(),
     )
     transcript_path = text_field(payload, "agent_transcript_path")
-    tool_uses = store_agent_transcript(conn, agent_id, transcript_path) if transcript_path else None
+    tool_uses = None
+    if transcript_path:
+        tool_uses = store_agent_transcript(conn, agent_id, transcript_path)
+        close_denied_calls(conn, session_id, agent_id, transcript_path)
     record_event(
         conn, KIND_SUBAGENT_STOP, session_id, agent_id,
         agent_type=text_field(payload, "agent_type"), tool_uses=tool_uses,
@@ -438,9 +476,11 @@ def handle_stop(conn: Any, payload: Payload, root: str) -> None:
     if session_id is None:
         return
     transcript_path = text_field(payload, "transcript_path")
+    main_id = traces_store.main_agent_id(session_id)
     if transcript_path:
         add_main_usage(conn, session_id, transcript_path)
-    record_event(conn, traces_store.KIND_TURN_END, session_id, traces_store.main_agent_id(session_id))
+        close_denied_calls(conn, session_id, main_id, transcript_path)
+    record_event(conn, traces_store.KIND_TURN_END, session_id, main_id)
 
 
 def handle_session_end(conn: Any, payload: Payload, root: str) -> None:
