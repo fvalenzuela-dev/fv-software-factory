@@ -329,6 +329,14 @@ def test_batch_wording_only_appears_in_the_historic_templates():
     assert lines == ['const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";']
 
 
+def test_session_group_label_does_not_mention_waits_or_a_person():
+    match = re.search(r'const TEXT_GROUP_SESSION = "([^"]*)";', read_traces())
+
+    assert match is not None
+    assert "espera" not in match.group(1).lower()
+    assert "persona" not in match.group(1).lower()
+
+
 def mentions_word(word, text):
     """Return whether ``text`` uses ``word`` alone, in capitals or glued to other camelCase words.
 
