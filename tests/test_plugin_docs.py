@@ -102,8 +102,16 @@ PLANNER_FILE = "agents/planner.md"
 PLAN_SCHEMA_FILE = "schemas/plan.schema.json"
 PLAN_SCHEMA_KEY = "stage"
 JSON_BLOCK_PATTERN = re.compile(r"```json\n(.*?)\n```", re.DOTALL)
-PLANNER_FORBIDDEN_PHRASES = ["Etapa 2", "Bitácora", "plantilla del plan"]
+PLANNER_FORBIDDEN_PHRASES = ["Etapa 2", "Bitácora", "plantilla del plan", "Lista para aprobar cuando"]
 PLANNER_REQUIRED_PHRASES = [PLAN_SCHEMA_FILE, "blockers", "una sola línea", "schema_check.py"]
+PLANNER_RELATIVE_VALIDATOR_PATTERN = re.compile(r"(?<![\w/}])board/schema_check\.py")
+PLANNER_PLUGIN_ROOT_PHRASES = [
+    '"${CLAUDE_PLUGIN_ROOT}/schemas/plan.schema.json"',
+    '"${CLAUDE_PLUGIN_ROOT}/board/schema_check.py"',
+]
+PLANNER_MISSING_VALIDATOR_PHRASE = "no se encuentra"
+TEST_REVIEWER_FILE = "agents/test-reviewer.md"
+RETIRED_LEDGER_WORD = "bitácora"
 PLANNER_REQUIRED_TOOLS = ["Write", "Bash"]
 PLANNER_REQUIRED_SKILLS = ["coding-standards", "testing-standards"]
 PLAN_READERS = ["agents/implementer.md", "agents/reviewer.md", "agents/test-reviewer.md"]
@@ -509,3 +517,23 @@ def test_plan_path_is_documented_with_the_json_extension(relative):
 
     assert PLAN_MD_PATH not in text
     assert PLAN_JSON_PATH in text
+
+
+def test_planner_does_not_run_the_validator_with_a_path_of_this_repo():
+    text = read_repo_file(PLANNER_FILE)
+
+    assert PLANNER_RELATIVE_VALIDATOR_PATTERN.findall(text) == []
+
+
+def test_planner_falls_back_to_the_plugin_root_for_the_validator_and_the_schema():
+    text = read_repo_file(PLANNER_FILE)
+
+    assert [phrase for phrase in PLANNER_PLUGIN_ROOT_PHRASES if phrase not in text] == []
+
+
+def test_planner_says_what_to_do_when_the_validator_is_not_found():
+    assert PLANNER_MISSING_VALIDATOR_PHRASE in read_repo_file(PLANNER_FILE)
+
+
+def test_test_reviewer_does_not_read_the_reference_coverage_from_a_ledger():
+    assert RETIRED_LEDGER_WORD not in read_repo_file(TEST_REVIEWER_FILE).lower()
