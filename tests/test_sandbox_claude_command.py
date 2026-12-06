@@ -259,3 +259,132 @@ def test_parse_result_rejects_non_object_output(raw):
 def test_parse_result_rejects_json_without_session_id():
     with pytest.raises(ValueError, match="session_id"):
         claude_command.parse_result(output_without("session_id"))
+
+
+MODEL_A = "claude-opus-test"
+MODEL_B = "claude-haiku-test"
+
+
+def model_entry(**overrides: Any) -> Dict[str, Any]:
+    """Return a ``modelUsage`` entry with every counter, optionally overridden."""
+    entry: Dict[str, Any] = {
+        "inputTokens": 10,
+        "outputTokens": 20,
+        "cacheReadInputTokens": 30,
+        "cacheCreationInputTokens": 40,
+        "costUSD": 0.5,
+    }
+    entry.update(overrides)
+    return entry
+
+
+def output_with_model_usage(model_usage: Any) -> str:
+    return json.dumps({**FULL_OUTPUT, "modelUsage": model_usage})
+
+
+def test_parse_result_reads_model_usage_of_one_model():
+    result = claude_command.parse_result(
+        output_with_model_usage({MODEL_A: model_entry()})
+    )
+
+    assert result.model_usage == (
+        claude_command.ModelUsage(
+            model=MODEL_A,
+            input_tokens=10,
+            output_tokens=20,
+            cache_read_tokens=30,
+            cache_write_tokens=40,
+            cost_usd=0.5,
+        ),
+    )
+    assert result.model == MODEL_A
+
+
+def test_parse_result_main_model_is_the_most_expensive_and_usage_sorted_by_name():
+    usage = {
+        MODEL_A: model_entry(costUSD=0.40),
+        MODEL_B: model_entry(costUSD=0.01),
+    }
+
+    result = claude_command.parse_result(output_with_model_usage(usage))
+
+    assert result.model == MODEL_A
+    assert [item.model for item in result.model_usage] == [MODEL_B, MODEL_A]
+
+
+def test_parse_result_cost_tie_picks_first_model_alphabetically():
+    usage = {
+        MODEL_A: model_entry(costUSD=0.2),
+        MODEL_B: model_entry(costUSD=0.2),
+    }
+
+    result = claude_command.parse_result(output_with_model_usage(usage))
+
+    assert result.model == MODEL_B
+
+
+def test_parse_result_without_model_usage_has_empty_tuple_and_no_model():
+    result = claude_command.parse_result(output_without("modelUsage"))
+
+    assert result.model_usage == ()
+    assert result.model is None
+    assert result.session_id == "sess-123"
+
+
+@pytest.mark.parametrize("value", [[1], "text", None, 5])
+def test_parse_result_model_usage_that_is_not_an_object_is_empty(value):
+    result = claude_command.parse_result(output_with_model_usage(value))
+
+    assert result.model_usage == ()
+    assert result.model is None
+
+
+def test_parse_result_empty_model_usage_object_has_no_model():
+    result = claude_command.parse_result(output_with_model_usage({}))
+
+    assert result.model_usage == ()
+    assert result.model is None
+
+
+def test_parse_result_ignores_model_entries_that_are_not_objects():
+    usage = {MODEL_A: model_entry(), MODEL_B: "broken"}
+
+    result = claude_command.parse_result(output_with_model_usage(usage))
+
+    assert [item.model for item in result.model_usage] == [MODEL_A]
+
+
+@pytest.mark.parametrize("bad", ["12", True, None])
+def test_parse_result_bad_counter_becomes_none_and_others_are_kept(bad):
+    usage = {MODEL_A: model_entry(inputTokens=bad, costUSD=bad)}
+
+    item = claude_command.parse_result(output_with_model_usage(usage)).model_usage[0]
+
+    assert item.input_tokens is None
+    assert item.cost_usd is None
+    assert item.output_tokens == 20
+    assert item.cache_read_tokens == 30
+    assert item.cache_write_tokens == 40
+
+
+def test_parse_result_missing_counter_becomes_none():
+    entry = model_entry()
+    del entry["cacheReadInputTokens"]
+
+    item = claude_command.parse_result(
+        output_with_model_usage({MODEL_A: entry})
+    ).model_usage[0]
+
+    assert item.cache_read_tokens is None
+    assert item.input_tokens == 10
+
+
+def test_parse_result_model_without_cost_never_wins_over_one_with_cost():
+    usage = {
+        MODEL_A: model_entry(costUSD=None),
+        MODEL_B: model_entry(costUSD=0.01),
+    }
+
+    result = claude_command.parse_result(output_with_model_usage(usage))
+
+    assert result.model == MODEL_B
