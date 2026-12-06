@@ -2,12 +2,14 @@
 
 import copy
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+import board
 import schema_check
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -689,3 +691,20 @@ def test_check_plan_and_validate_check_the_schema_only_once(monkeypatch, schema,
     schema_check.validate(schema, plan)
 
     assert top_level_calls(calls) == 2
+
+
+def test_stage_files_limit_in_the_schema_matches_the_board_limit(schema):
+    schema_limit = schema["properties"]["stage"]["properties"]["files"]["maxItems"]
+
+    assert schema_limit == board.MAX_STAGE_FILES
+
+
+def test_script_guard_runs_main_and_exits_with_its_code(monkeypatch):
+    monkeypatch.setattr(
+        sys, "argv", [str(SCRIPT_PATH), "--schema", str(SCHEMA_PATH), "--file", str(VALID_PLAN_PATH)]
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        runpy.run_path(str(SCRIPT_PATH), run_name="__main__")
+
+    assert raised.value.code == EXIT_OK
