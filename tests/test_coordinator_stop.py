@@ -358,3 +358,125 @@ def test_the_default_trace_leaves_a_gate_event_in_traces_db(tmp_path):
     assert gates[0]["detail"]["gate"] == "external_stop"
     assert gates[0]["detail"]["reason"] == "cortada desde fuera"
     assert gates[0]["detail"]["data"]["agent_signaled"] is True
+
+
+# Characterization tests added after the mutation run: the exact Spanish texts and the grace period.
+
+HINT = "No se cortó nada. Corte la corrida a mano deteniendo el contenedor (docker stop)."
+
+
+def test_the_messages_of_a_cut_with_a_live_coordinator_are_exact(tmp_path, capsys):
+    write_pids(tmp_path, json.dumps(valid_data()))
+
+    assert Harness(tmp_path).run() == OK_CODE
+
+    out, err = capsys.readouterr()
+    assert out == (
+        "Marca de parada escrita.\n"
+        "Se envió la señal de corte al grupo del agente.\n"
+        "El coordinador sigue vivo y cerrará la corrida al ver la marca.\n"
+    )
+    assert err == ""
+
+
+def test_the_messages_of_a_cut_with_a_dead_coordinator_and_an_open_job_are_exact(tmp_path, capsys):
+    harness = dead_coordinator_harness(tmp_path, None)
+
+    assert harness.run() == OK_CODE
+
+    assert capsys.readouterr().out == (
+        "Marca de parada escrita.\n"
+        "Se envió la señal de corte al grupo del agente.\n"
+        "El coordinador ya no está vivo.\n"
+        "El trabajo se cerró como 'stopped'.\n"
+    )
+
+
+def test_the_messages_without_agent_and_with_a_closed_job_are_exact(tmp_path, capsys):
+    data = valid_data()
+    data["agent"] = None
+    write_pids(tmp_path, json.dumps(data))
+    write_board(tmp_path, "approved")
+
+    assert Harness(tmp_path, procs={}).run() == OK_CODE
+
+    assert capsys.readouterr().out == (
+        "Marca de parada escrita.\n"
+        "No se envió ninguna señal: no hay un agente verificado en curso.\n"
+        "El coordinador ya no está vivo.\n"
+        "El trabajo no se cerró: no está abierto o no se pudo leer el tablero.\n"
+    )
+
+
+def test_the_no_run_message_is_exact(tmp_path, capsys):
+    assert Harness(tmp_path).run() == NO_RUN_CODE
+
+    assert capsys.readouterr().err == "No hay una corrida en curso para este trabajo.\n"
+
+
+def test_the_unreadable_pids_message_names_the_file_and_the_manual_cut(tmp_path, capsys):
+    write_pids(tmp_path, "{")
+
+    assert Harness(tmp_path).run() == USAGE_CODE
+
+    err = capsys.readouterr().err
+    assert err.startswith("No se pudo leer pids.json: ")
+    assert err.endswith(". " + HINT + "\n")
+
+
+def test_the_usage_messages_are_in_spanish(tmp_path, capsys):
+    missing = str(tmp_path / "nope")
+    Harness(tmp_path).run("--repo", missing, "--id", JOB)
+    Harness(tmp_path).run("--repo", str(tmp_path), "--id", "a b")
+
+    err = capsys.readouterr().err.splitlines()
+    assert err[0] == "La carpeta del repositorio no existe: " + missing
+    assert err[1].startswith("Identificador de trabajo inválido: ")
+
+
+def test_a_missing_repo_option_exits_with_2(tmp_path, capsys):
+    assert Harness(tmp_path).run("--id", JOB) == USAGE_CODE
+    assert "--repo" in capsys.readouterr().err
+
+
+def test_the_help_describes_the_command_and_its_options(capsys):
+    with pytest.raises(SystemExit) as caught:
+        stop.main(["--help"])
+
+    out = capsys.readouterr().out
+    assert caught.value.code == OK_CODE
+    assert "usage: stop.py" in out
+    assert "Corta una corrida de la fábrica desde fuera." in out
+    assert "Carpeta del repositorio de la corrida." in out
+    assert "Identificador del trabajo." in out
+
+
+def test_the_write_and_close_error_messages_are_prefixed(tmp_path, capsys):
+    write_pids(tmp_path, json.dumps(valid_data()))
+    os.makedirs(mark_path(tmp_path))
+    Harness(tmp_path).run()
+    first = capsys.readouterr().err
+    os.rmdir(mark_path(tmp_path))
+    write_board(tmp_path, None)
+    error = board_client.BoardCallError("close", 2, False, "board exploded")
+    Harness(tmp_path, procs={AGENT_PID: AGENT_ENTRY}, client_error=error).run()
+    second = capsys.readouterr().err
+
+    assert first.startswith("No se pudo escribir la marca de parada: ")
+    assert second.startswith("No se pudo cerrar el trabajo: ")
+
+
+def test_the_gate_checks_the_registry_and_the_mark_and_the_grace_is_five_seconds(tmp_path):
+    write_pids(tmp_path, json.dumps(valid_data()))
+    harness = Harness(tmp_path)
+
+    harness.run()
+
+    assert harness.trace.gates[0]["checked"] == "pids.json y stop.json de la corrida"
+    assert ("wait", 5.0) in harness.fake.calls
+
+
+def test_the_exit_codes_and_the_script_bootstrap_are_the_documented_ones():
+    assert (stop.EXIT_OK, stop.EXIT_ERROR, stop.EXIT_NO_RUN) == (0, 2, 3)
+    assert stop.COORDINATOR_DIR == os.path.dirname(os.path.abspath(stop.__file__))
+    assert stop.ROOT_DIR == os.path.dirname(stop.COORDINATOR_DIR)
