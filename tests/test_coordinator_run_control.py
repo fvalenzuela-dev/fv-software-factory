@@ -1,6 +1,7 @@
 """Unit tests for ``coordinator/run_control.py``: a fake operating system, ``tmp_path`` files and
 local ``python`` children; no signal is ever sent to a process this module did not launch."""
 
+import dataclasses
 import json
 import os
 import signal
@@ -987,3 +988,52 @@ def test_the_documented_limits_have_their_exact_values():
     assert run_control.MAX_PID == 4194304
     assert run_control.MAX_PIDS_BYTES == 65536
     assert run_control.STAT_START_FIELD_INDEX == 19
+
+
+# Revision 2: characterization of behavior the code already has (no red phase possible).
+
+
+def _deny(pid):
+    raise PermissionError(pid)
+
+
+def test_process_alive_treats_a_leader_it_may_not_inspect_as_existing():
+    fake = FakeOS({COORDINATOR_PID: (1, 1, COORDINATOR_START)})
+    probe = dataclasses.replace(fake.probe(), getpgid=_deny)
+
+    assert run_control.process_alive(probe, COORDINATOR_PID, COORDINATOR_START) is True
+
+
+def test_stop_agent_group_does_not_kill_a_leader_it_may_not_inspect_after_sigterm():
+    fake = agent_os()
+    state = {"denied": False}
+
+    def getpgid(pid):
+        if state["denied"]:
+            raise PermissionError(pid)
+        return fake.getpgid(pid)
+
+    fake.on_term = lambda system: state.update(denied=True)
+    probe = dataclasses.replace(fake.probe(), getpgid=getpgid)
+
+    assert run_control.stop_agent_group(probe, make_record(), GRACE_S, fake.wait) is True
+
+    assert fake.signals == [(AGENT_PID, signal.SIGTERM)]
+
+
+def test_run_control_guards_each_state_field_on_its_own(tmp_path):
+    control = make_control(tmp_path)
+    control.begin()
+    with open(os.path.join(job_folder(tmp_path), "stop.json"), "w", encoding="utf-8") as handle:
+        handle.write("{}")
+    control._token = None
+
+    assert control.stop_requested() is False
+
+    control = make_control(tmp_path)
+    control.begin()
+    control._dir = None
+
+    assert control.stop_requested() is False
+    control.on_start("implementer")(AGENT_PID)
+    assert control.registration_failed is True
