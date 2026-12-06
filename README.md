@@ -52,7 +52,7 @@ harness/
 ├── commands/              # Slash commands
 ├── board/                 # board.py (estado de trabajos), backlog.py (cola de trabajo; sin comando propio hasta la Fase 3), schema_check.py (validador del plan y del pedido), dashboard.html (tablero), traces.js y stats.js (pestañas "Trazas" y "Estadísticas"), trace_server.py (servidor local del tablero) y los `traces_*.py` (base de trazas, consultas y estadísticas)
 ├── schemas/               # plan.schema.json (contrato del plan de una etapa) y request.schema.json (contrato del pedido); los valida board/schema_check.py
-├── coordinator/           # Fase 2: runner de procesos (grupo, timeout, PID), carga del pedido (valida y deriva id, rama, camino y topes) y lanzamiento de agentes con `claude -p`, con su costo y modelo, tabla de precios de respaldo y medidor de gasto y tiempo de la corrida, cliente de `board.py` y registro de fases, compuertas, agentes y costos en `traces.db`
+├── coordinator/           # Fase 2: runner de procesos (grupo, timeout, PID), carga del pedido (valida y deriva id, rama, camino y topes) y lanzamiento de agentes con `claude -p`, con su costo y modelo, tabla de precios de respaldo y medidor de gasto y tiempo de la corrida, cliente de `board.py`, registro de fases, compuertas, agentes y costos en `traces.db`, registro del agente en curso y `stop.py` para cortar una corrida desde fuera
 ├── sandbox/               # Fase 0: contenedor Docker, cortafuegos, rescate de traces.db y los experimentos E1 a E12
 ├── docs/                  # sandbox.md (decisiones y experimentos del contenedor)
 ├── AGENTS.md
@@ -68,6 +68,8 @@ Requisito: `python3` (3.9 o superior) disponible en el `PATH`.
 ## Sandbox (Fase 0)
 
 La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`. La imagen se construye con `docker build -t fabrica-sandbox sandbox/`. Los experimentos (E1 a E12) se corren en su propia terminal, con `CLAUDE_CODE_OAUTH_TOKEN` exportado (y `GH_TOKEN` si se corre E9, que abre un PR real en el repo de juguete) y un clon del repo de juguete: `python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7] [--viewer-port 8765]`; los resultados quedan en `.harness/sandbox/<id>/results.json` y toda corrida termina rescatando `traces.db` (detalle en `docs/sandbox.md`, "Cómo correr los experimentos"). Pendiente: repetir E3 (hooks de seguridad) en una corrida real, ahora que `capture_trace` registra las denegaciones (Fase 1). Estado final de la fase: 9 de 12 experimentos pasaron, E3 quedó parcial (bloqueo con evidencia fuerte, no concluyente) y E6 y E9 fallaron con hallazgos que pasan a las Fases 1 a 3; los resultados, la medición y los topes propuestos están en `docs/sandbox.md`.
+
+Para cortar una corrida colgada desde fuera, donde corre el coordinador (en el contenedor, con `docker exec`): `python3 coordinator/stop.py --repo <ruta> --id <id>`. Escribe una marca de parada, corta solo el grupo de procesos del agente de esa corrida y nunca toca otro proceso; sale con `0` si pidió el corte, `2` ante un error y `3` si no hay una corrida en curso.
 
 ## Instalación
 

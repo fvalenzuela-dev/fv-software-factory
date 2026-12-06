@@ -49,22 +49,30 @@ class ProcessOutcome:
 ProcessRunner = Callable[..., ProcessOutcome]
 
 
-def _signal_group(pgid: int, sig: int) -> None:
-    """Send ``sig`` to a process group, ignoring a group that is already gone."""
+def signal_group(
+    pgid: int, sig: int, killpg: Callable[[int, int], None] = os.killpg
+) -> None:
+    """Send ``sig`` to a process group, ignoring a group that is already gone.
+
+    Args:
+        pgid: Process group id.
+        sig: Signal number.
+        killpg: Function that sends the signal; ``os.killpg`` unless a caller injects another.
+    """
     try:
-        os.killpg(pgid, sig)
+        killpg(pgid, sig)
     except ProcessLookupError:
         pass
 
 
 def _stop_group(process: "subprocess.Popen[str]", kill_grace_s: float) -> None:
     """Stop the process group of ``process``: ``SIGTERM``, grace, ``SIGKILL``."""
-    _signal_group(process.pid, signal.SIGTERM)
+    signal_group(process.pid, signal.SIGTERM)
     try:
         process.wait(timeout=kill_grace_s)
     except subprocess.TimeoutExpired:
         pass
-    _signal_group(process.pid, signal.SIGKILL)
+    signal_group(process.pid, signal.SIGKILL)
 
 
 def _collect_after_kill(
