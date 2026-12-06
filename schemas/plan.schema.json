@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Plan de una etapa",
-  "description": "Contrato del plan que escribe el planner. Claves en inglés; los textos van en español. Lo valida board/schema_check.py, que además aplica reglas cruzadas: con tests.tdd verdadero hace falta al menos un caso, docs trae cambios o un motivo (nunca los dos ni ninguno) y tests.load es obligatorio si tests.types incluye load.",
+  "description": "Contrato del plan que escribe el planner. Claves en inglés; los textos van en español. Lo valida board/schema_check.py, que además aplica reglas cruzadas: con tests.tdd verdadero hace falta al menos un caso, docs trae cambios o un motivo (nunca los dos ni ninguno), tests.load es obligatorio si tests.types incluye load, tests.critical verdadero exige mutation en tests.types y tests.load con umbrales exige load en tests.types.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "id", "branch", "title", "goal", "context", "blockers", "stage", "risks", "out_of_scope"],

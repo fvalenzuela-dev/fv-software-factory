@@ -101,10 +101,14 @@ PLAN_TDD = "tdd"
 PLAN_CASES = "cases"
 PLAN_TYPES = "types"
 PLAN_LOAD = "load"
+PLAN_CRITICAL = "critical"
+PLAN_MUTATION = "mutation"
 TDD_NEEDS_CASES_MESSAGE = "{path}: con tdd verdadero hace falta al menos un caso"
 DOCS_BOTH_MESSAGE = "{path}: debe traer cambios o un motivo (no_change_reason), no los dos"
 DOCS_NONE_MESSAGE = "{path}: debe traer cambios o un motivo (no_change_reason), no ninguno"
 LOAD_REQUIRED_MESSAGE = "{path}: es obligatorio si types incluye load"
+CRITICAL_NEEDS_MUTATION_MESSAGE = "{path}: debe incluir mutation si critical es verdadero"
+LOAD_NEEDS_TYPE_MESSAGE = "{path}: debe incluir load si load trae umbrales"
 
 READ_ERROR_MESSAGE = "{file}: no se pudo leer el archivo ({detail})"
 INVALID_JSON_MESSAGE = "{file}: no es JSON válido ({detail})"
@@ -381,7 +385,8 @@ def check_plan_rules(plan: Any) -> List[str]:
 
     Returns:
         One message per broken rule: TDD without cases, docs with both or neither of
-        changes and reason, and a ``load`` test type without load settings.
+        changes and reason, a ``load`` test type without load settings, a critical plan
+        without the ``mutation`` test type, and load settings without the ``load`` type.
     """
     errors = []
     tests_path = child_path(PLAN_STAGE, PLAN_TESTS)
@@ -401,6 +406,12 @@ def check_plan_rules(plan: Any) -> List[str]:
     types = get_path(tests, PLAN_TYPES)
     if isinstance(types, list) and PLAN_LOAD in types and get_path(tests, PLAN_LOAD) is None:
         errors.append(LOAD_REQUIRED_MESSAGE.format(path=child_path(tests_path, PLAN_LOAD)))
+    types_path = child_path(tests_path, PLAN_TYPES)
+    if isinstance(types, list):
+        if get_path(tests, PLAN_CRITICAL) is True and PLAN_MUTATION not in types:
+            errors.append(CRITICAL_NEEDS_MUTATION_MESSAGE.format(path=types_path))
+        if get_path(tests, PLAN_LOAD) is not None and PLAN_LOAD not in types:
+            errors.append(LOAD_NEEDS_TYPE_MESSAGE.format(path=types_path))
     return errors
 
 

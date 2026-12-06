@@ -5,6 +5,7 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 ## [Sin publicar]
 
 ### Agregado
+- Fase 2 (`validador-y-diff-check`): `schema_check.py` suma dos reglas cruzadas (`tests.critical` verdadero exige `mutation` en `tests.types` y `tests.load` con umbrales exige `load`), y `diff-check --mode stage` no cuenta los archivos borrados en `files` (sí sus líneas en `lines`) y agrega `deleted_files`; `--mode direct` no cambia.
 - Fase 1 (E9): `tests/test_plugin_docs.py` verifica que `siguiente` y `statusline` no existen ni se citan, que `commands/tablero.md` habla de corridas de la fábrica sin ejecutar `--bind` y que `pytest.ini` no incluye `statusline`.
 - Fase 1: `docs/sandbox.md` (E6) deja anotado lo que la Fase 2 debe probar: `--json-schema schemas/plan.schema.json` con `--agent harness:planner` y, si no llega `structured_output`, la herramienta `StructuredOutput` habilitada; mientras tanto el plan es un archivo. Pruebas de `agents/planner.md` (ejemplo válido contra el esquema, claves del esquema nombradas, frontmatter) en `tests/test_plugin_docs.py`.
 - Fase 1: `schema_check` informa `type: []` y los límites `minItems`, `maxItems` y `minLength` negativos como forma no soportada, y `check_plan` queda como única entrada pública del validador.

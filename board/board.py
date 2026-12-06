@@ -1206,16 +1206,21 @@ def classify_path(path: str) -> str:
 
 
 def changed_line_counts(root: str, base: str) -> List[Dict[str, Any]]:
-    """Return ``path`` and ``lines`` (added plus deleted) of every file changed in ``<base>..HEAD``.
+    """Return ``path``, ``lines`` (added plus deleted) and ``deleted`` of every file changed in ``<base>..HEAD``.
 
     Renames count as a deletion and an addition; a binary file counts as zero lines.
+    ``deleted`` is true for a file that no longer exists in ``HEAD``.
     """
     output = run_git(root, ["diff", "--numstat", "-z", *DIFF_SAFE_ARGUMENTS, base, "HEAD"])
+    deleted_output = run_git(root, ["diff", "--name-only", "--diff-filter=D", "-z", *DIFF_SAFE_ARGUMENTS, base, "HEAD"])
+    deleted_paths = set(split_nul(deleted_output))
     changes = []
     for entry in split_nul(output):
         added, deleted, path = entry.split(NUMSTAT_FIELD_SEPARATOR, NUMSTAT_FIELD_COUNT - 1)
         counted = NUMSTAT_BINARY_COUNT not in (added, deleted)
-        changes.append({"path": path, "lines": int(added) + int(deleted) if counted else 0})
+        changes.append({
+            "path": path, "lines": int(added) + int(deleted) if counted else 0, "deleted": path in deleted_paths,
+        })
     return changes
 
 
@@ -1228,7 +1233,9 @@ def diff_check(root: str, args: argparse.Namespace) -> None:
     """Print the size of ``<base>..HEAD`` against the thresholds of the direct path or of a stage.
 
     The stage mode does not count test files (``classify_path``) in ``files`` or ``lines``;
-    their lines are reported apart as ``test_lines``. Documentation does count.
+    their lines are reported apart as ``test_lines``. Documentation does count. A deleted
+    change or documentation file adds its lines to ``lines`` but not to ``files``; it is
+    reported in ``deleted_files`` (the direct mode is unchanged).
 
     Read-only: writes no ``board.json``, creates no ``.harness/`` and leaves no trace event.
 
@@ -1243,17 +1250,23 @@ def diff_check(root: str, args: argparse.Namespace) -> None:
     changes = changed_line_counts(root, resolve_commit(root, args.base))
     files_of = {KIND_CHANGE: 0, KIND_TEST: 0, KIND_DOC: 0}
     lines_of = dict(files_of)
+    deleted_of = dict(files_of)
     for change in changes:
         kind = classify_path(change["path"])
         files_of[kind] += 1
         lines_of[kind] += change["lines"]
+        deleted_of[kind] += change["deleted"]
     if mode == MODE_STAGE:
         limits = {"files": MAX_STAGE_FILES, "lines": MAX_STAGE_LINES}
+        deleted_files = deleted_of[KIND_CHANGE] + deleted_of[KIND_DOC]
         measured = {
-            "files": files_of[KIND_CHANGE] + files_of[KIND_DOC],
+            "files": files_of[KIND_CHANGE] + files_of[KIND_DOC] - deleted_files,
             "lines": lines_of[KIND_CHANGE] + lines_of[KIND_DOC],
         }
-        result = {"mode": mode, **measured, "test_lines": lines_of[KIND_TEST], "limits": limits}
+        result = {
+            "mode": mode, **measured, "deleted_files": deleted_files, "test_lines": lines_of[KIND_TEST],
+            "limits": limits,
+        }
     else:
         limits = {
             "change_files": MAX_DIRECT_CHANGE_FILES,
