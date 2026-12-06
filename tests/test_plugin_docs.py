@@ -1,0 +1,297 @@
+"""Structural checks of the plugin: removed pieces stay removed, docs and skills point to existing files."""
+
+import json
+import re
+from pathlib import Path
+from typing import Dict, List
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SKILLS_DIR = REPO_ROOT / "skills"
+FRONTMATTER_PATTERN = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+MARKDOWN_LINK_PATTERN = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
+REPO_PATH_PATTERN = re.compile(r"`((?:agents|skills|commands)/[\w./-]+\.md)`")
+SKILL_CITATION_PATTERN = re.compile(r"(?<![/\w])harness:([\w-]+)")
+CITATION_SOURCES = ["skills/*/SKILL.md", "commands/*.md", "agents/*.md"]
+LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "agents/*.md", "skills/*/SKILL.md", "commands/*.md"]
+PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
+SETTINGS_FILE = "settings.json"
+AGENTS_FILE = "AGENTS.md"
+CHANGELOG_FILE = "CHANGELOG.md"
+EXISTING_SKILLS = ["coding-standards", "testing-standards", "lang-python"]
+
+REMOVED_PATHS = [
+    "agents/orchestrator.md",
+    "agents/architect-howard.md",
+    "skills/full-path",
+    "skills/direct-path",
+    "skills/paused-job",
+    "skills/self-evaluation",
+    "commands/retomar.md",
+    "tests/test_orchestrator_modules.py",
+]
+REMOVED_REFERENCES = [
+    "orchestrator.md",
+    "architect-howard",
+    "harness:full-path",
+    "harness:direct-path",
+    "harness:paused-job",
+    "harness:self-evaluation",
+    "docs/architecture",
+]
+RETIRED_DESCRIPTION_WORDS = ["orquestador", "architect-howard"]
+
+RED_REASONS_TABLE = 'tabla "Razón correcta del rojo"'
+RED_ENUMERATION_PHRASES = ["ImportError", "una aserción o un error que nombre exactamente"]
+RED_REASONS_FILES = ["agents/implementer.md", "agents/test-reviewer.md"]
+OUT_OF_SCOPE_RED_RULE_TOKEN = "SystemExit"
+VERDICT_SECTION_TITLE = "## Contrato de veredicto"
+FENCE_MARKER = "```"
+OBSOLETE_VERDICT_PHRASES = ["### Etapa <N>", "lista de etapas a revisar", "SHA base** de la tanda"]
+OLD_EXECUTION_TITLE = "## Ejecución por tandas"
+CHANGELOG_UNRELEASED_TITLE = "## [Sin publicar]"
+CHANGELOG_SECTION_PATTERN = re.compile(r"^## ", re.MULTILINE)
+CHANGELOG_SUBSECTION_TITLES = ["### Agregado", "### Cambiado"]
+CHANGELOG_SAMPLE_BODY = "\n### Agregado\n- algo\n\n"
+CHANGELOG_SAMPLE_OLD = "## [0.1.0] - 2026-01-01\n### Agregado\n- viejo\n"
+
+
+def read_repo_file(relative: str) -> str:
+    """Return the text of a repo-relative file, failing with a clear message when it is missing.
+
+    Args:
+        relative: Path relative to the repository root.
+
+    Returns:
+        The file content.
+    """
+    path = REPO_ROOT / relative
+    assert path.is_file(), f"missing file: {path}"
+    return path.read_text(encoding="utf-8")
+
+
+def read_skill(name: str) -> str:
+    """Return the text of a skill, failing with a clear message when it does not exist.
+
+    Args:
+        name: Skill folder name.
+
+    Returns:
+        The content of its ``SKILL.md``.
+    """
+    return read_repo_file(f"skills/{name}/SKILL.md")
+
+
+def live_doc_files() -> List[Path]:
+    """Return the agent, skill, command and documentation files that describe the plugin today."""
+    return sorted(path for pattern in LIVE_DOC_SOURCES for path in REPO_ROOT.glob(pattern))
+
+
+def parse_frontmatter(text: str) -> Dict[str, str]:
+    """Parse the flat ``key: value`` frontmatter of a skill.
+
+    Args:
+        text: Full text of the skill file.
+
+    Returns:
+        The frontmatter fields.
+    """
+    match = FRONTMATTER_PATTERN.match(text)
+    assert match, "missing frontmatter"
+    fields = {}
+    for line in match.group(1).splitlines():
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+def missing_references(path: Path, text: str) -> List[str]:
+    """Return the relative links and repo paths cited in ``text`` that do not exist.
+
+    Args:
+        path: File that contains ``text`` (relative links resolve from its folder).
+        text: Text to scan.
+
+    Returns:
+        The targets that do not exist.
+    """
+    links = [(path.parent / target).resolve() for target in MARKDOWN_LINK_PATTERN.findall(text)]
+    repo_paths = [REPO_ROOT / target for target in REPO_PATH_PATTERN.findall(text)]
+    return [str(target) for target in links + repo_paths if not target.exists()]
+
+
+@pytest.mark.parametrize("relative", REMOVED_PATHS)
+def test_removed_piece_does_not_exist(relative):
+    assert not (REPO_ROOT / relative).exists()
+
+
+def test_live_docs_do_not_mention_the_removed_pieces():
+    hits = sorted(
+        f"{path.relative_to(REPO_ROOT)}: {reference}"
+        for path in live_doc_files()
+        for reference in REMOVED_REFERENCES
+        if reference in path.read_text(encoding="utf-8")
+    )
+
+    assert hits == []
+
+
+def test_settings_do_not_launch_an_agent_without_a_file():
+    path = REPO_ROOT / SETTINGS_FILE
+    if not path.exists():
+        return
+    agent = json.loads(path.read_text(encoding="utf-8")).get("agent", "")
+
+    assert (REPO_ROOT / "agents" / f"{agent.split(':')[-1]}.md").is_file()
+
+
+def test_plugin_description_does_not_name_the_removed_agents():
+    description = json.loads(read_repo_file(PLUGIN_MANIFEST))["description"]
+
+    assert [word for word in RETIRED_DESCRIPTION_WORDS if word in description] == []
+
+
+@pytest.mark.parametrize("name", EXISTING_SKILLS)
+def test_skill_frontmatter_has_name_of_its_folder_and_a_description(name):
+    fields = parse_frontmatter(read_skill(name))
+
+    assert fields.get("name") == name
+    assert fields.get("description")
+
+
+@pytest.mark.parametrize("name", EXISTING_SKILLS)
+def test_skill_description_says_when_to_load_it(name):
+    description = parse_frontmatter(read_skill(name))["description"]
+
+    assert "Cargar" in description
+
+
+def test_references_in_live_docs_point_to_existing_files():
+    missing = sorted(
+        f"{path.relative_to(REPO_ROOT)}: {target}"
+        for path in live_doc_files()
+        for target in missing_references(path, path.read_text(encoding="utf-8"))
+    )
+
+    assert missing == []
+
+
+def test_cited_harness_skills_exist_as_skill_folders():
+    sources = [path for pattern in CITATION_SOURCES for path in REPO_ROOT.glob(pattern)]
+
+    missing = sorted(
+        f"{source.relative_to(REPO_ROOT)}: harness:{skill}"
+        for source in sources
+        for skill in SKILL_CITATION_PATTERN.findall(source.read_text(encoding="utf-8"))
+        if not (SKILLS_DIR / skill / "SKILL.md").is_file()
+    )
+
+    assert missing == []
+
+
+def verdict_contract_section() -> str:
+    """Return the text of the "Contrato de veredicto" section of AGENTS.md."""
+    section = []
+    in_section = False
+    in_fence = False
+    for line in read_repo_file(AGENTS_FILE).splitlines():
+        if line.startswith(FENCE_MARKER):
+            in_fence = not in_fence
+        if not in_fence and line.startswith("## "):
+            in_section = line.startswith(VERDICT_SECTION_TITLE)
+        if in_section:
+            section.append(line)
+    return "\n".join(section)
+
+
+def test_verdict_contract_has_a_single_block():
+    section = verdict_contract_section()
+
+    assert section
+    assert [phrase for phrase in OBSOLETE_VERDICT_PHRASES if phrase in section] == []
+
+
+def test_test_reviewer_does_not_define_extra_valid_red_reasons():
+    assert OUT_OF_SCOPE_RED_RULE_TOKEN not in read_repo_file("agents/test-reviewer.md")
+
+
+@pytest.mark.parametrize("relative", RED_REASONS_FILES)
+def test_red_reasons_point_to_the_t12_table_instead_of_listing_them(relative):
+    text = read_repo_file(relative)
+
+    assert RED_REASONS_TABLE in text
+    assert [phrase for phrase in RED_ENUMERATION_PHRASES if phrase in text] == []
+
+
+def test_agents_file_has_the_stage_execution_section_and_not_the_batch_one():
+    text = read_repo_file(AGENTS_FILE)
+
+    assert OLD_EXECUTION_TITLE not in text
+    assert "## Ejecución por etapas" in text.splitlines()
+
+
+def changelog_section(text: str, title: str) -> str:
+    """Return the body of the changelog section whose heading starts with ``title``.
+
+    Args:
+        text: Full changelog text.
+        title: Heading that opens the section.
+
+    Returns:
+        The text up to the next ``## `` heading.
+    """
+    section = text.split(title, 1)[1]
+    return CHANGELOG_SECTION_PATTERN.split(section, 1)[0]
+
+
+def current_changelog_section(text: str, version: str) -> str:
+    """Return ``[Sin publicar]`` if it has content, else the section of ``version``.
+
+    Args:
+        text: Full changelog text.
+        version: Version of the plugin manifest.
+
+    Returns:
+        The body of the chosen section.
+    """
+    unreleased = changelog_section(text, CHANGELOG_UNRELEASED_TITLE)
+    if unreleased.strip():
+        return unreleased
+    return changelog_section(text, f"## [{version}]")
+
+
+def current_changelog() -> str:
+    """Return the current section of CHANGELOG.md for the version in plugin.json."""
+    manifest = json.loads(read_repo_file(PLUGIN_MANIFEST))
+    return current_changelog_section(read_repo_file(CHANGELOG_FILE), manifest["version"])
+
+
+def test_current_changelog_section_prefers_unreleased_with_content():
+    text = f"# Changelog\n\n## [Sin publicar]\n{CHANGELOG_SAMPLE_BODY}## [0.2.0] - 2026-02-02\n- otro\n\n{CHANGELOG_SAMPLE_OLD}"
+
+    section = current_changelog_section(text, "0.2.0")
+
+    assert "- algo" in section
+    assert "- otro" not in section
+
+
+def test_current_changelog_section_falls_back_to_the_manifest_version_when_unreleased_is_empty():
+    text = f"# Changelog\n\n## [Sin publicar]\n\n## [0.2.0] - 2026-02-02\n- otro\n\n{CHANGELOG_SAMPLE_OLD}"
+
+    section = current_changelog_section(text, "0.2.0")
+
+    assert "- otro" in section
+    assert "- viejo" not in section
+
+
+@pytest.mark.parametrize("title", CHANGELOG_SUBSECTION_TITLES)
+def test_current_changelog_has_each_subsection_once(title):
+    assert current_changelog().splitlines().count(title) == 1
+
+
+def test_current_changelog_has_a_removed_subsection_with_the_removed_agents():
+    section = current_changelog()
+
+    assert section.splitlines().count("### Eliminado") == 1
+    assert "architect-howard" in changelog_section(section, "### Eliminado")
