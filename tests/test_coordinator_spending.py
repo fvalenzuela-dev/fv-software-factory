@@ -1,5 +1,6 @@
 """Unit tests for ``coordinator/spending.py``: fake clock, no processes, no real prices."""
 
+import dataclasses
 import math
 from pathlib import Path
 from typing import Optional
@@ -249,7 +250,7 @@ def test_cost_is_rounded_up_to_whole_micro_usd(table, cost, micro):
 def test_charge_is_immutable(table):
     charge = cost_of(make_run(total=1), table)
 
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         charge.cost_usd = 5
 
 
@@ -503,9 +504,9 @@ def test_invalid_limit_message_names_the_limit(table):
 
 
 def test_value_objects_are_immutable():
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         spending.Allowance(1.0, 1).budget_usd = 2.0
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         spending.LaunchDecision(None, None).stop_reason = "x"
 
 
@@ -516,3 +517,57 @@ def test_meter_prices_tokens_with_its_table(table):
     meter.charge(run, spending.Allowance(5.0, 900))
 
     assert meter.spent_micro_usd == 1 * MICRO
+
+
+def test_agent_timeout_under_one_second_stops_for_time(table):
+    meter, _ = make_meter(table, agent=0.5)
+
+    decision = meter.next_allowance()
+
+    assert decision.allowance is None
+    assert decision.stop_reason == spending.STOP_TIME
+
+
+def test_agent_timeout_of_exactly_one_second_is_delivered(table):
+    meter, _ = make_meter(table, agent=1)
+
+    assert meter.next_allowance().allowance == spending.Allowance(5.0, 1)
+
+
+def test_agent_timeout_is_truncated_to_whole_seconds(table):
+    meter, _ = make_meter(table, agent=1.9)
+
+    assert meter.next_allowance().allowance.timeout_s == 1
+
+
+def test_short_agent_timeout_and_no_budget_report_the_budget(table):
+    meter, _ = make_meter(table, budget=0.001, agent=0.5)
+
+    assert meter.next_allowance().stop_reason == spending.STOP_BUDGET
+
+
+def test_invalid_allowance_charges_what_is_left_of_the_budget(table):
+    meter, _ = make_meter(table)
+    meter.charge(make_run(total=1.5), spending.Allowance(5.0, 900))
+    unusable = make_run(has_result=False, error=agent_runner.ERROR_TIMEOUT)
+
+    meter.charge(unusable, spending.Allowance(float("nan"), 900))
+
+    assert meter.spent_usd == 5.0
+    assert meter.charges[-1].source == spending.SOURCE_ASSUMED
+    assert meter.charges[-1].cost_micro_usd == 3500000
+
+
+def test_absurd_spending_does_not_raise_from_the_properties(table):
+    meter, _ = make_meter(table, budget=10**308)
+    allowance = spending.Allowance(5.0, 900)
+    meter.charge(make_run(total=1.7e308), allowance)
+    meter.charge(make_run(total=1.7e308), allowance)
+
+    try:
+        spent, remaining = meter.spent_usd, meter.remaining_usd
+    except OverflowError:
+        pytest.fail("spent_usd and remaining_usd must not raise OverflowError")
+
+    assert spent == math.inf
+    assert remaining == 0.0

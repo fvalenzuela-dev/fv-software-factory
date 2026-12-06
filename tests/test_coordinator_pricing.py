@@ -1,6 +1,7 @@
 """Unit tests for ``coordinator/pricing.py``: no processes, no network, no real prices."""
 
 import copy
+import dataclasses
 import datetime
 import json
 from pathlib import Path
@@ -292,9 +293,9 @@ def test_document_that_is_not_an_object_has_its_own_message():
 
 
 def test_parsed_prices_cannot_be_modified(table):
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         table.models[SMALL].input = 99
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         table.source = "other"
 
 
