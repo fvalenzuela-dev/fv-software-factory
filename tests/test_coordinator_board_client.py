@@ -363,3 +363,39 @@ def test_commands_without_output_return_none_on_success():
     assert client.close(JOB, "approved") is None
     assert client.review_start(JOB, 1, "abc", ["reviewer"]) is None
     assert client.verdict(JOB, "reviewer", "APROBADA", 0.9, "/f", "abc") is None
+
+
+def detail_of(call):
+    with pytest.raises(board_client.BoardCallError) as caught:
+        call()
+    return caught.value.detail
+
+
+def test_the_spanish_reasons_a_person_reads_are_stable():
+    timeout, _ = client_with(outcome(timed_out=True))
+    silent, _ = client_with(outcome(returncode=UNEXPECTED_ERROR_CODE))
+    nul, _ = client_with()
+    not_started, _ = client_with(error=ValueError("boom"))
+    lines, _ = client_with(outcome("a\nb\n"))
+    broken, _ = client_with(outcome("{x"))
+    not_object, _ = client_with(outcome("[1]\n"))
+    not_path, _ = client_with(outcome("rel\n"))
+    action, _ = client_with(outcome(json_out({"action": "x"})))
+    k, _ = client_with(outcome(json_out({"k": 0})))
+    mode, _ = client_with(outcome(json_out({"mode": "direct", "exceeded": []})))
+    exceeded, _ = client_with(outcome(json_out({"mode": "stage", "exceeded": 1})))
+
+    assert detail_of(lambda: timeout.close(JOB, "approved")) == "tiempo agotado tras 120 s"
+    assert detail_of(lambda: silent.close(JOB, "approved")) == "código de salida 1"
+    assert detail_of(lambda: nul.close("a\0b", "approved")) == "un argumento contiene un carácter nulo"
+    assert detail_of(lambda: not_started.close(JOB, "approved")) == "no se pudo lanzar: boom"
+    assert detail_of(lambda: lines.combine(JOB)) == "salida ilegible: se esperaba una sola línea"
+    assert detail_of(lambda: broken.combine(JOB)) == "salida ilegible: JSON inválido"
+    assert detail_of(lambda: not_object.combine(JOB)) == "salida ilegible: se esperaba un objeto JSON"
+    assert detail_of(lambda: not_path.plan_path("b", "d")) == "salida ilegible: se esperaba una ruta absoluta"
+    assert detail_of(lambda: action.combine(JOB)) == "salida ilegible: acción desconocida 'x'"
+    assert detail_of(lambda: k.next_k(JOB)) == "salida ilegible: k inválido 0"
+    assert detail_of(lambda: mode.diff_check("abc", "stage")) == "salida ilegible: modo inesperado 'direct'"
+    assert detail_of(lambda: exceeded.diff_check("abc", "stage")) == (
+        "salida ilegible: exceeded debe ser una lista de textos"
+    )
