@@ -42,6 +42,18 @@ def write_json(path, data):
     return str(path)
 
 
+def guarded(func, *args):
+    """Return ``func(*args)``, or a marker naming the exception it raised.
+
+    A crash on malformed input is a wrong result, not an environment error, so the tests
+    compare this marker instead of letting the exception escape.
+    """
+    try:
+        return func(*args)
+    except Exception as error:  # noqa: BLE001 - any crash is the wrong behavior under test
+        return f"crash: {type(error).__name__}"
+
+
 def test_valid_plan_has_no_errors(schema, plan):
     assert errors_for(schema, plan) == []
 
@@ -504,10 +516,6 @@ def test_validate_does_not_mutate_its_inputs(schema, plan):
     assert (schema, plan) == (schema_before, plan_before)
 
 
-def test_check_schema_ignores_sub_schemas_that_are_not_objects():
-    assert schema_check.check_schema({"properties": {"a": True}}) == []
-
-
 def test_check_plan_reports_only_schema_errors_when_the_schema_is_unsupported(plan):
     plan["stage"]["tests"]["cases"] = []
     toy_schema = {"type": "object", "oneOf": []}
@@ -533,3 +541,146 @@ def test_main_help_describes_the_command_and_its_options(capsys):
     assert raised.value.code == EXIT_OK
     assert "FILE Valida un JSON contra un esquema (subconjunto de JSON Schema) y las reglas cruzadas del plan. " in out
     assert "--schema SCHEMA Ruta del esquema JSON --file FILE Ruta del JSON que se valida" in out
+
+
+SHAPE_PREFIX = "esquema: forma no soportada: "
+NOT_AN_OBJECT = "el esquema debe ser un objeto"
+BAD_SHAPES = [
+    pytest.param(True, SHAPE_PREFIX + NOT_AN_OBJECT, id="root-is-a-boolean"),
+    pytest.param([], SHAPE_PREFIX + NOT_AN_OBJECT, id="root-is-a-list"),
+    pytest.param(
+        {"properties": {"a": True}},
+        "esquema.a: forma no soportada: " + NOT_AN_OBJECT,
+        id="property-schema-is-a-boolean",
+    ),
+    pytest.param(
+        {"items": [{"type": "string"}]},
+        "esquema.items: forma no soportada: " + NOT_AN_OBJECT,
+        id="items-is-a-list",
+    ),
+    pytest.param(
+        {"type": {"x": 1}},
+        SHAPE_PREFIX + "type debe ser un nombre o una lista de nombres",
+        id="type-is-a-dict",
+    ),
+    pytest.param(
+        {"type": ["string", {}]},
+        SHAPE_PREFIX + "type debe ser un nombre o una lista de nombres",
+        id="type-list-has-a-dict",
+    ),
+    pytest.param(
+        {"additionalProperties": {"type": "string"}},
+        SHAPE_PREFIX + "additionalProperties debe ser verdadero o falso",
+        id="additional-properties-is-a-schema",
+    ),
+    pytest.param(
+        {"properties": [1]},
+        SHAPE_PREFIX + "properties debe ser un objeto",
+        id="properties-is-a-list",
+    ),
+    pytest.param(
+        {"required": "a"},
+        SHAPE_PREFIX + "required debe ser una lista de textos",
+        id="required-is-a-string",
+    ),
+    pytest.param(
+        {"required": [1]},
+        SHAPE_PREFIX + "required debe ser una lista de textos",
+        id="required-has-a-number",
+    ),
+    pytest.param(
+        {"enum": "abc"}, SHAPE_PREFIX + "enum debe ser una lista", id="enum-is-a-string"
+    ),
+    pytest.param(
+        {"minItems": "1"}, SHAPE_PREFIX + "minItems debe ser un entero", id="min-items-is-text"
+    ),
+    pytest.param(
+        {"maxItems": True}, SHAPE_PREFIX + "maxItems debe ser un entero", id="max-items-is-boolean"
+    ),
+    pytest.param(
+        {"minLength": 1.5}, SHAPE_PREFIX + "minLength debe ser un entero", id="min-length-is-float"
+    ),
+    pytest.param(
+        {"minimum": "0"}, SHAPE_PREFIX + "minimum debe ser un número", id="minimum-is-text"
+    ),
+    pytest.param(
+        {"maximum": None}, SHAPE_PREFIX + "maximum debe ser un número", id="maximum-is-null"
+    ),
+]
+
+
+@pytest.mark.parametrize(("bad_schema", "message"), BAD_SHAPES)
+def test_check_schema_reports_unsupported_shapes(bad_schema, message):
+    assert guarded(schema_check.check_schema, bad_schema) == [message]
+
+
+@pytest.mark.parametrize(("bad_schema", "message"), BAD_SHAPES)
+def test_validate_and_check_plan_stop_on_unsupported_shapes(bad_schema, message, plan):
+    assert guarded(schema_check.validate, bad_schema, plan) == [message]
+    assert guarded(schema_check.check_plan, bad_schema, plan) == [message]
+
+
+@pytest.mark.parametrize(("bad_schema", "message"), BAD_SHAPES)
+def test_main_exits_with_two_and_no_traceback_on_unsupported_shapes(
+    tmp_path, bad_schema, message, capsys
+):
+    schema_file = write_json(tmp_path / "schema.json", bad_schema)
+
+    code = guarded(schema_check.main, ["--schema", schema_file, "--file", str(VALID_PLAN_PATH)])
+
+    assert code == EXIT_INVALID
+    assert capsys.readouterr().err.splitlines() == [f"{schema_file}: {message}"]
+
+
+def test_numeric_limits_accept_floats_and_integers():
+    assert schema_check.check_schema({"minimum": 0, "maximum": 1.5}) == []
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_main_rejects_non_json_constants_in_the_plan(tmp_path, plan, constant, capsys):
+    plan["stage"]["tests"]["types"] = ["load"]
+    plan["stage"]["tests"]["load"] = {
+        "users": 50,
+        "duration_seconds": 60,
+        "p95_ms": 300,
+        "max_error_rate": 0.5,
+    }
+    text = json.dumps(plan).replace("0.5", constant)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(text, encoding="utf-8")
+
+    code = schema_check.main(["--schema", str(SCHEMA_PATH), "--file", str(plan_file)])
+
+    assert code == EXIT_INVALID
+    assert capsys.readouterr().err.splitlines() == [
+        f"{plan_file}: no es JSON válido ({constant} no es un valor JSON válido)"
+    ]
+
+
+def test_main_checks_the_schema_only_once(monkeypatch):
+    calls = []
+    real_check_schema = schema_check.check_schema
+    monkeypatch.setattr(
+        schema_check,
+        "check_schema",
+        lambda *args, **kwargs: calls.append(1) or real_check_schema(*args, **kwargs),
+    )
+
+    code = schema_check.main(["--schema", str(SCHEMA_PATH), "--file", str(VALID_PLAN_PATH)])
+
+    assert (code, len(calls)) == (EXIT_OK, 1)
+
+
+def test_check_plan_and_validate_check_the_schema_only_once(monkeypatch, schema, plan):
+    calls = []
+    real_check_schema = schema_check.check_schema
+    monkeypatch.setattr(
+        schema_check,
+        "check_schema",
+        lambda *args, **kwargs: calls.append(1) or real_check_schema(*args, **kwargs),
+    )
+
+    schema_check.check_plan(schema, plan)
+    schema_check.validate(schema, plan)
+
+    assert len(calls) == 2
