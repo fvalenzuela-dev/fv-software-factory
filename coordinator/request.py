@@ -145,10 +145,10 @@ def check_names(data: Dict[str, Any]) -> List[str]:
     """Check the shape of ``ticket`` and ``slug``."""
     errors = []
     ticket = data.get(FIELD_TICKET)
-    if isinstance(ticket, str) and not TICKET_PATTERN.match(ticket):
+    if isinstance(ticket, str) and not TICKET_PATTERN.fullmatch(ticket):
         errors.append(INVALID_TICKET_MESSAGE.format(value=ticket))
     slug = data.get(FIELD_SLUG)
-    if isinstance(slug, str) and (len(slug) > MAX_SLUG_LENGTH or not SLUG_PATTERN.match(slug)):
+    if isinstance(slug, str) and (len(slug) > MAX_SLUG_LENGTH or not SLUG_PATTERN.fullmatch(slug)):
         errors.append(INVALID_SLUG_MESSAGE.format(limit=MAX_SLUG_LENGTH, value=slug))
     return errors
 
@@ -171,7 +171,7 @@ def resolve_limits(data: Dict[str, Any], errors: List[str]) -> Limits:
             continue
         try:
             check_positive_number(given[name], INVALID_LIMIT_INTERNAL_MESSAGE)
-        except ValueError:
+        except (ValueError, OverflowError):
             errors.append(INVALID_LIMIT_MESSAGE.format(name=name))
             continue
         values[name] = given[name]
