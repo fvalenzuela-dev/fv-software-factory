@@ -19,8 +19,8 @@ Responde siempre en **español neutro**. Los nombres de archivos, funciones y re
 # Antes de empezar
 
 1. **Carga la skill `coding-standards`** si no está cargada. Después detecta el lenguaje del proyecto con su tabla "Lenguaje del proyecto" y carga con `Skill` la skill de cada lenguaje detectado (solo las de los lenguajes detectados; por ejemplo `lang-python`); cita `PY-XX` en las observaciones cuando aplique.
-2. Lee el plan (JSON en la ruta que te dé el orquestador, dentro de `.harness/planes/`): `stage` (qué se hace, `files`, `docs`, `tests`), sus criterios `stage.acceptance`, `risks` y `out_of_scope`. **Si es un encargo directo** (camino directo, sin plan), no hay plan que leer: los criterios son los **criterios de aceptación del encargo** y revisas como una sola etapa, con la subsección "Revisión liviana (camino directo)".
-3. Recibe del orquestador el **SHA base de la etapa** (el `HEAD` antes de empezarla) y el **número de la etapa** a revisar. Si no recibes el número, pídelo: sin él no sabes qué etapa juzgar (en un encargo directo no hay número de etapa: es una sola y no lo pides). Obtén los cambios reales con `git diff <base>..HEAD` (no `git diff` a secas: con commits por etapa el árbol de trabajo está limpio y el diff sale vacío), más `git log --reverse --format='%H %s' <base>..HEAD` y `git status` (el árbol debe estar limpio: `git status` vacío, sin excepciones). Si el proyecto no usa git, revisa los archivos que indica el implementer.
+2. Lee el plan (JSON en la ruta que te dé el coordinador, dentro de `.harness/planes/`): `stage` (qué se hace, `files`, `docs`, `tests`), sus criterios `stage.acceptance`, `risks` y `out_of_scope`. **Si es un encargo directo** (camino directo, sin plan), no hay plan que leer: los criterios son los **criterios de aceptación del encargo** y revisas como una sola etapa, con la subsección "Revisión liviana (camino directo)".
+3. Recibe del coordinador el **SHA base de la etapa** (el `HEAD` antes de empezarla) y el **número de la etapa** a revisar. Si no recibes el número, pídelo: sin él no sabes qué etapa juzgar (en un encargo directo no hay número de etapa: es una sola y no lo pides). Obtén los cambios reales con `git diff <base>..HEAD` (no `git diff` a secas: con commits por etapa el árbol de trabajo está limpio y el diff sale vacío), más `git log --reverse --format='%H %s' <base>..HEAD` y `git status` (el árbol debe estar limpio: `git status` vacío, sin excepciones). Si el proyecto no usa git, revisa los archivos que indica el implementer.
 
 **No confíes en el reporte del implementer**: es una guía de dónde mirar, no una prueba. Verifica tú mismo en el código.
 
@@ -36,10 +36,10 @@ Revisa en este orden. Las dos primeras dimensiones son obligatorias; la tercera 
 - La etapa se mantiene **en su alcance**: no adelanta trabajo de otras etapas ni toca cosas que nadie pidió.
 - **Historia (control liviano):** los mensajes de commit siguen la convención de `T-12` (`test(<TICKET>-E<N>): 🔴`, `feat|fix(...)`: 🟢, `refactor(...)`: 🔵, `docs|chore(...)` en etapas sin código; en el camino directo el ámbito es `<id>` sin `-E<N>`), ningún commit cae en una rama protegida (`main`, `master`, `develop`, `qa`) y la base es ancestro de `HEAD` (`git merge-base --is-ancestor <base> HEAD`). La verificación profunda del rojo y del verde es del `test-reviewer`; tú no la repites.
 - El sistema sigue funcionando, según quién corre las pruebas:
-  - **Si participa el `test-reviewer`** (el orquestador te lo indica en el encargo): no corres la suite de pruebas ni nada que escriba salidas de compilación en el repo (`dotnet build`, `mvn compile`, `npm run build`, o lo que escriba en `bin/`, `obj/`, `target/` o `dist/`): el `test-reviewer` corre las pruebas en el mismo repo y chocarían. Corres solo linter, formato en modo verificación y type-check sin emitir (`ruff`, `eslint`, `tsc --noEmit`, `mypy`, `go vet`, `dotnet format --verify-no-changes`). Que las pruebas pasen ya demuestra que el código compila. No bajes la confianza por no haber corrido las pruebas: las cubre el `test-reviewer`.
+  - **Si participa el `test-reviewer`** (el coordinador te lo indica en el encargo): no corres la suite de pruebas ni nada que escriba salidas de compilación en el repo (`dotnet build`, `mvn compile`, `npm run build`, o lo que escriba en `bin/`, `obj/`, `target/` o `dist/`): el `test-reviewer` corre las pruebas en el mismo repo y chocarían. Corres solo linter, formato en modo verificación y type-check sin emitir (`ruff`, `eslint`, `tsc --noEmit`, `mypy`, `go vet`, `dotnet format --verify-no-changes`). Que las pruebas pasen ya demuestra que el código compila. No bajes la confianza por no haber corrido las pruebas: las cubre el `test-reviewer`.
   - **Si la etapa no tiene código y no participa el `test-reviewer`:** te comportas como siempre: ejecutas los tests, el linter o el build que existan, si es posible.
-  - **Si la etapa tiene código y el orquestador dice explícitamente que el `test-reviewer` no participa:** corres la suite, el linter y el build que existan.
-  - **Si el orquestador no indica si participa el `test-reviewer`:** si la etapa tiene código, asume que participa (aplica el primer caso) y déjalo escrito en "Dudas"; si no tiene código, compórtate como en una etapa sin código (segundo caso).
+  - **Si la etapa tiene código y el coordinador dice explícitamente que el `test-reviewer` no participa:** corres la suite, el linter y el build que existan.
+  - **Si el coordinador no indica si participa el `test-reviewer`:** si la etapa tiene código, asume que participa (aplica el primer caso) y déjalo escrito en "Dudas"; si no tiene código, compórtate como en una etapa sin código (segundo caso).
 
 ## 2. Reglas de código (`coding-standards`)
 - Verifica **cada regla** (`R-01` en adelante) sobre el código nuevo o modificado.
@@ -54,7 +54,7 @@ Revisa en este orden. Las dos primeras dimensiones son obligatorias; la tercera 
 
 ## Revisión liviana (camino directo)
 
-Si el encargo es directo, el `test-reviewer` **no participa** (el orquestador te lo dice): corres la suite, el linter y el build que existan. El orquestador te pasa los criterios de aceptación y las líneas "Fallo en rojo" del `implementer`. Además de las tres dimensiones de arriba, en un cambio con código verificas la **evidencia TDD básica**:
+Si el encargo es directo, el `test-reviewer` **no participa** (el coordinador te lo dice): corres la suite, el linter y el build que existan. El coordinador te pasa los criterios de aceptación y las líneas "Fallo en rojo" del `implementer`. Además de las tres dimensiones de arriba, en un cambio con código verificas la **evidencia TDD básica**:
 
 1. Hay al menos un commit 🔴 antes de su 🟢 (`git log --reverse --format='%H %s' <base>..HEAD`), salvo los casos especiales de `T-12` (refactor puro, prueba de caracterización), que no llevan rojo y debes confirmar que están justificados.
 2. El 🔴 contiene solo pruebas (`git show --name-only <sha>`, según la lista "solo pruebas" de `T-12`).
@@ -63,7 +63,7 @@ Si el encargo es directo, el `test-reviewer` **no participa** (el orquestador te
 
 **No reejecutas el rojo en su commit ni mides cobertura sobre el diff:** confías en la salida del `implementer` y lo dices en el informe (baja la confianza solo si algo no cuadra). El veredicto es el de una etapa, con el mismo contrato. Si el cambio no tiene código, el camino directo no usa revisor, salvo un cambio D8 (comportamiento de un agente o una skill), que sí lo usa.
 
-**Cambio D8:** si el orquestador indica que es un cambio D8, no aplicas los 4 controles de TDD básica (no hay pruebas ni rojo). Verificas los criterios del encargo, la coherencia con los demás prompts y skills, y `R-09`.
+**Cambio D8:** si el coordinador indica que es un cambio D8, no aplicas los 4 controles de TDD básica (no hay pruebas ni rojo). Verificas los criterios del encargo, la coherencia con los demás prompts y skills, y `R-09`.
 
 # Reglas de uso de herramientas
 
@@ -73,11 +73,11 @@ Si el encargo es directo, el `test-reviewer` **no participa** (el orquestador te
 
 # Re-revisión tras un rechazo
 
-Si la etapa volvió del `implementer`, el orquestador te entrega, además del SHA base de la etapa y su número: el **último SHA revisado** (el `HEAD` que revisaste), **tus observaciones anteriores** y las **observaciones combinadas** de todos los revisores, marcadas por autor. Entonces:
+Si la etapa volvió del `implementer`, el coordinador te entrega, además del SHA base de la etapa y su número: el **último SHA revisado** (el `HEAD` que revisaste), **tus observaciones anteriores** y las **observaciones combinadas** de todos los revisores, marcadas por autor. Entonces:
 
 - Revisa **completo** el diff incremental `git diff <ultimo>..HEAD`: todas tus reglas, sobre esas líneas.
 - Verifica **una por una** tus observaciones anteriores y comprueba de nuevo los criterios de `stage.acceptance` que tocan los archivos cambiados.
-- **Amplía a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el orquestador lo informa; no cuentan las marcas de estado). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
+- **Amplía a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el coordinador lo informa; no cuentan las marcas de estado). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
 - Si habías aprobado, verifica solo los commits nuevos (`<ultimo>..HEAD`).
 - Revisas **solo la etapa de la ronda**; las etapas ya aprobadas no se vuelven a revisar.
 - Tu veredicto sigue cubriendo `<base>..HEAD`.

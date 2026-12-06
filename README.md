@@ -1,13 +1,15 @@
 # Harness
 
-Harness para Claude Code: un conjunto de **agentes, sub-agentes, skills y hooks** que se montan sobre Claude para darle flujos de trabajo propios, reproducibles y compartibles con el equipo.
+Harness para Claude Code que se convierte en una **fábrica de software sin persona en el ciclo**: un conjunto de **agentes, skills y hooks** (más un tablero de trazas) que recibe un pedido completo, lo resuelve en un sandbox Docker local y termina en un PR listo para revisar, o en una corrida "no aceptada" con su reporte. El merge a ramas protegidas lo hace siempre una persona.
 
-> Estado: **en diseño**. Este documento se irá actualizando a medida que definamos las piezas.
+> Estado: **en transformación**. La Fase 0 (sandbox) y la Fase 1 (quitar lo que sobraba del harness interactivo) están hechas; falta la coordinación en Python (Fase 2) y el lanzador (Fase 3). Ver el [Roadmap](#roadmap).
+
+En este repo el **coordinador** es el código Python que conducirá cada corrida (Fase 2): clasifica el pedido, lanza a cada agente con `claude -p`, verifica con git lo que el agente dice haber hecho y decide el orden; el agente propone, el código dispone. El backlog también lo llama "orquestador"; aquí se usa solo "coordinador". Hoy ese coordinador todavía no existe: están los agentes, las skills, los hooks, `board/` y el sandbox.
 
 ## Objetivo
 
 - Encapsular conocimiento y procesos del equipo en componentes reutilizables.
-- Coordinar tareas complejas con sub-agentes especializados (la coordinación pasará a código Python, Fase 2 del backlog).
+- Coordinar tareas con sub-agentes especializados (`explorer`, `planner`, `implementer`, `reviewer`, `test-reviewer`) lanzados desde código Python, sin un agente que haga de coordinador.
 - Automatizar controles (validaciones, formato, seguridad, trazabilidad) con hooks que ejecuta el harness, no el modelo.
 - Distribuirlo como plugin de Claude Code para instalarlo en cualquier proyecto.
 
@@ -26,13 +28,13 @@ Ver [AGENTS.md](./AGENTS.md) para el catálogo y las convenciones de agentes.
 
 El código se desarrolla con **TDD estricto** (`T-12` en `testing-standards`): primero se commitean las pruebas en rojo y luego el código en verde, con un ámbito `<TICKET>-E<N>` por etapa. Los revisores comprueban esa evidencia en el historial de git. Ver [AGENTS.md → TDD](./AGENTS.md#desarrollo-guiado-por-pruebas-tdd).
 
-Cada etapa de un plan es su propia ronda: la implementa un `implementer` nuevo desde su propio SHA base y la revisan sus revisores en una sola ronda, con un resultado y una confianza por revisor. Ver [AGENTS.md → Ejecución por etapas](./AGENTS.md#ejecución-por-etapas).
+Una corrida tiene **una sola etapa**: la implementa un `implementer` desde el SHA base que fija el coordinador y la revisan sus revisores en una sola ronda, con un resultado y una confianza por revisor. Un rechazo devuelve la etapa a la misma sesión del `implementer` (`--resume`) con las observaciones, hasta 3 veces; la revisión manual, la confianza baja o el tercer rechazo terminan la corrida como **no aceptada** (push de la rama y reporte, sin PR); si todos aprueban, la corrida es **aceptada** (push y PR). No hay pausas ni espera de una persona. Ver [AGENTS.md → Una etapa por corrida](./AGENTS.md#una-etapa-por-corrida).
 
-Cada pedido que cambia el repo va por uno de **dos caminos**: el **directo** (un solo `implementer` sin plan y revisión liviana, para cambios chicos y claros, sin decisiones de diseño ni zonas sensibles) o el **completo** (plan, etapas y revisores). La clasificación y el procedimiento los escribirá Python en la Fase 2; los umbrales están en las constantes de `board/board.py`. Ver [AGENTS.md → Camino directo](./AGENTS.md#camino-directo).
+Cada pedido que cambia el repo irá por uno de **dos caminos**: el **directo** (`implementer` y un solo revisor liviano, para cambios chicos y claros, sin decisiones de diseño ni zonas sensibles) o el **completo** (`explorer`, `planner`, `implementer` y dos revisores). La clasificación y el procedimiento los escribirá Python en la Fase 2; los umbrales están en las constantes de `board/board.py`. Ver [AGENTS.md → Camino directo](./AGENTS.md#camino-directo).
 
-Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harness/` (`board.json` con etapas, y rondas de revisión, y los veredictos completos de cada revisor en `trabajos/<id>/veredictos/`), escrito con `board/board.py` e ignorado por git de forma local, así `git status` no cambia. Ver [AGENTS.md → Estado de trabajos](./AGENTS.md#estado-de-trabajos-boardjson).
+Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harness/` (`board.json` con etapas y rondas de revisión, y los veredictos completos de cada revisor en `trabajos/<id>/veredictos/`), escrito con `board/board.py` e ignorado por git de forma local, así `git status` no cambia. Ver [AGENTS.md → Estado de trabajos](./AGENTS.md#estado-de-trabajos-boardjson).
 
-Los planes son de una sola etapa y los escribe el `planner` como JSON (contrato en `schemas/plan.schema.json`) en `.harness/planes/<id>-<yyyymmdd>.json`: son locales, no se commitean ni viajan con la rama (para seguir en otra máquina hay que copiar `.harness/`), y las etapas se aprueban sin commit de aprobación.
+Los planes son de una sola etapa y los escribe el `planner` como JSON (contrato en `schemas/plan.schema.json`) en `.harness/planes/<id>-<yyyymmdd>.json`: son locales, no se commitean ni viajan con la rama (para seguir en otra máquina hay que copiar `.harness/`), y la etapa se aprueba sin commit de aprobación.
 
 Cada cambio deja `README.md` y `AGENTS.md` al día en la misma etapa (regla `R-09`). Ver [AGENTS.md → Documentación viva](./AGENTS.md#documentación-viva).
 
@@ -51,6 +53,7 @@ harness/
 ├── commands/              # Slash commands
 ├── board/                 # board.py (estado de trabajos), backlog.py (cola de trabajo; sin comando propio hasta la Fase 3), schema_check.py (validador del plan), dashboard.html (tablero), traces.js y stats.js (pestañas "Trazas" y "Estadísticas"), trace_server.py (servidor local del tablero) y los `traces_*.py` (base de trazas, consultas y estadísticas)
 ├── schemas/               # plan.schema.json (contrato del plan de una etapa; lo valida board/schema_check.py)
+├── sandbox/               # Fase 0: contenedor Docker, cortafuegos, rescate de traces.db y los experimentos E1 a E12
 ├── docs/                  # sandbox.md (decisiones y experimentos del contenedor)
 ├── AGENTS.md
 └── README.md
@@ -64,7 +67,7 @@ Requisito: `python3` (3.9 o superior) disponible en el `PATH`.
 
 ## Sandbox (Fase 0)
 
-La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`. La imagen se construye con `docker build -t fabrica-sandbox sandbox/`. Los experimentos (E1 a E12) se corren en su propia terminal, con `CLAUDE_CODE_OAUTH_TOKEN` exportado (y `GH_TOKEN` si se corre E9, que abre un PR real en el repo de juguete) y un clon del repo de juguete: `python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7] [--viewer-port 8765]`; los resultados quedan en `.harness/sandbox/<id>/results.json` y toda corrida termina rescatando `traces.db` (detalle en `docs/sandbox.md`, "Cómo correr los experimentos"). Estado final de la fase: 9 de 12 experimentos pasaron, E3 quedó parcial (bloqueo con evidencia fuerte, no concluyente) y E6 y E9 fallaron con hallazgos que pasan a las Fases 1 a 3; los resultados, la medición y los topes propuestos están en `docs/sandbox.md`.
+La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Docker local. Las decisiones, los experimentos y su estado están en [`docs/sandbox.md`](./docs/sandbox.md); el proyecto de juguete que se usa para probarlos vive en `sandbox/toy_project/`. La imagen se construye con `docker build -t fabrica-sandbox sandbox/`. Los experimentos (E1 a E12) se corren en su propia terminal, con `CLAUDE_CODE_OAUTH_TOKEN` exportado (y `GH_TOKEN` si se corre E9, que abre un PR real en el repo de juguete) y un clon del repo de juguete: `python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7] [--viewer-port 8765]`; los resultados quedan en `.harness/sandbox/<id>/results.json` y toda corrida termina rescatando `traces.db` (detalle en `docs/sandbox.md`, "Cómo correr los experimentos"). Pendiente: repetir E3 (hooks de seguridad) en una corrida real, ahora que `capture_trace` registra las denegaciones (Fase 1). Estado final de la fase: 9 de 12 experimentos pasaron, E3 quedó parcial (bloqueo con evidencia fuerte, no concluyente) y E6 y E9 fallaron con hallazgos que pasan a las Fases 1 a 3; los resultados, la medición y los topes propuestos están en `docs/sandbox.md`.
 
 ## Instalación
 
@@ -96,8 +99,8 @@ Para ver las corridas de la fábrica del proyecto por fase, con las fichas de ca
 - Levanta en segundo plano un servidor propio del plugin (`board/trace_server.py`) y muestra la URL (por defecto `http://127.0.0.1:8765/`; si el puerto está ocupado, propone otro con `--port`). Además del estado de los trabajos, el servidor responde con las trazas y las estadísticas guardadas en `.harness/traces.db` (la base se abre solo en lectura).
 - Solo escucha en `127.0.0.1` (la opción `--bind all` existe únicamente para el contenedor del sandbox, ver `docs/sandbox.md`; este comando nunca la usa), rechaza cualquier `Host` ajeno y sirve únicamente una lista blanca de archivos (la página del tablero, `/traces.js`, `/stats.js`, `board.json` y los veredictos de cada trabajo): nunca la base de trazas, los planes ni el código y los archivos con secretos del proyecto.
 - Un `.harness/index.html` que dejó el tablero anterior ya no se usa (el servidor nunca lo sirve) y se puede borrar.
-- Tiene tres pestañas: "Tablero" (los trabajos por fase), "Trazas" y "Estadísticas". En "Trazas" se elige un trabajo de la lista y se ve su **cascada**: un carril por agente agrupado por etapa e iteración (los datos viejos que traen tanda se ven como "Tanda N (histórica)"), con la duración de cada barra, los revisores en paralelo y los tokens al pasar el cursor. Al pulsar una barra se ven las herramientas de ese agente (nombre, estado, duración, entrada y resultado ya redactados). El carril del orquestador se acota al tramo de eventos del trabajo y sus tokens y duración se marcan "de la sesión (compartido)", porque la sesión pudo atender otros trabajos.
-- "Estadísticas" muestra, a la izquierda, las cifras acumuladas entre trabajos (cantidad de trabajos, tokens promedio por trabajo, rechazos promedio por etapa, aprobaciones de los revisores y duración mediana y p95 por tipo de agente) y, a la derecha, las de un trabajo que se elige en una lista: tiempo total, tokens y tiempo por tipo de agente, rechazos por etapa, rondas por etapa (las de datos viejos con varias etapas, como "Sin etapa (histórica)") y herramientas más usadas, con barras y tablas. Un valor que no se pudo medir se ve como "Sin datos", nunca como 0; entre trabajos cada agente se cuenta una sola vez y el orquestador se marca "de la sesión (compartido)". Se actualiza al abrir la pestaña y con el botón "Actualizar".
+- Tiene tres pestañas: "Tablero" (los trabajos por fase), "Trazas" y "Estadísticas". En "Trazas" se elige un trabajo de la lista y se ve su **cascada**: un carril por agente agrupado por etapa e iteración (los datos viejos que traen tanda se ven como "Tanda N (histórica)"), con la duración de cada barra, los revisores en paralelo y los tokens al pasar el cursor. Al pulsar una barra se ven las herramientas de ese agente (nombre, estado, duración, entrada y resultado ya redactados). El carril de la sesión principal (grupo "Sesión principal") se acota al tramo de eventos del trabajo y sus tokens y duración se marcan "de la sesión (compartido)", porque la sesión pudo atender otros trabajos.
+- "Estadísticas" muestra, a la izquierda, las cifras acumuladas entre trabajos (cantidad de trabajos, tokens promedio por trabajo, rechazos promedio por etapa, aprobaciones de los revisores y duración mediana y p95 por tipo de agente) y, a la derecha, las de un trabajo que se elige en una lista: tiempo total, tokens y tiempo por tipo de agente, rechazos por etapa, rondas por etapa (las de datos viejos con varias etapas, como "Sin etapa (histórica)") y herramientas más usadas, con barras y tablas. Un valor que no se pudo medir se ve como "Sin datos", nunca como 0; entre trabajos cada agente se cuenta una sola vez y la sesión principal se marca "de la sesión (compartido)". Se actualiza al abrir la pestaña y con el botón "Actualizar".
 - "Tablero" y "Trazas" se actualizan solos cada 3 segundos ("Trazas" pide solo lo nuevo); "Estadísticas" se actualiza al abrirla o con su botón. No requiere internet.
 - Para detenerlo, terminar la tarea en segundo plano (`/tasks`) o cerrar la sesión.
 
@@ -163,22 +166,16 @@ El último comando exige al menos 80 % de cobertura sobre las líneas cambiadas 
 
 ## Roadmap
 
-- [x] Definir el agente orquestador y su contrato con los sub-agentes
-- [x] Definir el primer set de sub-agentes
-- [x] Crear las primeras skills (`coding-standards`, `testing-standards`)
-- [x] Hooks de seguridad (secretos y bases de datos)
-- [x] Crear `plugin.json`
-- [x] Probar la carga local (agentes, skills y hooks)
-- [x] Aviso de actualización del plugin (FV_02)
-- [x] Skill de lenguaje `lang-python`
-- [ ] Publicar el repositorio git e instalarlo en el equipo
-- [ ] Prueba de punta a punta con un ticket de ejemplo
+La fuente es el backlog de la fábrica (`.harness/backlog.md`, local).
+
+- [x] **Fase 0, sandbox:** contenedor Docker, cortafuegos, rescate de `traces.db` y experimentos E1 a E12 (E3 parcial; E6 y E9 con hallazgos para las fases siguientes)
+- [x] **Fase 1, limpieza:** fuera el orquestador, el arquitecto, sus skills, las pausas, la telemetría y los comandos de retomar, de la cola de trabajo y de la status line; `combine` termina en `reject`; el `planner` entrega un plan JSON de una etapa; visor sin esperas de persona; `capture_trace` registra las denegaciones
+- [ ] **Fase 2, coordinación en Python:** clasificación del camino, plantillas de encargo, compuertas tras cada agente, ciclo de revisión con tope de 3 rechazos, tope de dinero, tokens y dinero por agente, resumen de la corrida en `docs/tareas/<id>.md`, push y PR si es aceptada
+- [ ] **Fase 3, lanzar en el sandbox:** lanzador local, imagen con el plugin en versión fija, credenciales, visor en vivo, rescate de la base por corrida y `/fabrica:lanzar <pedido>`; renombrar el plugin a `fabrica`
+- [ ] **Fase 4, opcionales:** agente de retrospectiva, visor con varias corridas, comentario en Jira, "mejor de N"
 - [ ] Hooks para hacer cumplir solo lectura (explorer, reviewers) y escritura solo en `.harness/planes/` (planner)
-- [ ] Documentar convenciones de contribución
-- [x] TDD estricto (`T-12`) y política de git (FV_03)
 - [ ] Volver a proteger las ramas principales con un hook nuevo (el hook `S-04` se retiró por falsos positivos)
-- [ ] (futuro) Cuenta o token de los agentes sin permiso de merge en el servidor (defensa en profundidad para la protección de ramas)
-- [ ] (futuro) hook que exija tocar una prueba antes de editar código — descartado por ahora por frágil
+- [ ] Publicar el repositorio git e instalarlo en el equipo
 
 ## Contribuir
 
