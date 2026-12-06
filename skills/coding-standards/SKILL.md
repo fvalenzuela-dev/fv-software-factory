@@ -38,7 +38,6 @@ Cada lenguaje con skill propia (`lang-<lenguaje>`) agrega reglas específicas co
 
 1. Busca los manifiestos en la raíz y en las carpetas que toca la etapa (monorepos).
 2. Carga con la herramienta `Skill` **solo** las skills de los lenguajes encontrados: varias si el proyecto mezcla lenguajes, ninguna si el lenguaje no tiene skill.
-3. Si aún no hay manifiestos (solución nueva), usa el lenguaje del documento de arquitectura aprobado en `docs/architecture/`.
 
 **Para agregar un lenguaje:** crea `skills/lang-<lenguaje>/SKILL.md` y cambia su fila en esta tabla (un solo lugar).
 
