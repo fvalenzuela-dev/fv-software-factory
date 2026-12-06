@@ -63,6 +63,14 @@ def _micro_usd(amount: float, rounding: Callable[[Fraction], int]) -> int:
     return rounding(Fraction(repr(amount)) * MICRO_USD_PER_USD)
 
 
+def _usd(micro_usd: int) -> float:
+    """Return whole micro-USD as USD, or ``inf`` if the amount does not fit in a float."""
+    try:
+        return micro_usd / MICRO_USD_PER_USD
+    except OverflowError:
+        return math.inf
+
+
 @dataclass(frozen=True)
 class AgentCharge:
     """What one agent cost.
@@ -206,12 +214,12 @@ class RunMeter:
     @property
     def spent_usd(self) -> float:
         """USD spent so far."""
-        return self.spent_micro_usd / MICRO_USD_PER_USD
+        return _usd(self.spent_micro_usd)
 
     @property
     def remaining_usd(self) -> float:
         """USD left of the budget, never negative."""
-        return max(self._budget_micro_usd - self.spent_micro_usd, 0) / MICRO_USD_PER_USD
+        return _usd(max(self._budget_micro_usd - self.spent_micro_usd, 0))
 
     @property
     def elapsed_s(self) -> float:
@@ -227,19 +235,20 @@ class RunMeter:
         """Return what the next agent may spend, or why none may be launched.
 
         The budget is truncated to cents and the time to whole seconds, and the time is
-        also limited by the agent timeout. With nothing left of both, the reason is the
+        also limited by the agent timeout; less than one second of either is a stop. With nothing left of both, the reason is the
         budget.
 
         Returns:
             The allowance, or ``None`` with ``STOP_BUDGET`` or ``STOP_TIME``.
         """
         cents = (self._budget_micro_usd - self.spent_micro_usd) // MICRO_USD_PER_CENT
-        seconds = math.floor(self._limits.total_timeout_s - self.elapsed_s)
+        timeout_s = math.floor(
+            min(self._limits.agent_timeout_s, self._limits.total_timeout_s - self.elapsed_s)
+        )
         if cents < MIN_ALLOWANCE_CENTS:
             return LaunchDecision(None, STOP_BUDGET)
-        if seconds < MIN_ALLOWANCE_SECONDS:
+        if timeout_s < MIN_ALLOWANCE_SECONDS:
             return LaunchDecision(None, STOP_TIME)
-        timeout_s = int(min(self._limits.agent_timeout_s, seconds))
         return LaunchDecision(Allowance(cents / CENTS_PER_USD, timeout_s), None)
 
     def charge(self, run: agent_runner.AgentRun, allowance: Allowance) -> Optional[str]:
@@ -255,7 +264,8 @@ class RunMeter:
             ``STOP_BUDGET`` or ``STOP_TIME`` if a limit was exceeded (the budget first),
             otherwise ``None``.
         """
-        charge = agent_cost(run, self._table, allowance.budget_usd)
+        cap = allowance.budget_usd if as_amount(allowance.budget_usd) is not None else self.remaining_usd
+        charge = agent_cost(run, self._table, cap)
         self._charges.append(charge)
         self.spent_micro_usd += charge.cost_micro_usd
         if self.spent_micro_usd > self._budget_micro_usd:
