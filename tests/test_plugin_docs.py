@@ -104,12 +104,22 @@ PLAN_SCHEMA_KEY = "stage"
 JSON_BLOCK_PATTERN = re.compile(r"```json\n(.*?)\n```", re.DOTALL)
 PLANNER_FORBIDDEN_PHRASES = ["Etapa 2", "Bitácora", "plantilla del plan", "Lista para aprobar cuando"]
 PLANNER_REQUIRED_PHRASES = [PLAN_SCHEMA_FILE, "blockers", "una sola línea", "schema_check.py"]
-PLANNER_RELATIVE_VALIDATOR_PATTERN = re.compile(r"(?<![\w/}])board/schema_check\.py")
+PLANNER_RELATIVE_VALIDATOR_PATTERN = re.compile(r"(?<!\}/)(?<!\w)board/schema_check\.py")
+VALIDATOR_PATH_SAMPLES_FLAGGED = [
+    "python3 board/schema_check.py",
+    "python3 ./board/schema_check.py",
+    "python3 /work/repo/board/schema_check.py",
+]
+VALIDATOR_PATH_SAMPLES_ALLOWED = [
+    'python3 "${CLAUDE_PLUGIN_ROOT}/board/schema_check.py"',
+    "python3 <ruta del validador>",
+]
 PLANNER_PLUGIN_ROOT_PHRASES = [
     '"${CLAUDE_PLUGIN_ROOT}/schemas/plan.schema.json"',
     '"${CLAUDE_PLUGIN_ROOT}/board/schema_check.py"',
 ]
-PLANNER_MISSING_VALIDATOR_PHRASE = "no se encuentra"
+PLANNER_MISSING_VALIDATOR_PHRASES = ["no se encuentra", "no lo trates como un error del plan", "`risks`"]
+PLANNER_SCHEMA_READ_PHRASES = ["`Read` no expande variables", "resuélvela con `Bash`"]
 TEST_REVIEWER_FILE = "agents/test-reviewer.md"
 RETIRED_LEDGER_WORD = "bitácora"
 PLANNER_REQUIRED_TOOLS = ["Write", "Bash"]
@@ -532,7 +542,25 @@ def test_planner_falls_back_to_the_plugin_root_for_the_validator_and_the_schema(
 
 
 def test_planner_says_what_to_do_when_the_validator_is_not_found():
-    assert PLANNER_MISSING_VALIDATOR_PHRASE in read_repo_file(PLANNER_FILE)
+    text = read_repo_file(PLANNER_FILE)
+
+    assert [phrase for phrase in PLANNER_MISSING_VALIDATOR_PHRASES if phrase not in text] == []
+
+
+def test_planner_explains_how_to_resolve_the_schema_path_for_read():
+    text = read_repo_file(PLANNER_FILE)
+
+    assert [phrase for phrase in PLANNER_SCHEMA_READ_PHRASES if phrase not in text] == []
+
+
+@pytest.mark.parametrize("sample", VALIDATOR_PATH_SAMPLES_FLAGGED)
+def test_relative_validator_pattern_flags_repo_paths(sample):
+    assert PLANNER_RELATIVE_VALIDATOR_PATTERN.findall(sample) != []
+
+
+@pytest.mark.parametrize("sample", VALIDATOR_PATH_SAMPLES_ALLOWED)
+def test_relative_validator_pattern_allows_the_plugin_root_and_placeholders(sample):
+    assert PLANNER_RELATIVE_VALIDATOR_PATTERN.findall(sample) == []
 
 
 def test_test_reviewer_does_not_read_the_reference_coverage_from_a_ledger():
