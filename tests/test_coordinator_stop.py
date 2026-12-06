@@ -446,9 +446,10 @@ def test_the_help_describes_the_command_and_its_options(capsys):
     out = capsys.readouterr().out
     assert caught.value.code == OK_CODE
     assert "usage: stop.py" in out
-    assert "Corta una corrida de la fábrica desde fuera." in out
-    assert "Carpeta del repositorio de la corrida." in out
-    assert "Identificador del trabajo." in out
+    lines = [line.strip() for line in out.splitlines()]
+    assert "Corta una corrida de la fábrica desde fuera." in lines
+    assert any(line.endswith(" Carpeta del repositorio de la corrida.") for line in lines)
+    assert any(line.endswith(" Identificador del trabajo.") for line in lines)
 
 
 def test_the_write_and_close_error_messages_are_prefixed(tmp_path, capsys):
