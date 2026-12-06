@@ -198,7 +198,7 @@ def test_agent_result_is_masked_and_trimmed_and_its_length_kept(root, trace):
     detail = only_event(root, "agent_run")["detail"]
     assert detail["result_chars"] == 5000
     assert secret not in detail["result_excerpt"]
-        assert detail["result_excerpt"] == "[REDACTADO] " + "b" * 288 + "…[recortado 4678]"
+    assert detail["result_excerpt"] == "[REDACTADO] " + "b" * 288 + "…[recortado 4678]"
 
 
 def test_structured_output_and_prompt_never_reach_the_database(root, trace):
