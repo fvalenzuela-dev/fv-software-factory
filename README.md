@@ -28,7 +28,7 @@ Ver [AGENTS.md](./AGENTS.md) para el catálogo y las convenciones de agentes.
 
 El código se desarrolla con **TDD estricto** (`T-12` en `testing-standards`): primero se commitean las pruebas en rojo y luego el código en verde, con un ámbito `<TICKET>-E<N>` por etapa. Los revisores comprueban esa evidencia en el historial de git. Ver [AGENTS.md → TDD](./AGENTS.md#desarrollo-guiado-por-pruebas-tdd).
 
-Una corrida tiene **una sola etapa**: la implementa un `implementer` desde el SHA base que fija el coordinador y la revisan sus revisores en una sola ronda, con un resultado y una confianza por revisor. Un rechazo devuelve la etapa a la misma sesión del `implementer` (`--resume`) con las observaciones, hasta 3 veces; la revisión manual, la confianza baja o el tercer rechazo terminan la corrida como **no aceptada** (push de la rama y reporte, sin PR); si todos aprueban, la corrida es **aceptada** (push y PR). No hay pausas ni espera de una persona. Ver [AGENTS.md → Una etapa por corrida](./AGENTS.md#una-etapa-por-corrida).
+Una corrida tiene **una sola etapa**: la implementa un `implementer` desde el SHA base que fija el coordinador y la revisan sus revisores en una sola ronda, con un resultado y una confianza por revisor. Un rechazo devuelve la etapa a la misma sesión del `implementer` (`--resume`) con las observaciones, hasta 3 veces; la revisión manual, la confianza baja o el tercer rechazo terminan la corrida como **no aceptada** (push de la rama y reporte, sin PR; Fase 2); si todos aprueban, la corrida es **aceptada** (push y PR; Fase 2). No hay pausas ni espera de una persona. Ver [AGENTS.md → Una etapa por corrida](./AGENTS.md#una-etapa-por-corrida).
 
 Cada pedido que cambia el repo irá por uno de **dos caminos**: el **directo** (`implementer` y un solo revisor liviano, para cambios chicos y claros, sin decisiones de diseño ni zonas sensibles) o el **completo** (`explorer`, `planner`, `implementer` y dos revisores). La clasificación y el procedimiento los escribirá Python en la Fase 2; los umbrales están en las constantes de `board/board.py`. Ver [AGENTS.md → Camino directo](./AGENTS.md#camino-directo).
 
@@ -43,8 +43,7 @@ Cada cambio deja `README.md` y `AGENTS.md` al día en la misma etapa (regla `R-0
 ```
 harness/
 ├── .claude-plugin/
-│   ├── plugin.json        # Manifiesto del plugin (nombre, versión, descripción)
-│   └── marketplace.json   # Catálogo para instalarlo desde git
+│   └── plugin.json        # Manifiesto del plugin (nombre, versión, descripción); el marketplace (`marketplace.json`) aún no existe
 ├── agents/                # Definiciones de agentes y sub-agentes
 ├── skills/                # Una carpeta por skill, con su SKILL.md
 ├── hooks/
@@ -71,22 +70,13 @@ La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Dock
 
 ## Instalación
 
-Este repositorio es a la vez el **plugin** (`.claude-plugin/plugin.json`) y su **marketplace** (`.claude-plugin/marketplace.json`). Al instalarlo con scope `user` (el valor por defecto), queda disponible en **todos los proyectos** de esa persona.
-
-### Para cada persona del equipo
-
-Requisitos: Claude Code instalado, `python3` en el `PATH` y acceso de lectura al repositorio git.
+Hoy el plugin (`.claude-plugin/plugin.json`) **se carga desde una carpeta local**, igual que lo hace el sandbox:
 
 ```bash
-claude plugin install harness --marketplace <url-del-repositorio-git>
+claude --plugin-dir /ruta/a/harness
 ```
 
-O desde dentro de Claude Code:
-
-```
-/plugin marketplace add <url-del-repositorio-git>
-/plugin install harness@harness-marketplace
-```
+Requisitos: Claude Code instalado, `python3` (3.9 o superior) en el `PATH` y un clon de este repositorio. **Instalarlo desde un marketplace todavía no es posible:** el repo no tiene `.claude-plugin/marketplace.json`; depende del ítem "Publicar el repositorio git e instalarlo en el equipo" del [Roadmap](#roadmap). Las secciones "Actualizar" y "Aviso de actualización" describen cómo funcionará con ese marketplace y no aplican a una carga con `--plugin-dir`.
 
 ### Tablero en vivo (opcional)
 
@@ -110,6 +100,8 @@ En un proyecto que ya tiene la carpeta `.harness/`, el harness guarda solo, medi
 
 ### Actualizar
 
+> Depende del marketplace, que aún no existe (ver "Instalación"). Con `--plugin-dir` basta con actualizar el clon.
+
 ```bash
 claude plugin marketplace update harness-marketplace
 claude plugin update harness@harness-marketplace
@@ -118,6 +110,8 @@ claude plugin update harness@harness-marketplace
 Ejecutar `/reload-plugins` o reiniciar Claude Code para aplicar los cambios.
 
 #### Aviso de actualización
+
+> Depende del marketplace (ver "Instalación"): sin él, el hook no encuentra el clon del marketplace y queda en silencio.
 
 Al abrir Claude Code (evento `SessionStart`, solo al iniciar la sesión), el harness revisa en GitHub si hay una versión más nueva del plugin. Si la hay, muestra este aviso en pantalla:
 
@@ -170,7 +164,7 @@ La fuente es el backlog de la fábrica (`.harness/backlog.md`, local).
 
 - [x] **Fase 0, sandbox:** contenedor Docker, cortafuegos, rescate de `traces.db` y experimentos E1 a E12 (E3 parcial; E6 y E9 con hallazgos para las fases siguientes)
 - [x] **Fase 1, limpieza:** fuera el orquestador, el arquitecto, sus skills, las pausas, la telemetría y los comandos de retomar, de la cola de trabajo y de la status line; `combine` termina en `reject`; el `planner` entrega un plan JSON de una etapa; visor sin esperas de persona; `capture_trace` registra las denegaciones
-- [ ] **Fase 2, coordinación en Python:** clasificación del camino, plantillas de encargo, compuertas tras cada agente, ciclo de revisión con tope de 3 rechazos, tope de dinero, tokens y dinero por agente, resumen de la corrida en `docs/tareas/<id>.md`, push y PR si es aceptada
+- [ ] **Fase 2, coordinación en Python:** clasificación del camino, plantillas de encargo, compuertas tras cada agente, ciclo de revisión con tope de 3 rechazos, tope de dinero, tokens y dinero por agente, resumen de la corrida en `docs/tareas/<id>.md`, push y PR si es aceptada, y las vistas nuevas del visor (fases, compuertas y salidas de agentes)
 - [ ] **Fase 3, lanzar en el sandbox:** lanzador local, imagen con el plugin en versión fija, credenciales, visor en vivo, rescate de la base por corrida y `/fabrica:lanzar <pedido>`; renombrar el plugin a `fabrica`
 - [ ] **Fase 4, opcionales:** agente de retrospectiva, visor con varias corridas, comentario en Jira, "mejor de N"
 - [ ] Hooks para hacer cumplir solo lectura (explorer, reviewers) y escritura solo en `.harness/planes/` (planner)

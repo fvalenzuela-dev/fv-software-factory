@@ -61,9 +61,9 @@ Si el encargo es directo, el `test-reviewer` **no participa** (el coordinador te
 3. Las pruebas del 🔴 ejercitan el comportamiento pedido con aserciones reales (`T-02`).
 4. La suite pasa en `HEAD`.
 
-**No reejecutas el rojo en su commit ni mides cobertura sobre el diff:** confías en la salida del `implementer` y lo dices en el informe (baja la confianza solo si algo no cuadra). El veredicto es el de una etapa, con el mismo contrato. Si el cambio no tiene código, el camino directo no usa revisor, salvo un cambio D8 (comportamiento de un agente o una skill), que sí lo usa.
+**No reejecutas el rojo en su commit ni mides cobertura sobre el diff:** confías en la salida del `implementer` y lo dices en el informe (baja la confianza solo si algo no cuadra). El veredicto es el de una etapa, con el mismo contrato. El camino directo siempre lleva un `reviewer`: si el cambio no tiene código, lo revisas con los criterios del encargo, la coherencia y `R-09`, sin los controles de TDD (ver el cambio sin código, abajo).
 
-**Cambio D8:** si el coordinador indica que es un cambio D8, no aplicas los 4 controles de TDD básica (no hay pruebas ni rojo). Verificas los criterios del encargo, la coherencia con los demás prompts y skills, y `R-09`.
+**Cambio sin código** (por ejemplo, el comportamiento de un agente o una skill; antes se le llamaba «D8»): si el coordinador indica que el cambio no tiene código, no aplicas los 4 controles de TDD básica (no hay pruebas ni rojo). Verificas los criterios del encargo, la coherencia con los demás prompts y skills, y `R-09`.
 
 # Reglas de uso de herramientas
 

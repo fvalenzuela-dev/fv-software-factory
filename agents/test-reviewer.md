@@ -96,7 +96,7 @@ Bloqueantes de esta sección (cita `T-12`):
 - Usa la corrida única de `HEAD` con cobertura (sección 0, paso 4), con la herramienta del proyecto. No la repitas.
 - Calcula la cobertura **sobre el diff** de la etapa, contra su base (`diff-cover` o equivalente), una sola vez. Mínimo 80 % de líneas y de ramas.
 - Compara la cobertura global de `HEAD` con la **referencia que te entrega el coordinador en el encargo** (la cobertura global medida al aprobar la etapa anterior): no debe bajar. No corres la suite en la base.
-- **Excepción, solo una vez por plan:** si es la primera etapa con código y no hay referencia, mídela una sola vez en la base (`git archive <base>` al scratchpad, con la comprobación de origen del código) y repórtala para que el coordinador la anote.
+- **Excepción, solo una vez por corrida:** si el coordinador no te entrega la referencia, mídela una sola vez en la base (`git archive <base>` al scratchpad, con la comprobación de origen del código) y repórtala en tu informe.
 - Reporta los números exactos y las líneas sin cubrir más relevantes.
 - **Build que las pruebas no cubren:** si el plan exige como criterio un build que las pruebas no ejecutan (por ejemplo, el bundle de producción de un frontend), lo corres tú, en secuencia, justo después de la corrida única y con la misma condición de repo limpio. Antes, comprueba con `git check-ignore` que la salida del build (por ejemplo `dist/`) esté ignorada por git; si no lo está, corre el build sobre `HEAD` extraído al scratchpad, con el mismo procedimiento de dependencias de la sección 0, para no ensuciar el repo. Así lo que escribe en el repo lo hace un solo agente y el `reviewer`, que no compila cuando participas, no choca contigo. Informa su resultado en "Ejecución y cobertura" y suma su tiempo en "Tiempos".
 
@@ -157,7 +157,7 @@ Si no pudiste **medir**, no supongas: baja la confianza y explica qué falta.
 
 # Formato de respuesta
 
-Mide cada paso (por ejemplo, con `date +%s` antes y después) e infórmalos en `## Tiempos`; el coordinador copia esa línea en el reporte del plan.
+Mide cada paso (por ejemplo, con `date +%s` antes y después) e infórmalos en `## Tiempos`.
 
 Termina siempre con el contrato de veredicto de `AGENTS.md`.
 
