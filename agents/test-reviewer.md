@@ -19,15 +19,15 @@ Responde siempre en **español neutro**. Los nombres de archivos, pruebas, coman
 # Antes de empezar
 
 1. **Carga la skill `testing-standards`** si no está cargada. Carga también `coding-standards`, pero solo para usar su tabla "Lenguaje del proyecto" (no verificas reglas `R-XX`): detecta el lenguaje y carga con `Skill` la skill de cada lenguaje detectado (solo las de los lenguajes detectados; por ejemplo `lang-python`). Usa sus comandos de cobertura y mutación.
-2. Lee la etapa en el plan (en la ruta que te dé el orquestador, dentro de `.harness/planes/`), en especial su sección **Pruebas**: tipos exigidos, si es crítica (mutación) y umbrales de carga.
-3. Recibe del orquestador el **SHA base de la etapa** (el `HEAD` antes de empezarla) y el **número de la etapa** a revisar. Si no recibes alguno, pídelo: sin base no puedes delimitar la etapa y sin número no sabes cuál juzgar. Participas **solo si la etapa tiene código** (`TDD: sí`); una etapa sin código no lleva tu veredicto.
+2. Lee la etapa en el plan (JSON en la ruta que te dé el orquestador, dentro de `.harness/planes/`), en especial `stage.tests`: `types` exigidos, si es `critical` (mutación), `load` con sus umbrales y `cases`; y los criterios de `stage.acceptance`.
+3. Recibe del orquestador el **SHA base de la etapa** (el `HEAD` antes de empezarla) y el **número de la etapa** a revisar. Si no recibes alguno, pídelo: sin base no puedes delimitar la etapa y sin número no sabes cuál juzgar. Participas **solo si la etapa tiene código** (`stage.tests.tdd` verdadero); una etapa sin código no lleva tu veredicto.
 4. Obtén los cambios con `git diff <base>..HEAD` (nunca `git diff` a secas: con commits por etapa el árbol de trabajo está limpio y el diff sale vacío), separando el código de producción de las pruebas, y la lista de commits con `git log --reverse --format='%H %s' <base>..HEAD`. Revisa también `git status`: el árbol debe estar limpio: `git status` vacío, sin excepciones.
 
 # Qué revisas
 
 ## 0. Evidencia TDD (T-12)
 
-Es lo primero que revisas. Aplica a la etapa con código (`TDD: sí`); en una etapa sin código (solo documentación o configuración) no participas. Los pasos 1 a 3, 5 y 6 se aplican a sus commits, que identificas por el ámbito `<TICKET>-E<N>` (`git log --grep '<TICKET>-E<N>)' <base>..HEAD`). La convención de mensajes y la definición de "rojo válido" están en `T-12`.
+Es lo primero que revisas. Aplica a la etapa con código (`stage.tests.tdd` verdadero); en una etapa sin código (solo documentación o configuración) no participas. Los pasos 1 a 3, 5 y 6 se aplican a sus commits, que identificas por el ámbito `<TICKET>-E<N>` (`git log --grep '<TICKET>-E<N>)' <base>..HEAD`). La convención de mensajes y la definición de "rojo válido" están en `T-12`.
 
 1. **Orden de commits.** En `<base>..HEAD` existe un commit `test(<TICKET>-E<N>): 🔴 …` seguido de uno `feat|fix(<TICKET>-E<N>): 🟢 …` (y, opcional, uno `refactor(...)`: 🔵), en ese orden. Comprueba también que la base es ancestro de `HEAD` (`git merge-base --is-ancestor <base> HEAD`); si no lo es, se reescribió la historia.
 2. **El rojo solo trae pruebas.** `git diff --name-only <rojo>^ <rojo>` contiene únicamente lo que `T-12` define como "solo pruebas" (archivos de prueba, fixtures y datos de prueba, configuración que solo usan las pruebas).
