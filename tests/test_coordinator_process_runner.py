@@ -233,3 +233,26 @@ def test_run_process_rejects_non_positive_timeout(timeout_s):
 def test_run_process_rejects_empty_arguments():
     with pytest.raises(ValueError, match="arguments"):
         process_runner.run_process([], cwd=".", timeout_s=1)
+
+
+def test_signal_group_sends_the_signal_to_the_given_group_through_the_given_function():
+    calls = []
+
+    process_runner.signal_group(4321, signal.SIGTERM, killpg=lambda pgid, sig: calls.append((pgid, sig)))
+
+    assert calls == [(4321, signal.SIGTERM)]
+
+
+def test_signal_group_ignores_a_group_that_is_already_gone():
+    def gone(pgid, sig):
+        raise ProcessLookupError(pgid)
+
+    process_runner.signal_group(4321, signal.SIGKILL, killpg=gone)
+
+
+def test_signal_group_lets_other_system_errors_through():
+    def denied(pgid, sig):
+        raise PermissionError(pgid)
+
+    with pytest.raises(PermissionError):
+        process_runner.signal_group(4321, signal.SIGKILL, killpg=denied)
