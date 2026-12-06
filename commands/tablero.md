@@ -1,5 +1,5 @@
 ---
-description: Abre el tablero en vivo de los trabajos del harness en http://127.0.0.1 (servidor local con lista blanca; nunca expone traces.db ni los planes)
+description: Abre el tablero en vivo de las corridas de la fábrica en http://127.0.0.1 (servidor local con lista blanca; nunca expone traces.db ni los planes)
 allowed-tools: Bash(python3:*)
 ---
 

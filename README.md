@@ -49,8 +49,7 @@ harness/
 │   ├── hooks.json         # Registro de hooks por evento
 │   └── scripts/           # Scripts que ejecutan los hooks
 ├── commands/              # Slash commands
-├── statusline/            # Status line del harness y su instalador
-├── board/                 # board.py (estado de trabajos), backlog.py (cola de trabajo), schema_check.py (validador del plan), dashboard.html (tablero), traces.js y stats.js (pestañas "Trazas" y "Estadísticas"), trace_server.py (servidor local del tablero) y los `traces_*.py` (base de trazas, consultas y estadísticas)
+├── board/                 # board.py (estado de trabajos), backlog.py (cola de trabajo; sin comando propio hasta la Fase 3), schema_check.py (validador del plan), dashboard.html (tablero), traces.js y stats.js (pestañas "Trazas" y "Estadísticas"), trace_server.py (servidor local del tablero) y los `traces_*.py` (base de trazas, consultas y estadísticas)
 ├── schemas/               # plan.schema.json (contrato del plan de una etapa; lo valida board/schema_check.py)
 ├── docs/                  # sandbox.md (decisiones y experimentos del contenedor)
 ├── AGENTS.md
@@ -86,28 +85,9 @@ O desde dentro de Claude Code:
 /plugin install harness@harness-marketplace
 ```
 
-### Status line (opcional)
-
-El harness trae una status line que muestra modelo, carpeta, rama, uso del contexto, gasto de la sesión y los límites de uso de 5 horas y 7 días, con el tiempo que falta para cada reinicio:
-
-```
-✨ Opus │ 📁 harness │ 🌿 main │ 🧠 42% │ 💰 $1.50 │ ⏳ 5h 12% ↻ 2h 10m │ 📅 7d 56% ↻ 3d 4h
-```
-
-Para activarla, ejecutar en Claude Code:
-
-```
-/harness:statusline
-```
-
-- Copia el script a `~/.claude/harness-statusline.sh` y apunta `statusLine` de `~/.claude/settings.json` a esa copia, así una actualización del plugin no rompe la configuración.
-- Si ya hay otra status line, pregunta antes de reemplazarla.
-- Requiere `jq`.
-- Al actualizar el plugin, volver a ejecutar `/harness:statusline` para tomar la versión nueva del script.
-
 ### Tablero en vivo (opcional)
 
-Para ver los trabajos del proyecto por fase, con las fichas de cada revisor, ejecutar en Claude Code:
+Para ver las corridas de la fábrica del proyecto por fase, con las fichas de cada revisor, ejecutar en Claude Code:
 
 ```
 /harness:tablero
@@ -124,19 +104,6 @@ Para ver los trabajos del proyecto por fase, con las fichas de cada revisor, eje
 #### Trazas capturadas por hooks
 
 En un proyecto que ya tiene la carpeta `.harness/`, el harness guarda solo, mediante hooks, la historia de cada sesión (agentes, herramientas con sus duraciones, tokens y mensajes) en `.harness/traces.db`, una base local que no se commitea. No bloquea ni imprime nada, y no guarda el contenido de los archivos que se leen o escriben; los secretos se enmascaran. Para apagarla, defina `HARNESS_TRACES=off`, por ejemplo en `env` de `~/.claude/settings.json`: `{"env": {"HARNESS_TRACES": "off"}}`. Ver [AGENTS.md → Hooks informativos](./AGENTS.md#hooks-informativos).
-
-### Cola de trabajo (opcional)
-
-Para dejar una lista de pedidos y que el harness los tome de a uno, escribir `.harness/backlog.md` (local, ignorado por git) con una línea por ítem:
-
-```
-- [ ] Agregar la validación del correo en el formulario de registro
-- [ ] Corregir el redondeo del total en el resumen
-```
-
-- `/harness:siguiente` toma el primer ítem `- [ ]` (también se reconocen `*` y la sangría), lo marca `- [~]` con el identificador del trabajo y lo procesa como un pedido nuevo: elige el camino y pasa por los mismos controles que cualquier pedido. Procesa **un solo ítem** por invocación.
-- Al cerrar el trabajo el ítem queda `- [x]`; si se detiene, sigue en `- [~]`.
-- Si el archivo no existe, el comando lo crea con un ejemplo comentado. Las demás líneas (títulos, notas) no se tocan.
 
 ### Actualizar
 
@@ -188,7 +155,7 @@ Las pruebas del hook de actualización usan `pytest`; las dependencias de desarr
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest --cov=hooks/scripts --cov=statusline --cov=board --cov-branch --cov-report=xml
+.venv/bin/python -m pytest --cov=hooks/scripts --cov=board --cov-branch --cov-report=xml
 .venv/bin/diff-cover coverage.xml --compare-branch=main --fail-under=80
 ```
 
