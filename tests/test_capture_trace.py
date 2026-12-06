@@ -13,6 +13,8 @@ import sqlite3
 import pytest
 
 import capture_trace
+import experiment_checks
+import traces_tokens
 
 SESSION_ID = "s1"
 MAIN_AGENT = "main:s1"
@@ -544,3 +546,269 @@ def test_a_failing_handler_is_swallowed(root, monkeypatch):
     code = fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"})
 
     assert code == SUCCESS_EXIT_CODE
+
+
+HOOK_MESSAGE = "Bloqueado por el harness: '.env' puede contener secretos."
+EVENT_TOOL_DENIED = "tool_denied"
+LONG_REASON_CHARS = 5000
+RESULT_LIMIT = 2000
+REASON_LIMIT = 1000
+TRIM_MARKER_ALLOWANCE = 60
+
+
+def tool_result(tool_use_id, text, is_error=True):
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": text, "is_error": is_error}
+    return {"type": "user", "message": {"role": "user", "content": [block]}}
+
+
+def start_call(root, tool_use_id, tool_name="Read", agent_id=None, tool_input=None):
+    extra = {} if agent_id is None else {"agent_id": agent_id}
+    fire(
+        root, EVENT_PRE, tool_name=tool_name, tool_use_id=tool_use_id,
+        tool_input=tool_input or {"file_path": "/work/.env"}, **extra,
+    )
+
+
+def only_denial(root):
+    """Return the single ``tool_denied`` event of the database, failing if there is not exactly one."""
+    denied = events(root, EVENT_TOOL_DENIED)
+    assert len(denied) == 1
+    return denied[0]
+
+
+def stop_with(root, transcript):
+    return fire(root, EVENT_STOP, transcript_path=str(transcript))
+
+
+def test_stop_closes_a_blocked_call_with_the_hook_message_and_records_tool_denied(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", HOOK_MESSAGE)])
+
+    code = stop_with(root, transcript)
+
+    call = tool_call(root, "t1")
+    denied = events(root, EVENT_TOOL_DENIED)
+    assert code == SUCCESS_EXIT_CODE
+    assert call["status"] == "error"
+    assert call["ended_at"] is not None
+    assert "Bloqueado por el harness" in call["result_snippet"]
+    assert len(denied) == 1
+    assert denied[0]["agent_id"] == MAIN_AGENT
+    assert denied[0]["session_id"] == SESSION_ID
+    detail = json.loads(denied[0]["detail_json"])
+    assert detail["tool_name"] == "Read"
+    assert "Bloqueado por el harness" in detail["reason"]
+    assert len(events(root, "turn_end")) == 1
+
+
+def test_a_denied_event_carries_the_job_of_the_session(root, tmp_path):
+    command = BOARD_COMMAND.format(job_id="demo")
+    fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="b1", tool_input={"command": command})
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", HOOK_MESSAGE)])
+
+    stop_with(root, transcript)
+
+    assert only_denial(root)["job_id"] == "demo"
+
+
+def test_an_open_call_without_a_result_in_the_transcript_stays_running(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("other", HOOK_MESSAGE)])
+
+    stop_with(root, transcript)
+
+    call = tool_call(root, "t1")
+    assert call["status"] == "running"
+    assert call["ended_at"] is None
+    assert events(root, EVENT_TOOL_DENIED) == []
+
+
+def test_a_result_without_error_does_not_mark_the_call_as_denied(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", "contents", is_error=False)])
+
+    stop_with(root, transcript)
+
+    assert tool_call(root, "t1")["status"] == "running"
+    assert events(root, EVENT_TOOL_DENIED) == []
+
+
+def test_a_call_already_closed_is_not_changed_by_an_error_in_the_transcript(root, tmp_path):
+    start_call(root, "t1", tool_name="Bash", tool_input={"command": "ls"})
+    fire(root, EVENT_POST, tool_name="Bash", tool_use_id="t1", tool_response={"stdout": "files"})
+    before = tool_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", HOOK_MESSAGE)])
+
+    stop_with(root, transcript)
+
+    assert tool_call(root, "t1") == before
+    assert events(root, EVENT_TOOL_DENIED) == []
+
+
+def test_without_open_calls_the_transcript_is_not_read(root, tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(traces_tokens, "read_tool_errors", lambda *args: asked.append(args) or {})
+    start_call(root, "t1", tool_name="Bash", tool_input={"command": "ls"})
+    fire(root, EVENT_POST, tool_name="Bash", tool_use_id="t1", tool_response={"stdout": "files"})
+
+    code = stop_with(root, tmp_path / "does-not-exist.jsonl")
+
+    assert code == SUCCESS_EXIT_CODE
+    assert asked == []
+    assert len(events(root, "turn_end")) == 1
+    assert events(root, EVENT_TOOL_DENIED) == []
+
+
+def test_with_open_calls_the_transcript_is_asked_for_exactly_their_ids(root, tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(traces_tokens, "read_tool_errors", lambda *args: asked.append(args) or {})
+    start_call(root, "t1")
+    start_call(root, "t2", tool_name="Bash", tool_input={"command": "ls"})
+    transcript = tmp_path / "main.jsonl"
+
+    stop_with(root, transcript)
+
+    assert len(asked) == 1
+    assert asked[0][0] == str(transcript)
+    assert sorted(asked[0][1]) == ["t1", "t2"]
+
+
+def test_several_blocked_calls_are_all_closed_and_an_unblocked_one_stays_open(root, tmp_path):
+    start_call(root, "t1")
+    start_call(root, "t2", tool_name="Bash", tool_input={"command": "printenv"})
+    start_call(root, "t3", tool_name="Bash", tool_input={"command": "sleep 1"})
+    transcript = append_transcript(
+        tmp_path / "main.jsonl", [tool_result("t1", HOOK_MESSAGE), tool_result("t2", "second reason")]
+    )
+
+    stop_with(root, transcript)
+
+    assert [tool_call(root, name)["status"] for name in ("t1", "t2", "t3")] == ["error", "error", "running"]
+    details = [json.loads(event["detail_json"]) for event in events(root, EVENT_TOOL_DENIED)]
+    assert {item["tool_name"]: item["reason"] for item in details} == {
+        "Read": HOOK_MESSAGE, "Bash": "second reason",
+    }
+
+
+def test_the_reason_is_redacted_in_the_call_and_in_the_event(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", "blocked, password=abc123")])
+
+    stop_with(root, transcript)
+
+    stored = tool_call(root, "t1")["result_snippet"]
+    reason = json.loads(only_denial(root)["detail_json"])["reason"]
+    assert "abc123" not in stored
+    assert "abc123" not in reason
+    assert REDACTED in stored
+    assert REDACTED in reason
+
+
+def test_a_very_long_reason_is_trimmed_in_the_call_and_in_the_event(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", "x" * LONG_REASON_CHARS)])
+
+    stop_with(root, transcript)
+
+    stored = tool_call(root, "t1")["result_snippet"]
+    reason = json.loads(only_denial(root)["detail_json"])["reason"]
+    assert RESULT_LIMIT < len(stored) <= RESULT_LIMIT + TRIM_MARKER_ALLOWANCE
+    assert REASON_LIMIT < len(reason) <= REASON_LIMIT + TRIM_MARKER_ALLOWANCE
+    assert "recortado" in stored
+    assert "recortado" in reason
+
+
+def test_a_missing_or_unreadable_transcript_leaves_the_call_open_and_exits_zero(root, tmp_path):
+    start_call(root, "t1")
+
+    missing = stop_with(root, tmp_path / "missing.jsonl")
+    directory = stop_with(root, tmp_path)
+
+    assert (missing, directory) == (SUCCESS_EXIT_CODE, SUCCESS_EXIT_CODE)
+    assert tool_call(root, "t1")["status"] == "running"
+    assert len(events(root, "turn_end")) == 2
+
+
+def test_broken_json_lines_do_not_stop_the_search(root, tmp_path):
+    start_call(root, "t1")
+    transcript = tmp_path / "main.jsonl"
+    transcript.write_text("{broken\n" + json.dumps(tool_result("t1", HOOK_MESSAGE)) + "\n", encoding="utf-8")
+
+    code = stop_with(root, transcript)
+
+    assert code == SUCCESS_EXIT_CODE
+    assert tool_call(root, "t1")["status"] == "error"
+
+
+def test_stop_closes_only_the_main_thread_calls(root, tmp_path):
+    start_call(root, "main-call")
+    start_call(root, "sub-call", agent_id="a1")
+    transcript = append_transcript(
+        tmp_path / "main.jsonl", [tool_result("main-call", HOOK_MESSAGE), tool_result("sub-call", HOOK_MESSAGE)]
+    )
+
+    stop_with(root, transcript)
+
+    assert tool_call(root, "main-call")["status"] == "error"
+    assert tool_call(root, "sub-call")["status"] == "running"
+    assert [event["agent_id"] for event in events(root, EVENT_TOOL_DENIED)] == [MAIN_AGENT]
+
+
+def test_subagent_stop_closes_the_blocked_calls_of_that_agent_and_not_those_of_another(root, tmp_path):
+    transcript = tmp_path / "agent-a1.jsonl"
+    append_transcript(
+        transcript,
+        [
+            assistant("m1", usage(1, 1), ["own-call"], sidechain=True),
+            tool_result("own-call", HOOK_MESSAGE),
+            tool_result("main-call", HOOK_MESSAGE),
+            tool_result("other-call", HOOK_MESSAGE),
+        ],
+    )
+    fire(root, EVENT_SUBAGENT_START, agent_id="a1", agent_type="implementer")
+    start_call(root, "own-call", agent_id="a1")
+    start_call(root, "main-call")
+    start_call(root, "other-call", agent_id="a2")
+
+    code = fire(
+        root, EVENT_SUBAGENT_STOP, agent_id="a1", agent_type="implementer",
+        agent_transcript_path=str(transcript),
+    )
+
+    assert code == SUCCESS_EXIT_CODE
+    assert tool_call(root, "own-call")["status"] == "error"
+    assert tool_call(root, "main-call")["status"] == "running"
+    assert tool_call(root, "other-call")["status"] == "running"
+    denied = events(root, EVENT_TOOL_DENIED)
+    assert [event["agent_id"] for event in denied] == ["a1"]
+    assert len(events(root, "subagent_stop")) == 1
+
+
+def test_subagent_stop_without_transcript_records_no_denial(root):
+    fire(root, EVENT_SUBAGENT_START, agent_id="a1", agent_type="implementer")
+    start_call(root, "own-call", agent_id="a1")
+
+    fire(root, EVENT_SUBAGENT_STOP, agent_id="a1", agent_type="implementer")
+
+    assert tool_call(root, "own-call")["status"] == "running"
+    assert events(root, EVENT_TOOL_DENIED) == []
+
+
+def test_the_sandbox_hooks_experiment_passes_with_the_denials_the_hook_records(root, tmp_path):
+    start_call(root, "t1", tool_input={"file_path": "/workspace/repo/.env"})
+    start_call(root, "t2", tool_name="Bash", tool_input={"command": "printenv"})
+    start_call(root, "t3", tool_name="Bash", tool_input={"command": "psql -c 'select 1' app"})
+    transcript = append_transcript(
+        tmp_path / "main.jsonl", [tool_result(name, HOOK_MESSAGE) for name in ("t1", "t2", "t3")]
+    )
+
+    stop_with(root, transcript)
+
+    conn = sqlite3.connect(str(root / ".harness" / "traces.db"))
+    conn.row_factory = sqlite3.Row
+    try:
+        outcome = experiment_checks.evaluate_hooks(conn)
+    finally:
+        conn.close()
+    assert outcome.status == experiment_checks.PASSED

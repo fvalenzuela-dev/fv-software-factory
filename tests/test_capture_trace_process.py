@@ -210,3 +210,30 @@ def test_hook_still_loads_storage_modules_when_harness_dir_exists(tmp_path):
     loaded = loaded_heavy_modules(root, {"CLAUDE_PROJECT_DIR": str(root)})
 
     assert set(loaded) == set(HEAVY_MODULES)
+
+
+def test_script_closes_a_blocked_call_from_the_transcript_with_no_output(root, tmp_path):
+    block = {
+        "type": "tool_result", "tool_use_id": "t1", "is_error": True,
+        "content": "Bloqueado por el harness: password=abc123",
+    }
+    transcript = tmp_path / "main.jsonl"
+    transcript.write_text(
+        json.dumps({"type": "user", "message": {"role": "user", "content": [block]}}) + "\n", encoding="utf-8"
+    )
+    pre = payload("PreToolUse", tool_name="Read", tool_use_id="t1", tool_input={"file_path": "/work/.env"})
+    stop = payload("Stop", transcript_path=str(transcript))
+
+    first = run_hook(pre, root)
+    second = run_hook(stop, root)
+
+    assert (first.returncode, first.stdout, first.stderr) == (SUCCESS_EXIT_CODE, "", "")
+    assert (second.returncode, second.stdout, second.stderr) == (SUCCESS_EXIT_CODE, "", "")
+    conn = sqlite3.connect(str(root / ".harness" / "traces.db"))
+    stored = conn.execute("SELECT status, result_snippet FROM tool_calls").fetchall()
+    kinds = [row[0] for row in conn.execute("SELECT kind FROM events ORDER BY id")]
+    conn.close()
+    assert stored[0][0] == "error"
+    assert "Bloqueado por el harness" in stored[0][1]
+    assert "abc123" not in stored[0][1]
+    assert "tool_denied" in kinds

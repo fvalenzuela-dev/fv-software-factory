@@ -460,3 +460,30 @@ def test_open_store_creates_the_database_readable_only_by_its_owner(tmp_path):
 
     mode = (tmp_path / ".harness" / "traces.db").stat().st_mode & 0o777
     assert mode == OWNER_ONLY_MODE
+
+
+def _start(conn, tool_use_id, agent_id, tool_name="Bash"):
+    traces_store.start_tool_call(
+        conn, tool_use_id, session_id=SESSION, agent_id=agent_id, tool_name=tool_name,
+        input_json="{}", started_at=STARTED,
+    )
+
+
+def test_kind_tool_denied_names_the_event_of_a_blocked_call():
+    assert traces_store.KIND_TOOL_DENIED == "tool_denied"
+
+
+def test_open_tool_calls_lists_only_the_running_calls_of_the_agent_in_start_order(conn):
+    _start(conn, "t1", "a1", "Read")
+    _start(conn, "t2", "a1", "Bash")
+    _start(conn, "t3", "a1")
+    _start(conn, "other", "a2")
+    traces_store.finish_tool_call(conn, "t3", status=traces_store.STATUS_OK, ended_at=ENDED)
+
+    found = traces_store.open_tool_calls(conn, "a1")
+
+    assert found == [("t1", "Read"), ("t2", "Bash")]
+
+
+def test_open_tool_calls_of_an_agent_without_calls_is_empty(conn):
+    assert traces_store.open_tool_calls(conn, "nobody") == []

@@ -7,6 +7,8 @@ the same ``usage`` and ``isSidechain`` marking sub-agent entries.
 
 import json
 
+import pytest
+
 import traces_tokens
 
 MODEL = "claude-opus-5-5"
@@ -374,3 +376,76 @@ def test_read_agent_meta_ignores_fields_that_are_not_text(tmp_path):
     assert meta.agent_type is None
     assert meta.description is None
     assert meta.tool_use_id == "toolu_9"
+
+
+def tool_result(tool_use_id, content, is_error=True):
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": content}
+    if is_error is not None:
+        block["is_error"] = is_error
+    return {"type": "user", "message": {"role": "user", "content": [block]}}
+
+
+def test_read_tool_errors_returns_the_text_of_an_error_result_by_id(tmp_path):
+    path = write_transcript(
+        tmp_path / "t.jsonl", [tool_result("t1", "Bloqueado por el harness: x"), tool_result("t2", "y")]
+    )
+
+    errors = traces_tokens.read_tool_errors(path, ["t1"])
+
+    assert errors == {"t1": "Bloqueado por el harness: x"}
+
+
+def test_read_tool_errors_joins_the_text_blocks_of_a_list_content(tmp_path):
+    content = [{"type": "text", "text": "first"}, {"type": "image"}, {"type": "text", "text": "second"}]
+    path = write_transcript(tmp_path / "t.jsonl", [tool_result("t1", content)])
+
+    errors = traces_tokens.read_tool_errors(path, ["t1"])
+
+    assert errors == {"t1": "first\nsecond"}
+
+
+@pytest.mark.parametrize("is_error", [False, None, "true", 1])
+def test_read_tool_errors_ignores_results_that_are_not_flagged_as_errors(tmp_path, is_error):
+    path = write_transcript(tmp_path / "t.jsonl", [tool_result("t1", "fine", is_error=is_error)])
+
+    assert traces_tokens.read_tool_errors(path, ["t1"]) == {}
+
+
+def test_read_tool_errors_ignores_ids_that_were_not_asked_for(tmp_path):
+    path = write_transcript(tmp_path / "t.jsonl", [tool_result("other", "boom")])
+
+    assert traces_tokens.read_tool_errors(path, ["t1"]) == {}
+
+
+def test_read_tool_errors_ignores_error_blocks_outside_user_entries(tmp_path):
+    entry = tool_result("t1", "boom")
+    entry["type"] = "assistant"
+    path = write_transcript(tmp_path / "t.jsonl", [entry])
+
+    assert traces_tokens.read_tool_errors(path, ["t1"]) == {}
+
+
+def test_read_tool_errors_survives_broken_lines_and_odd_shapes(tmp_path):
+    odd = [
+        "{not json", "[]", {"type": "user"}, {"type": "user", "message": "text"},
+        {"type": "user", "message": {"content": "text"}}, {"type": "user", "message": {"content": ["x", 3]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True}]}},
+        tool_result("t1", {"unexpected": "shape"}),
+        tool_result("t2", "real reason"),
+    ]
+    path = write_transcript(tmp_path / "t.jsonl", odd)
+
+    errors = traces_tokens.read_tool_errors(path, ["t1", "t2"])
+
+    assert errors == {"t1": "", "t2": "real reason"}
+
+
+def test_read_tool_errors_of_a_missing_or_unreadable_file_is_empty(tmp_path):
+    assert traces_tokens.read_tool_errors(str(tmp_path / "missing.jsonl"), ["t1"]) == {}
+    assert traces_tokens.read_tool_errors(str(tmp_path), ["t1"]) == {}
+
+
+def test_read_tool_errors_without_ids_is_empty(tmp_path):
+    path = write_transcript(tmp_path / "t.jsonl", [tool_result("t1", "boom")])
+
+    assert traces_tokens.read_tool_errors(path, []) == {}
