@@ -562,13 +562,33 @@ BAD_SHAPES = [
     ),
     pytest.param(
         {"type": {"x": 1}},
-        SHAPE_PREFIX + "type debe ser un nombre o una lista de nombres",
+        SHAPE_PREFIX + "type debe ser un nombre o una lista no vacía de nombres",
         id="type-is-a-dict",
     ),
     pytest.param(
         {"type": ["string", {}]},
-        SHAPE_PREFIX + "type debe ser un nombre o una lista de nombres",
+        SHAPE_PREFIX + "type debe ser un nombre o una lista no vacía de nombres",
         id="type-list-has-a-dict",
+    ),
+    pytest.param(
+        {"type": []},
+        SHAPE_PREFIX + "type debe ser un nombre o una lista no vacía de nombres",
+        id="type-is-an-empty-list",
+    ),
+    pytest.param(
+        {"minItems": -1},
+        SHAPE_PREFIX + "minItems debe ser un entero no negativo",
+        id="min-items-is-negative",
+    ),
+    pytest.param(
+        {"maxItems": -2},
+        SHAPE_PREFIX + "maxItems debe ser un entero no negativo",
+        id="max-items-is-negative",
+    ),
+    pytest.param(
+        {"minLength": -3},
+        SHAPE_PREFIX + "minLength debe ser un entero no negativo",
+        id="min-length-is-negative",
     ),
     pytest.param(
         {"additionalProperties": {"type": "string"}},
@@ -594,13 +614,13 @@ BAD_SHAPES = [
         {"enum": "abc"}, SHAPE_PREFIX + "enum debe ser una lista", id="enum-is-a-string"
     ),
     pytest.param(
-        {"minItems": "1"}, SHAPE_PREFIX + "minItems debe ser un entero", id="min-items-is-text"
+        {"minItems": "1"}, SHAPE_PREFIX + "minItems debe ser un entero no negativo", id="min-items-is-text"
     ),
     pytest.param(
-        {"maxItems": True}, SHAPE_PREFIX + "maxItems debe ser un entero", id="max-items-is-boolean"
+        {"maxItems": True}, SHAPE_PREFIX + "maxItems debe ser un entero no negativo", id="max-items-is-boolean"
     ),
     pytest.param(
-        {"minLength": 1.5}, SHAPE_PREFIX + "minLength debe ser un entero", id="min-length-is-float"
+        {"minLength": 1.5}, SHAPE_PREFIX + "minLength debe ser un entero no negativo", id="min-length-is-float"
     ),
     pytest.param(
         {"minimum": "0"}, SHAPE_PREFIX + "minimum debe ser un número", id="minimum-is-text"
@@ -632,6 +652,10 @@ def test_main_exits_with_two_and_no_traceback_on_unsupported_shapes(
 
     assert code == EXIT_INVALID
     assert capsys.readouterr().err.splitlines() == [f"{schema_file}: {message}"]
+
+
+def test_zero_counts_are_supported():
+    assert schema_check.check_schema({"minItems": 0, "maxItems": 0, "minLength": 0}) == []
 
 
 def test_numeric_limits_accept_floats_and_integers():
