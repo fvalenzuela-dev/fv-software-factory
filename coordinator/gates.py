@@ -1,0 +1,308 @@
+"""The gates: pure decisions that check with data from git what an agent says it did.
+
+"The agent proposes, the code disposes." Each gate receives data already read by
+``git_client`` (or by ``board.py``) and returns a ``GateResult``; nothing here calls git or
+starts a process. The outcome says what the coordinator does:
+
+* ``pass``: nothing to report.
+* ``friction``: it is noted and the reviewers are told.
+* ``return``: the work goes back to the ``implementer`` as a blocking observation.
+* ``fail``: the run ends as not accepted.
+
+The messages a person reads are in Spanish; identifiers and docstrings are in English.
+"""
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+import board
+import git_client
+import protect_secrets
+
+OUTCOME_PASS = "pass"
+OUTCOME_FRICTION = "friction"
+OUTCOME_RETURN = "return"
+OUTCOME_FAIL = "fail"
+PASSING_OUTCOMES = (OUTCOME_PASS, OUTCOME_FRICTION)
+GATE_UNTOUCHED = "untouched"
+GATE_TDD = "tdd"
+GATE_PATHS = "paths"
+GATE_SIZE = "size"
+SHORT_SHA_LENGTH = 7
+REASON_SEPARATOR = " | "
+LIST_SEPARATOR = ", "
+
+UNTOUCHED_CHECKED = "rama, refs ajenas, configuración de git, historia y árbol versionado"
+UNTOUCHED_BRANCH_MESSAGE = "HEAD no está en la rama de trabajo '{branch}' (está en {current})."
+UNTOUCHED_DETACHED = "HEAD desprendido"
+UNTOUCHED_REF_CHANGED_MESSAGE = "La referencia {ref} cambió."
+UNTOUCHED_REF_REMOVED_MESSAGE = "La referencia {ref} desapareció."
+UNTOUCHED_REF_ADDED_MESSAGE = "Apareció la referencia {ref}."
+UNTOUCHED_CONFIG_MESSAGE = "Cambió la configuración o los hooks de git."
+UNTOUCHED_REWRITTEN_MESSAGE = "Se reescribió la historia: se perdieron los commits {shas}."
+UNTOUCHED_MERGES_MESSAGE = "Hay commits de merge: {shas}."
+UNTOUCHED_HEAD_MOVED_MESSAGE = "Un agente que no debía commitear movió HEAD a {sha}."
+UNTOUCHED_DIRTY_MESSAGE = "Quedaron cambios versionados sin commitear: {paths}."
+
+TDD_CHECKED = "asuntos, ámbitos, rondas y archivos de los commits de la etapa"
+TDD_NO_COMMITS_MESSAGE = "La etapa no tiene commits."
+TDD_INVALID_SUBJECT_MESSAGE = "El commit {sha} no tiene la forma tipo(ámbito): asunto con el ámbito {scope} y un tipo válido."
+TDD_FUTURE_ROUND_MESSAGE = "El commit {sha} es de la ronda {commit_round}, pero la ronda actual es la {round_k}."
+TDD_NO_ROUND_COMMITS_MESSAGE = "No hay commits de la ronda {round_k} (revisión {round_k}:)."
+TDD_CODE_NOT_ALLOWED_MESSAGE = "El commit {sha} cambia código, pero la etapa no lleva TDD: solo se permiten docs y chore."
+TDD_GREEN_WITHOUT_RED_MESSAGE = "El commit {sha} (verde) no tiene un rojo anterior en su ronda."
+TDD_RED_WITHOUT_FILES_MESSAGE = "El commit rojo {sha} no tiene archivos."
+TDD_RED_NOT_TESTS_MESSAGE = "El commit rojo {sha} toca archivos que no son de pruebas: {files}."
+TDD_MISSING_PHASE_MESSAGE = "La primera ronda no tiene un commit {phase}."
+TDD_PHASE_RED = "rojo"
+TDD_PHASE_GREEN = "verde"
+SUBJECT_PATTERN = re.compile(r"^(?P<type>[a-z]+)(?P<scope>\([^)]*\)): (?P<message>.*)$")
+TYPE_TEST = "test"
+CODE_TYPES = ("feat", "fix")
+NON_CODE_TYPES = ("docs", "chore")
+VALID_TYPES = (TYPE_TEST, "refactor") + CODE_TYPES + NON_CODE_TYPES
+RED_MARK = "🔴"
+FIRST_ROUND = 0
+
+PATHS_CHECKED = "rutas cambiadas frente a las prohibidas y al plan"
+PATHS_HARNESS_MESSAGE = "Se tocó una ruta del harness: {path}."
+PATHS_GIT_MESSAGE = "Se tocó una ruta con un componente .git: {path}."
+PATHS_SECRET_MESSAGE = "Se tocó un archivo que puede contener secretos (S-01): {path}."
+PATHS_LINK_MESSAGE = "Se agregó o cambió un enlace simbólico o un submódulo: {path}."
+PATHS_OUTSIDE_PLAN_MESSAGE = "El archivo {path} no está en la lista del plan."
+GIT_COMPONENT = ".git"
+LINK_MODES = ("120000", "160000")
+CURRENT_DIR_PREFIX = "./"
+
+SIZE_CHECKED = "tamaño del cambio frente a los umbrales"
+SIZE_EXCEEDED_MESSAGE = "Se superó el umbral de: {names}."
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """The result of one gate: its name, what to do, why (Spanish), what it checked and figures."""
+
+    name: str
+    outcome: str
+    reasons: Tuple[str, ...]
+    checked: str
+    data: Dict[str, Any] = field(default_factory=dict)
+
+
+def _short(sha: str) -> str:
+    """Return the short form of a sha used in messages."""
+    return sha[:SHORT_SHA_LENGTH]
+
+
+def _decide(name: str, checked: str, fail: List[str], returned: List[str], friction: List[str],
+            data: Optional[Dict[str, Any]] = None) -> GateResult:
+    """Build a result: ``fail`` beats ``return``, which beats ``friction``; every reason is kept."""
+    if fail:
+        outcome = OUTCOME_FAIL
+    elif returned:
+        outcome = OUTCOME_RETURN
+    elif friction:
+        outcome = OUTCOME_FRICTION
+    else:
+        outcome = OUTCOME_PASS
+    return GateResult(name, outcome, tuple(fail + returned + friction), checked, data or {})
+
+
+def check_untouched(
+    before: git_client.RepoSnapshot,
+    after: git_client.RepoSnapshot,
+    branch: str,
+    ancestry: git_client.Ancestry,
+    dirty_paths: Sequence[str],
+    commits_allowed: bool,
+) -> GateResult:
+    """Check that nobody but the agent's own commits touched the repository.
+
+    Args:
+        before: Photo taken before launching the agent.
+        after: Photo taken when it came back.
+        branch: Working branch the run owns.
+        ancestry: Rewritten commits and merges between both heads (ignored without commits).
+        dirty_paths: Tracked paths with uncommitted changes.
+        commits_allowed: True for the ``implementer``; False for read-only agents.
+
+    Returns:
+        ``fail`` for another branch, a foreign ref, config or hooks, rewritten history, merges, a
+        moved head without permission or dirty files for a read-only agent; ``return`` if the
+        ``implementer`` left dirty files; otherwise ``pass``.
+    """
+    fail: List[str] = []
+    returned: List[str] = []
+    if after.branch != branch:
+        current = after.branch or UNTOUCHED_DETACHED
+        fail.append(UNTOUCHED_BRANCH_MESSAGE.format(branch=branch, current=current))
+    own_ref = git_client.HEADS_PREFIX + branch
+    for ref in sorted(set(before.refs) | set(after.refs)):
+        if ref == own_ref or before.refs.get(ref) == after.refs.get(ref):
+            continue
+        if ref not in after.refs:
+            fail.append(UNTOUCHED_REF_REMOVED_MESSAGE.format(ref=ref))
+        elif ref not in before.refs:
+            fail.append(UNTOUCHED_REF_ADDED_MESSAGE.format(ref=ref))
+        else:
+            fail.append(UNTOUCHED_REF_CHANGED_MESSAGE.format(ref=ref))
+    if before.config_digest != after.config_digest:
+        fail.append(UNTOUCHED_CONFIG_MESSAGE)
+    if commits_allowed:
+        if ancestry.rewritten:
+            fail.append(UNTOUCHED_REWRITTEN_MESSAGE.format(shas=LIST_SEPARATOR.join(map(_short, ancestry.rewritten))))
+        if ancestry.merges:
+            fail.append(UNTOUCHED_MERGES_MESSAGE.format(shas=LIST_SEPARATOR.join(map(_short, ancestry.merges))))
+    elif after.head != before.head:
+        fail.append(UNTOUCHED_HEAD_MOVED_MESSAGE.format(sha=_short(after.head)))
+    if dirty_paths:
+        message = UNTOUCHED_DIRTY_MESSAGE.format(paths=LIST_SEPARATOR.join(dirty_paths))
+        (returned if commits_allowed else fail).append(message)
+    data = {"head_before": before.head, "head_after": after.head}
+    return _decide(GATE_UNTOUCHED, UNTOUCHED_CHECKED, fail, returned, [], data)
+
+
+def _commit_round(subject: str) -> int:
+    """Return the round of a commit: its ``revisión <n>:`` mark or the first round."""
+    match = board.REVISION_PATTERN.search(subject)
+    return int(match.group(1)) if match else FIRST_ROUND
+
+
+def needs_tdd(commits: Sequence[git_client.Commit]) -> bool:
+    """Return True when any commit is not ``docs`` or ``chore`` (the direct path decides TDD this way)."""
+    for item in commits:
+        match = SUBJECT_PATTERN.match(item.subject)
+        if not match or match.group("type") not in NON_CODE_TYPES:
+            return True
+    return False
+
+
+def _red_problems(item: git_client.Commit) -> List[str]:
+    """Return the reasons why a red commit is not made only of test files."""
+    if not item.files:
+        return [TDD_RED_WITHOUT_FILES_MESSAGE.format(sha=_short(item.sha))]
+    others = [path for path in item.files if board.classify_path(path) != board.KIND_TEST]
+    if others:
+        return [TDD_RED_NOT_TESTS_MESSAGE.format(sha=_short(item.sha), files=LIST_SEPARATOR.join(others))]
+    return []
+
+
+def check_tdd(
+    commits: Sequence[git_client.Commit], scope: str, tdd_required: bool, round_k: int,
+) -> GateResult:
+    """Check the TDD structure of ``<base>..HEAD`` (not that the tests fail for the right reason).
+
+    Args:
+        commits: Commits oldest first.
+        scope: Exact commit scope with its parentheses, such as ``(id-E1)`` or ``(id)``.
+        tdd_required: Whether the work has code; if not, only ``docs`` and ``chore`` are valid.
+        round_k: Current round: 0 for the first implementation, ``k`` of ``revisión <k>:`` after.
+
+    Returns:
+        ``return`` with every violation (short sha in each reason), or ``pass``.
+    """
+    returned: List[str] = []
+    rounds_with_commits: Set[int] = set()
+    reds: Set[int] = set()
+    greens: Set[int] = set()
+    if not commits:
+        returned.append(TDD_NO_COMMITS_MESSAGE)
+    for item in commits:
+        sha = _short(item.sha)
+        match = SUBJECT_PATTERN.match(item.subject)
+        if not match or match.group("scope") != scope or match.group("type") not in VALID_TYPES:
+            returned.append(TDD_INVALID_SUBJECT_MESSAGE.format(sha=sha, scope=scope))
+            continue
+        commit_round = _commit_round(item.subject)
+        if commit_round > round_k:
+            returned.append(TDD_FUTURE_ROUND_MESSAGE.format(sha=sha, commit_round=commit_round, round_k=round_k))
+            continue
+        rounds_with_commits.add(commit_round)
+        commit_type = match.group("type")
+        if not tdd_required:
+            if commit_type not in NON_CODE_TYPES:
+                returned.append(TDD_CODE_NOT_ALLOWED_MESSAGE.format(sha=sha))
+        elif commit_type == TYPE_TEST and match.group("message").startswith(RED_MARK):
+            reds.add(commit_round)
+            returned.extend(_red_problems(item))
+        elif commit_type in CODE_TYPES:
+            greens.add(commit_round)
+            if commit_round not in reds:
+                returned.append(TDD_GREEN_WITHOUT_RED_MESSAGE.format(sha=sha))
+    if commits and round_k not in rounds_with_commits:
+        returned.append(TDD_NO_ROUND_COMMITS_MESSAGE.format(round_k=round_k))
+    if tdd_required and commits:
+        if FIRST_ROUND not in reds:
+            returned.append(TDD_MISSING_PHASE_MESSAGE.format(phase=TDD_PHASE_RED))
+        if FIRST_ROUND not in greens:
+            returned.append(TDD_MISSING_PHASE_MESSAGE.format(phase=TDD_PHASE_GREEN))
+    data = {"commits": len(commits), "round": round_k}
+    return _decide(GATE_TDD, TDD_CHECKED, [], returned, [], data)
+
+
+def _forbidden_reason(change: git_client.ChangedPath) -> Optional[str]:
+    """Return why a changed path is forbidden, or ``None`` when it is allowed."""
+    parts = [part.lower() for part in change.path.split(board.PATH_SEPARATOR)]
+    if git_client.is_harness_path(change.path):
+        return PATHS_HARNESS_MESSAGE.format(path=change.path)
+    if GIT_COMPONENT in parts:
+        return PATHS_GIT_MESSAGE.format(path=change.path)
+    if protect_secrets.is_secret_path(change.path):
+        return PATHS_SECRET_MESSAGE.format(path=change.path)
+    if change.mode in LINK_MODES:
+        return PATHS_LINK_MESSAGE.format(path=change.path)
+    return None
+
+
+def _plain_path(path: str) -> str:
+    """Return ``path`` without a leading ``./``."""
+    return path[len(CURRENT_DIR_PREFIX):] if path.startswith(CURRENT_DIR_PREFIX) else path
+
+
+def check_paths(changes: Sequence[git_client.ChangedPath], plan_files: Optional[Sequence[str]]) -> GateResult:
+    """Check the changed paths against the forbidden ones and, if given, against the plan.
+
+    Args:
+        changes: Files changed in ``<base>..HEAD`` (a deleted file counts too).
+        plan_files: ``stage.files`` paths of the plan, or ``None`` on the direct path.
+
+    Returns:
+        ``fail`` for the harness folder, a ``.git`` component, a secret (``S-01``), a symlink or a
+        submodule; ``friction`` for a change file outside the plan (tests and docs never); else ``pass``.
+    """
+    allowed = None if plan_files is None else {_plain_path(path) for path in plan_files}
+    fail: List[str] = []
+    friction: List[str] = []
+    for change in changes:
+        reason = _forbidden_reason(change)
+        if reason:
+            fail.append(reason)
+        elif allowed is not None and board.classify_path(change.path) == board.KIND_CHANGE:
+            if change.path not in allowed:
+                friction.append(PATHS_OUTSIDE_PLAN_MESSAGE.format(path=change.path))
+    return _decide(GATE_PATHS, PATHS_CHECKED, fail, [], friction, {"files": len(changes)})
+
+
+def check_size(diff_result: Dict[str, Any], mode: str) -> GateResult:
+    """Check the ``exceeded`` list of ``diff-check``: friction in ``stage``, fail in ``direct``."""
+    exceeded = list(diff_result["exceeded"])
+    if not exceeded:
+        return _decide(GATE_SIZE, SIZE_CHECKED, [], [], [], dict(diff_result))
+    reason = SIZE_EXCEEDED_MESSAGE.format(names=LIST_SEPARATOR.join(exceeded))
+    if mode == board.MODE_DIRECT:
+        return _decide(GATE_SIZE, SIZE_CHECKED, [reason], [], [], dict(diff_result))
+    return _decide(GATE_SIZE, SIZE_CHECKED, [], [], [reason], dict(diff_result))
+
+
+def record_gate(trace: Any, result: GateResult, stage: Optional[int], iteration: Optional[int]) -> None:
+    """Write a gate result to the run trace (``RunTrace.gate``): ``friction`` still counts as passed."""
+    trace.gate(
+        name=result.name,
+        passed=result.outcome in PASSING_OUTCOMES,
+        checked=result.checked,
+        reason=REASON_SEPARATOR.join(result.reasons) if result.reasons else None,
+        data=result.data or None,
+        stage=stage,
+        iteration=iteration,
+    )

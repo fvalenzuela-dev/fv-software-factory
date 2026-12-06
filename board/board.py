@@ -208,6 +208,7 @@ REJECT_DETAIL_DIRECT_TEMPLATE = "ronda directa: {reason}"
 REJECT_REASON_SEPARATOR = ", "
 SHA_PATTERN = re.compile(r"[0-9a-fA-F]{4,40}")
 GIT_TIMEOUT_SECONDS = 30
+GIT_HARDENING_ARGS = ("-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
 GIT_FIELD_SEPARATOR = "\x1f"
 GIT_NUL = "\x00"
 FIRST_STAGE_NUMBER = 1
@@ -1085,12 +1086,14 @@ def combine_verdicts(root: str, args: argparse.Namespace) -> None:
 def run_git(root: str, args: List[str]) -> str:
     """Run ``git -C root <args>`` without a shell and return its standard output.
 
-    This is the only place that starts git for the read-only queries, so every call
-    gets the same safety: argument list, timeout, and no external diff programs.
+    This is the only place that starts git (for the queries of ``board.py`` and for the
+    coordinator, which also writes through it), so every call gets the same safety: argument
+    list, timeout, and the repository configuration cannot run code (no ``core.fsmonitor``
+    and no hooks: an agent writes to the same repository).
 
     Args:
         root: Project root used as the git working directory.
-        args: Arguments after ``git -C <root> -c core.quotepath=off``.
+        args: Arguments after ``git -C <root>`` and ``GIT_HARDENING_ARGS``.
 
     Returns:
         The standard output of git.
@@ -1098,7 +1101,7 @@ def run_git(root: str, args: List[str]) -> str:
     Raises:
         BoardError: If git is missing, times out or fails (for example, not a repository).
     """
-    command = ["git", "-C", root, "-c", "core.quotepath=off", *args]
+    command = ["git", "-C", root, *GIT_HARDENING_ARGS, *args]
     try:
         completed = subprocess.run(
             command, capture_output=True, text=True, check=True, timeout=GIT_TIMEOUT_SECONDS,

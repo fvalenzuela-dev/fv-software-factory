@@ -5,10 +5,12 @@ deterministic, so it is not mocked) and runs ``board.main`` against it.
 """
 
 import json
+import stat
 import subprocess
 
 import pytest
 
+import board
 from board_support import run
 
 SUCCESS_EXIT_CODE = 0
@@ -161,3 +163,30 @@ def test_next_k_does_not_create_harness_folder_or_traces(repo, capsys):
 
     assert code == SUCCESS_EXIT_CODE
     assert not (repo / ".harness").exists()
+
+
+def make_executable(path, body):
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def test_run_git_never_runs_the_fsmonitor_of_the_repo_config(repo):
+    marker = repo / "fsmonitor-ran"
+    script = repo / "fsmonitor.sh"
+    make_executable(script, f"#!/bin/sh\ntouch '{marker}'\nprintf '\\0'\n")
+    git(repo, "config", "core.fsmonitor", str(script))
+    (repo / "base.txt").write_text("changed", encoding="utf-8")
+
+    output = board.run_git(str(repo), ["status", "--porcelain"])
+
+    assert "base.txt" in output
+    assert not marker.exists()
+
+
+def test_run_git_never_runs_the_hooks_of_the_repo(repo):
+    marker = repo / "hook-ran"
+    make_executable(repo / ".git" / "hooks" / "post-checkout", f"#!/bin/sh\ntouch '{marker}'\n")
+
+    board.run_git(str(repo), ["switch", "-c", "other"])
+
+    assert not marker.exists()
