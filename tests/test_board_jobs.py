@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -565,3 +566,15 @@ def test_derive_phase_ignores_a_leftover_pause(stages, expected_phase):
     job = {"result": None, "stages": stages, "review": None, "pause": {"reason": "decision", "stages": []}}
 
     assert board.derive_phase(job) == expected_phase
+
+
+def test_board_script_runs_in_isolated_mode_and_imports_its_sibling_modules(tmp_path):
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "board", "board.py")
+
+    result = subprocess.run(
+        [sys.executable, "-I", script, "--root", str(tmp_path), "next-k", "--id", "x"],
+        capture_output=True, text=True, timeout=60,
+    )
+
+    assert "ModuleNotFoundError" not in result.stderr
+    assert result.returncode == INVALID_USAGE_EXIT_CODE

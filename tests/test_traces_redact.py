@@ -566,3 +566,66 @@ def test_redact_tool_input_masks_secrets_inside_dictionary_keys():
     result = traces_redact.redact_tool_input("Bash", {"Authorization: Bearer abc999": 1})
 
     assert result == {"Authorization: Bearer " + REDACTED: 1}
+
+
+def test_redact_detail_turns_non_finite_floats_into_none():
+    detail = {"a": float("nan"), "b": float("inf"), "c": float("-inf")}
+
+    assert traces_redact.redact_detail(detail) == {"a": None, "b": None, "c": None}
+
+
+def test_redact_detail_keeps_finite_numbers_booleans_and_none():
+    detail = {"cost_usd": 0.42, "n": 3, "ok": True, "x": None}
+
+    assert traces_redact.redact_detail(detail) == detail
+
+
+def test_redact_detail_masks_a_secret_in_a_nested_text():
+    detail = {"outer": {"items": ["see ghp_" + "a" * 36]}}
+
+    assert traces_redact.redact_detail(detail) == {"outer": {"items": ["see " + REDACTED]}}
+
+
+def test_redact_detail_masks_secret_named_keys_but_not_the_usage_counters():
+    result = traces_redact.redact_detail({"api_key": "abc", "usage": {"input": 5}})
+
+    assert result == {"api_key": REDACTED, "usage": {"input": 5}}
+
+
+def test_redact_detail_trims_a_huge_text():
+    result = traces_redact.redact_detail({"text": "a" * 50_000})
+
+    assert result["text"] == "a" * INPUT_LIMIT + "…[recortado 49000]"
+
+
+def test_redact_detail_shares_one_budget_across_all_values():
+    result = traces_redact.redact_detail({"f" + str(i).zfill(3): "a" * 1000 for i in range(100)})
+
+    assert result["f000"] == "a" * 1000
+    assert result["f099"] == traces_redact.BUDGET_EXCEEDED_VALUE
+
+
+def test_redact_detail_cuts_deep_nesting_without_raising():
+    value = "end"
+    for _ in range(20):
+        value = {"k": value}
+
+    result = traces_redact.redact_detail(value)
+
+    for _ in range(traces_redact.MAX_DEPTH // 2):
+        result = result["k"]
+    assert traces_redact.TRUNCATED_DEPTH_VALUE in str(result)
+
+
+class BrokenStr:
+    def __str__(self):
+        raise RuntimeError("boom")
+
+
+def test_redact_detail_of_a_non_dictionary_is_empty():
+    for value in (None, ["a"], "text", BrokenStr(), 3):
+        assert traces_redact.redact_detail(value) == {}
+
+
+def test_redact_tool_input_turns_non_finite_floats_into_none():
+    assert traces_redact.redact_tool_input("Bash", {"x": float("nan")}) == {"x": None}
