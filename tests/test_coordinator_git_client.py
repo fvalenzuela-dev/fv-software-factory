@@ -129,3 +129,19 @@ def test_parse_status_does_not_swallow_the_next_entry_after_a_plain_change():
 
 def test_parse_status_rename_without_origin_keeps_only_the_new_path():
     assert git_client.parse_status(f"R  new.py{NUL}") == ["new.py"]
+
+
+@pytest.mark.parametrize("path", [".harness", ".harness/x", ".Harness/x", ".HARNESS/a/b"])
+def test_is_harness_path_ignores_case_and_covers_the_whole_folder(path):
+    assert git_client.is_harness_path(path) is True
+
+
+@pytest.mark.parametrize("path", [".harness2/x", "docs/.harness/x", "harness/x", ""])
+def test_is_harness_path_only_matches_the_first_component(path):
+    assert git_client.is_harness_path(path) is False
+
+
+def test_parse_status_skips_the_harness_folder_whatever_its_case():
+    output = status_entry(" M", ".Harness/board.json") + status_entry(" M", "src/a.py")
+
+    assert git_client.parse_status(output) == ["src/a.py"]

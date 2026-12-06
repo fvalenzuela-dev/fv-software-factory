@@ -721,3 +721,17 @@ def test_a_default_result_does_not_share_its_data_between_instances():
     first.data["x"] = 1
 
     assert second.data == {}
+
+
+def test_tdd_keeps_evaluating_after_an_invalid_or_future_commit():
+    invalid = commit("8", "wip")
+    future = commit("7", "refactor(x-E1): 🔵 revisión 3: forma", ("a.py",))
+    orphan_green = commit("2", "feat(x-E1): 🟢 sin rojo", ("src/a.py",))
+    bad_red = commit("1", "test(x-E1): 🔴 rojo con código", ("src/a.py",))
+
+    result = tdd([invalid, future, orphan_green, bad_red], round_k=2)
+
+    joined = " ".join(result.reasons)
+    for sha_char in "8721":
+        assert sha_char * gates.SHORT_SHA_LENGTH in joined
+
