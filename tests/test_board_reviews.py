@@ -382,6 +382,22 @@ def test_verdict_rejects_a_link_in_the_verdicts_folder_that_points_inside_harnes
     assert_rejected(root, capsys, before, "No existe el archivo de veredicto", exit_code)
 
 
+def test_verdict_accepts_a_file_when_the_project_root_is_reached_through_a_symlink(tmp_path):
+    real_root = tmp_path.resolve() / "real"
+    real_root.mkdir()
+    linked_root = tmp_path.resolve() / "linked"
+    os.symlink(real_root, linked_root)
+    start_staged_job(linked_root)
+    start_round(linked_root)
+    answer = harness_file(linked_root, "trabajos/demo/veredictos/answer.md")
+
+    exit_code = verdict_with_file(linked_root, str(answer))
+
+    stored = get_job(linked_root)["review"]["verdicts"][0]["file"]
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert stored == "trabajos/demo/veredictos/answer.md"
+
+
 def test_verdict_names_the_verdicts_folder_of_the_job_in_the_error(tmp_path, capsys):
     start_staged_job(tmp_path)
     start_round(tmp_path)
