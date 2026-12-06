@@ -78,6 +78,8 @@ def seeded_payloads(tmp_path):
     add_verdict(conn, 70, JOB, 1, "RECHAZADA")
     add_event(conn, "pause", 80, JOB, detail={"reason": "x"})
     add_event(conn, "resume", 90, JOB, actor="human", detail={"decision": "approve"})
+    add_event(conn, "turn_end", 100, JOB)
+    add_event(conn, "prompt", 120, JOB, detail={"prompt": "go"})
     payloads = (traces_stats.job_stats(conn, JOB, now=at(200)), traces_stats.overall_stats(conn, now=at(200)))
     conn.close()
     return payloads
@@ -318,3 +320,10 @@ def test_stats_script_no_longer_mentions_batches():
 
     assert "Tanda" not in source
     assert '"batch"' not in source
+
+
+def test_the_api_payloads_expose_no_person_wait_or_person_approvals(seeded_payloads):
+    keys = set().union(*(numeric_keys(payload) for payload in seeded_payloads))
+
+    assert keys.isdisjoint({"human_wait_seconds", "human_wait_percent", "human", "harness_seconds"})
+    assert all(payload["approvals"] == {"reviewers": 0} for payload in seeded_payloads)

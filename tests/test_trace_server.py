@@ -52,10 +52,11 @@ NOT_FOUND_PATHS = [
     "/trabajos/%s/veredictos/../../board.json" % JOB,
     "/trabajos/%s/veredictos/%%2e%%2e/%%2e%%2e/board.json" % JOB,
     "/trabajos/%s/veredictos/..%%2fnotas/20261204T100000Z.md" % JOB,
-    "/trabajos/%s/notas/link.md" % JOB,
-    "/trabajos/%s/notas/inner.md" % JOB,
+    "/trabajos/%s/veredictos/link.md" % JOB,
+    "/trabajos/%s/veredictos/inner.md" % JOB,
     "/trabajos/%s/otro/x.md" % JOB,
     "/trabajos/%s/notas/missing.md" % JOB,
+    NOTE_URL,
     "/trabajos/%s/notas" % JOB,
     "/trabajos/%s/notas/" % JOB,
     "/trabajos/..%%2fplanes/notas/x.md",
@@ -78,8 +79,8 @@ def build_project(tmp_path):
     (root / "README.md").write_text("readme", encoding="utf-8")
     outside = tmp_path / "outside.md"
     outside.write_text("outside secret", encoding="utf-8")
-    os.symlink(str(outside), str(harness / "trabajos" / JOB / "notas" / "link.md"))
-    os.symlink(str(harness / "board.json"), str(harness / "trabajos" / JOB / "notas" / "inner.md"))
+    os.symlink(str(outside), str(harness / "trabajos" / JOB / "veredictos" / "link.md"))
+    os.symlink(str(harness / "board.json"), str(harness / "trabajos" / JOB / "veredictos" / "inner.md"))
     web = tmp_path / "web"
     web.mkdir()
     (web / "dashboard.html").write_text("<html>dashboard</html>", encoding="utf-8")
@@ -278,7 +279,6 @@ def test_unknown_api_routes_are_not_found(seeded_server):
         ("/stats.js", "// stats", "javascript"),
         ("/board.json", BOARD_JSON, "application/json"),
         (VERDICT_URL, "verdict", "text/"),
-        (NOTE_URL, "note", "text/"),
     ],
 )
 def test_whitelisted_paths_are_served(server, path, body, content_type):
@@ -393,7 +393,7 @@ def test_resolve_static_maps_the_whitelist(project):
 
     resolved = {
         path: trace_server.resolve_static(path, harness, web_dir)
-        for path in ("/", "/traces.js", "/stats.js", "/board.json", VERDICT_URL, NOTE_URL)
+        for path in ("/", "/traces.js", "/stats.js", "/board.json", VERDICT_URL)
     }
 
     assert resolved == {
@@ -402,7 +402,6 @@ def test_resolve_static_maps_the_whitelist(project):
         "/stats.js": os.path.join(web_dir, "stats.js"),
         "/board.json": os.path.join(harness, "board.json"),
         VERDICT_URL: os.path.join(harness, "trabajos", JOB, "veredictos", "t1-i1-reviewer.md"),
-        NOTE_URL: os.path.join(harness, "trabajos", JOB, "notas", "20261204T100000Z.md"),
     }
 
 
@@ -444,7 +443,7 @@ def test_resolve_static_rejects_a_missing_whitelisted_file(project):
 def test_resolve_static_rejects_a_symlink_that_leaves_the_jobs_folder(project):
     root, web = project
     harness = str(root / ".harness")
-    base = "/trabajos/%s/notas/" % JOB
+    base = "/trabajos/%s/veredictos/" % JOB
 
     assert trace_server.resolve_static(base + "link.md", harness, str(web)) is None
     assert trace_server.resolve_static(base + "inner.md", harness, str(web)) is None
@@ -453,12 +452,12 @@ def test_resolve_static_rejects_a_symlink_that_leaves_the_jobs_folder(project):
 def test_resolve_static_rejects_a_jobs_folder_that_is_a_link_outside(project, tmp_path):
     root, web = project
     harness = root / ".harness"
-    elsewhere = tmp_path / "elsewhere" / "notas"
+    elsewhere = tmp_path / "elsewhere" / "veredictos"
     elsewhere.mkdir(parents=True)
     (elsewhere / "a.md").write_text("a", encoding="utf-8")
     os.symlink(str(elsewhere.parent), str(harness / "trabajos" / "linked"))
 
-    assert trace_server.resolve_static("/trabajos/linked/notas/a.md", str(harness), str(web)) is None
+    assert trace_server.resolve_static("/trabajos/linked/veredictos/a.md", str(harness), str(web)) is None
 
 
 def test_main_serves_until_interrupted(project, monkeypatch):
@@ -588,13 +587,13 @@ def test_request_segments_decodes_and_refuses_climbing(path, expected):
 def test_resolve_static_checks_each_part_of_a_job_file_on_its_own(project):
     root, web = project
     harness = root / ".harness"
-    (harness / "trabajos" / ".hid" / "notas").mkdir(parents=True)
-    (harness / "trabajos" / ".hid" / "notas" / "a.md").write_text("a", encoding="utf-8")
-    (harness / "trabajos" / JOB / "notas" / ".hidden.md").write_text("h", encoding="utf-8")
+    (harness / "trabajos" / ".hid" / "veredictos").mkdir(parents=True)
+    (harness / "trabajos" / ".hid" / "veredictos" / "a.md").write_text("a", encoding="utf-8")
+    (harness / "trabajos" / JOB / "veredictos" / ".hidden.md").write_text("h", encoding="utf-8")
 
     paths = [
-        "/trabajos/.hid/notas/a.md",
-        "/trabajos/%s/notas/.hidden.md" % JOB,
+        "/trabajos/.hid/veredictos/a.md",
+        "/trabajos/%s/veredictos/.hidden.md" % JOB,
         "/otra/%s/veredictos/t1-i1-reviewer.md" % JOB,
     ]
 

@@ -33,14 +33,10 @@ def by_key(items, key):
     return {item[key]: item for item in items}
 
 
-def seed_closed_job(conn, job_id, impl_seconds, wait_seconds=0, tokens=(10, 20, 30, 40, 500, 3)):
-    """A job from t=0 to t=1000 with one implementer and an optional formal wait."""
+def seed_closed_job(conn, job_id, impl_seconds, tokens=(10, 20, 30, 40, 500, 3)):
+    """A job from t=0 to t=1000 with one implementer."""
     add_event(conn, "job_start", 0, job_id, detail={"title": "T", "branch": "b"})
     add_agent(conn, "impl-" + job_id, "implementer", 10, 10 + impl_seconds, job_id, tokens)
-    if wait_seconds:
-        add_event(conn, "pause", 100, job_id, detail={"reason": "decision"})
-        add_event(conn, "resume", 100 + wait_seconds, job_id, actor=HUMAN_ACTOR,
-                  detail={"decision": "approve"})
     add_event(conn, "close", 1000, job_id, detail={"result": "approved"})
 
 
@@ -95,25 +91,19 @@ def test_job_stats_counts_rejections_per_stage(conn):
     assert rejections[2]["rejections"] == 0
 
 
-def test_job_stats_harness_time_is_total_minus_human_waits(conn):
-    seed_closed_job(conn, JOB, 50, wait_seconds=300)
-
-    stats = traces_stats.job_stats(conn, JOB, now=at(2000))
-
-    assert stats["total_seconds"] == 1000
-    assert stats["human_wait_seconds"] == 300
-    assert stats["harness_seconds"] == 700
-
-
-def test_job_stats_adds_formal_and_informal_waits(conn):
-    seed_closed_job(conn, JOB, 50, wait_seconds=100)
+def test_job_stats_ignores_pause_resume_and_human_prompts(conn):
+    seed_closed_job(conn, JOB, 50)
+    add_event(conn, "pause", 100, JOB, detail={"reason": "decision"})
+    add_event(conn, "resume", 400, JOB, actor=HUMAN_ACTOR, detail={"decision": "approve"})
     add_event(conn, "turn_end", 500, JOB)
     add_event(conn, "prompt", 540, JOB, detail={"prompt": "continue"})
 
     stats = traces_stats.job_stats(conn, JOB, now=at(2000))
 
-    assert stats["human_wait_seconds"] == 140
-    assert stats["harness_seconds"] == 860
+    assert stats["total_seconds"] == 1000
+    assert "human_wait_seconds" not in stats
+    assert "harness_seconds" not in stats
+    assert stats["approvals"] == {"reviewers": 0}
 
 
 def test_job_stats_tokens_and_time_by_agent_type(conn):
@@ -211,29 +201,25 @@ def test_rejections_of_new_data_count_per_stage_and_iteration(conn):
     assert by_key(stats["rejections_by_stage"], "stage")[1]["rejections"] == 2
 
 
-def test_job_stats_approvals_split_reviewers_from_the_person(conn):
+def test_job_stats_counts_only_reviewer_approvals(conn):
     add_verdict(conn, 10, JOB, 1, APPROVED)
     add_verdict(conn, 11, JOB, 2, APPROVED, reviewer="test-reviewer")
     add_verdict(conn, 12, JOB, 3, REJECTED)
-    add_event(conn, "resume", 20, JOB, actor=HUMAN_ACTOR, detail={"decision": "approve"})
-    add_event(conn, "resume", 30, JOB, actor=HUMAN_ACTOR, detail={"decision": "return"})
 
     stats = traces_stats.job_stats(conn, JOB, now=at(100))
 
-    assert stats["approvals"] == {"reviewers": 2, "human": 1}
+    assert stats["approvals"] == {"reviewers": 2}
 
 
 def test_job_stats_of_an_unknown_job_is_empty_without_errors(conn):
     stats = traces_stats.job_stats(conn, "missing", now=at(100))
 
     assert stats["total_seconds"] is None
-    assert stats["harness_seconds"] is None
-    assert stats["human_wait_seconds"] == 0
     assert stats["tokens"] == 0
     assert stats["by_agent_type"] == []
     assert stats["tools"] == []
     assert stats["tool_error_rate"] is None
-    assert stats["approvals"] == {"reviewers": 0, "human": 0}
+    assert stats["approvals"] == {"reviewers": 0}
 
 
 def test_overall_stats_median_and_p95_of_agent_durations(conn):
@@ -265,8 +251,8 @@ def test_overall_stats_without_jobs_has_zeros_and_none(conn):
     assert stats["agent_durations"] == []
     assert stats["avg_tokens_per_job"] is None
     assert stats["avg_rejections_per_stage"] is None
-    assert stats["human_wait_percent"] is None
-    assert stats["approvals"] == {"reviewers": 0, "human": 0}
+    assert "human_wait_percent" not in stats
+    assert stats["approvals"] == {"reviewers": 0}
 
 
 def test_overall_stats_average_tokens_per_job(conn):
@@ -289,23 +275,16 @@ def test_overall_stats_average_rejections_per_stage(conn):
     assert stats["avg_rejections_per_stage"] == 1
 
 
-def test_overall_stats_human_wait_percent(conn):
-    seed_closed_job(conn, "j1", 10, wait_seconds=250)
-    seed_closed_job(conn, "j2", 10)
-
-    stats = traces_stats.overall_stats(conn, now=at(2000))
-
-    assert stats["human_wait_percent"] == pytest.approx(12.5)
-
-
-def test_overall_stats_approvals_split_reviewers_from_the_person(conn):
+def test_overall_stats_counts_only_reviewer_approvals_and_has_no_person_wait(conn):
     add_verdict(conn, 10, JOB, 1, APPROVED)
     add_verdict(conn, 11, OTHER_JOB, 1, APPROVED)
+    add_event(conn, "pause", 15, OTHER_JOB, detail={"reason": "decision"})
     add_event(conn, "resume", 20, OTHER_JOB, actor=HUMAN_ACTOR, detail={"decision": "approve"})
 
     stats = traces_stats.overall_stats(conn, now=at(2000))
 
-    assert stats["approvals"] == {"reviewers": 2, "human": 1}
+    assert stats["approvals"] == {"reviewers": 2}
+    assert "human_wait_percent" not in stats
 
 
 def test_overall_stats_skips_agents_without_a_duration(conn):

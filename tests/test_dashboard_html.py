@@ -4,7 +4,7 @@ The dashboard is a single self-contained file, so these tests read it as
 text. The helper returns an empty string when the file does not exist, which
 makes every missing-file failure an assertion failure instead of an I/O error.
 Labels are checked against the constants of ``board.py`` so adding a phase,
-status, pause reason or verdict without a label fails here.
+status or verdict without a label fails here.
 """
 
 import re
@@ -24,12 +24,15 @@ ENGLISH_UI_WORDS = ("Loading", "Error", "Waiting")
 POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
 POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
 FOCUS_FOUND_CARD = r"(\w+)\s*=\s*\w+\.find\([^;]*dataset\.jobId\s*===\s*focusedJobId[^;]*;(?:.|\n)*?\b\1\.focus\(\)"
-PHASES = tuple(value for name, value in vars(board).items() if name.startswith("PHASE_"))
+RETIRED_VALUES = ("waiting_human",)
+PHASES = tuple(
+    value for name, value in vars(board).items() if name.startswith("PHASE_") and value not in RETIRED_VALUES
+)
+STATUSES = tuple(status for status in board.STAGE_STATUSES if status not in RETIRED_VALUES)
 LABEL_MAPS = {
     "PHASE_LABELS": PHASES,
-    "STATUS_LABELS": board.STAGE_STATUSES,
+    "STATUS_LABELS": STATUSES,
     "PATH_LABELS": board.JOB_PATHS,
-    "PAUSE_REASON_LABELS": board.PAUSE_REASONS,
     "VERDICT_LABELS": board.VERDICT_RESULTS,
 }
 

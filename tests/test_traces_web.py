@@ -29,13 +29,20 @@ API_CONSTANT = re.compile(r"^const API_[A-Z_]+ = (.+?);$", re.MULTILINE)
 POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
 POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
 TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
+RETIRED_KINDS = ("pause", "resume")
 HOOK_KINDS = (
     capture_trace.KIND_SESSION_START, traces_store.KIND_PROMPT, traces_store.KIND_TURN_END,
     capture_trace.KIND_SUBAGENT_START, capture_trace.KIND_SUBAGENT_STOP, capture_trace.KIND_SESSION_END,
 )
 HARNESS_KINDS = tuple(
-    value for name, value in vars(board).items() if name.startswith("TRACE_KIND_")
+    value
+    for name, value in vars(board).items()
+    if name.startswith("TRACE_KIND_") and value not in RETIRED_KINDS
 )
+RETIRED_VIEWER_WORDS = (
+    "waiting_human", "human_wait", "approved_by", "pause", "resume", "architect-howard", "wait_type",
+)
+STATS_PATH = BOARD_DIR / "stats.js"
 AGENT_TYPES = (
     traces_store.ORCHESTRATOR_TYPE, traces_query.IMPLEMENTER_TYPE, *sorted(traces_query.REVIEWER_TYPES),
     *sorted(traces_query.PLANNING_TYPES),
@@ -44,11 +51,9 @@ LABEL_MAPS = {
     "KIND_LABELS": HOOK_KINDS + HARNESS_KINDS,
     "AGENT_TYPE_LABELS": AGENT_TYPES,
     "JOB_STATUS_LABELS": (
-        traces_query.STATE_RUNNING, traces_query.STATE_PAUSED, board.RESULT_APPROVED,
-        board.RESULT_STOPPED, board.RESULT_ESCALATED,
+        traces_query.STATE_RUNNING, board.RESULT_APPROVED, board.RESULT_STOPPED, board.RESULT_ESCALATED,
     ),
     "TOOL_STATUS_LABELS": (traces_store.STATUS_RUNNING, traces_store.STATUS_OK, traces_store.STATUS_ERROR),
-    "WAIT_LABELS": (traces_query.WAIT_FORMAL, traces_query.WAIT_INFORMAL),
 }
 
 
@@ -327,3 +332,30 @@ def test_batch_wording_only_appears_in_the_historic_templates():
     lines = [line for line in read_traces().splitlines() if "Tanda" in line]
 
     assert lines == ['const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";']
+
+
+def test_viewer_sources_know_nothing_about_pauses_people_notes_or_the_architect():
+    sources = {
+        "traces.js": read_traces(), "stats.js": read_source(STATS_PATH), "dashboard.html": read_source(DASHBOARD_PATH),
+    }
+
+    found = {
+        name: [word for word in RETIRED_VIEWER_WORDS if word in text.lower()] for name, text in sources.items()
+    }
+
+    assert all(text != "" for text in sources.values())
+    assert found == {name: [] for name in sources}
+
+
+def test_viewer_sources_have_no_notes_wording_or_wait_colors():
+    sources = (read_traces(), read_source(STATS_PATH), read_source(DASHBOARD_PATH))
+
+    assert [text for text in sources if re.search(r"\bnotas?\b|bar-wait|--wait-|trace-wait", text)] == []
+
+
+def test_dashboard_never_reads_the_pause_of_a_job():
+    page = read_source(DASHBOARD_PATH)
+
+    assert page != ""
+    assert "job.pause" not in page
+    assert ".pause" not in page

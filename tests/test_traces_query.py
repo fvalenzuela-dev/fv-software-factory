@@ -51,10 +51,6 @@ def lanes_by_id(timeline):
     return {lane["agent_id"]: lane for lane in timeline if lane["agent_id"]}
 
 
-def waits(timeline):
-    return [lane for lane in timeline if lane["lane_kind"] == "human_wait"]
-
-
 @pytest.fixture
 def seeded_job(conn):
     """A planner, one stage with an implementer and two parallel reviewers."""
@@ -244,69 +240,41 @@ def test_plugin_prefixed_agent_types_are_attributed_like_bare_ones(conn):
     assert lane["agent_type"] == "planner"
 
 
-def test_formal_wait_runs_from_pause_to_resume(conn):
+def test_pause_and_resume_events_no_longer_create_wait_lanes(conn):
     add_event(conn, "pause", 100, detail={"reason": "decision"})
     add_event(conn, "resume", 160, actor=HUMAN_ACTOR, detail={"decision": "approve"})
+    add_agent(conn, "a-impl", "implementer", 10, 50)
 
-    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
+    timeline = traces_query.job_timeline(conn, JOB, now=at(1000))
 
-    assert wait["wait_type"] == "formal"
-    assert wait["actor"] == HUMAN_ACTOR
-    assert wait["started_at"] == at(100)
-    assert wait["ended_at"] == at(160)
-    assert wait["duration_seconds"] == 60
-    assert wait["running"] is False
+    assert [lane["lane_kind"] for lane in timeline] == ["agent"]
+    assert not hasattr(traces_query, "LANE_HUMAN_WAIT")
 
 
-def test_pause_without_resume_is_an_open_wait_until_now(conn):
-    add_event(conn, "pause", 100, detail={"reason": "decision"})
-
-    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(400)))
-
-    assert wait["ended_at"] is None
-    assert wait["running"] is True
-    assert wait["duration_seconds"] == 300
-
-
-def test_informal_wait_runs_from_turn_end_to_the_next_human_prompt(conn):
+def test_turn_end_followed_by_a_human_prompt_creates_no_lane(conn):
     add_event(conn, "turn_end", 100)
     add_event(conn, "prompt", 145, actor=None, detail={"prompt": "go on"})
 
-    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
-
-    assert wait["wait_type"] == "informal"
-    assert wait["actor"] == HUMAN_ACTOR
-    assert wait["duration_seconds"] == 45
+    assert traces_query.job_timeline(conn, JOB, now=at(1000)) == []
 
 
-def test_agent_message_prompt_is_not_a_human_answer(conn):
-    add_event(conn, "turn_end", 100)
-    add_event(conn, "prompt", 110, detail={"prompt": AGENT_MESSAGE_PROMPT})
-    add_event(conn, "turn_end", 200)
-    add_event(conn, "prompt", 230, detail={"prompt": "looks good"})
+def test_agent_lanes_carry_no_wait_fields(conn):
+    add_agent(conn, "a-impl", "implementer", 10, 50)
 
-    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
 
-    assert wait["started_at"] == at(200)
-    assert wait["duration_seconds"] == 30
+    assert "wait_type" not in lane
+    assert "actor" not in lane
 
 
-def test_turn_end_without_prompt_is_not_a_wait(conn):
-    add_event(conn, "turn_end", 100)
+def test_architect_howard_is_not_attributed_to_the_planning_stage(conn):
+    add_agent(conn, "arch", "architect-howard", 0, 10)
 
-    assert waits(traces_query.job_timeline(conn, JOB, now=at(1000))) == []
+    lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["arch"]
 
-
-def test_informal_wait_inside_a_formal_one_is_not_counted_twice(conn):
-    add_event(conn, "pause", 100, detail={"reason": "decision"})
-    add_event(conn, "turn_end", 105)
-    add_event(conn, "prompt", 150, detail={"prompt": "/harness:retomar web aprobar"})
-    add_event(conn, "resume", 151, actor=HUMAN_ACTOR, detail={"decision": "approve"})
-
-    [wait] = waits(traces_query.job_timeline(conn, JOB, now=at(1000)))
-
-    assert wait["wait_type"] == "formal"
-    assert wait["duration_seconds"] == 51
+    assert lane["stage"] is None
+    assert lane["iteration"] is None
+    assert traces_query.PLANNING_TYPES == frozenset(("planner",))
 
 
 def test_running_agent_lasts_until_now_and_is_marked_running(conn):
@@ -417,9 +385,9 @@ def test_list_jobs_summarizes_a_closed_job(seeded_job):
     assert job["tokens"] == 100
 
 
-def test_list_jobs_marks_open_and_paused_jobs(conn):
+def test_list_jobs_marks_open_jobs_as_running_even_with_pause_events(conn):
     add_event(conn, "job_start", 1, detail={"title": "Open", "branch": "feature/web"})
-    add_event(conn, "job_start", 5, job_id=OTHER_JOB, detail={"title": "Paused", "branch": "x"})
+    add_event(conn, "job_start", 5, job_id=OTHER_JOB, detail={"title": "Old", "branch": "x"})
     add_event(conn, "pause", 9, job_id=OTHER_JOB, detail={"reason": "decision"})
 
     jobs = {job["job_id"]: job for job in traces_query.list_jobs(conn, now=at(61))}
@@ -427,10 +395,11 @@ def test_list_jobs_marks_open_and_paused_jobs(conn):
     assert jobs[JOB]["status"] == "running"
     assert jobs[JOB]["ended_at"] is None
     assert jobs[JOB]["duration_seconds"] == 60
-    assert jobs[OTHER_JOB]["status"] == "paused"
+    assert jobs[OTHER_JOB]["status"] == "running"
+    assert not hasattr(traces_query, "STATE_PAUSED")
 
 
-def test_list_jobs_after_resume_is_running_again(conn):
+def test_list_jobs_after_a_pause_and_resume_is_running(conn):
     add_event(conn, "pause", 9)
     add_event(conn, "resume", 20, actor=HUMAN_ACTOR)
 
