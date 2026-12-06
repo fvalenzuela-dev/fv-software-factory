@@ -235,7 +235,7 @@ def read_tool_errors(path: str, tool_use_ids: Sequence[str]) -> Dict[str, str]:
                     continue
                 for tool_use_id, text in _error_results(entry).items():
                     if tool_use_id in wanted:
-                        found.setdefault(tool_use_id, text)
+                        found[tool_use_id] = text
                 if len(found) == len(wanted):
                     break
     except OSError:
