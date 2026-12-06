@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "fase-2-ejemplo",
+  "branch": "feature/fase-2-ejemplo",
+  "title": "Agregar la validación del correo",
+  "goal": "El formulario de registro rechaza correos sin arroba.",
+  "context": [
+    {"ref": "app/forms.py:12", "note": "Aquí se arma el formulario de registro."}
+  ],
+  "blockers": [],
+  "stage": {
+    "name": "Validar el correo",
+    "summary": "Agregamos validate_email y la usamos en el formulario.",
+    "files": [
+      {"path": "app/validators.py", "change": "Nueva función validate_email."},
+      {"path": "app/forms.py", "change": "Llama a validate_email."}
+    ],
+    "estimated_lines": 40,
+    "docs": {
+      "changes": [{"file": "README.md", "section": "Uso"}],
+      "no_change_reason": null
+    },
+    "tests": {
+      "tdd": true,
+      "types": ["unit", "regression"],
+      "critical": false,
+      "load": null,
+      "cases": [
+        {"given": "un correo con arroba", "expected": "se acepta"},
+        {"given": "un correo sin arroba", "expected": "se rechaza con ValueError"}
+      ]
+    },
+    "verification": ["python -m pytest"],
+    "acceptance": ["El formulario rechaza un correo sin arroba."]
+  },
+  "risks": ["Correos con caracteres especiales."],
+  "out_of_scope": ["Verificar que el dominio existe."]
+}
