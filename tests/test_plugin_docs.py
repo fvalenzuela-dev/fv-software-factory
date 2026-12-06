@@ -90,6 +90,7 @@ VERDICT_SECTION_TITLE = "## Contrato de veredicto"
 FENCE_MARKER = "```"
 OBSOLETE_VERDICT_PHRASES = ["### Etapa <N>", "lista de etapas a revisar", "SHA base** de la tanda"]
 OLD_EXECUTION_TITLE = "## Ejecución por tandas"
+STAGE_EXECUTION_TITLE = "## Una etapa por corrida"
 CHANGELOG_UNRELEASED_TITLE = "## [Sin publicar]"
 CHANGELOG_SECTION_PATTERN = re.compile(r"^## ", re.MULTILINE)
 CHANGELOG_SUBSECTION_TITLES = ["### Agregado", "### Cambiado"]
@@ -408,11 +409,12 @@ def test_red_reasons_point_to_the_t12_table_instead_of_listing_them(relative):
     assert [phrase for phrase in RED_ENUMERATION_PHRASES if phrase in text] == []
 
 
-def test_agents_file_has_the_stage_execution_section_and_not_the_batch_one():
+def test_agents_file_has_the_single_stage_section_and_not_the_batch_one():
     text = read_repo_file(AGENTS_FILE)
 
     assert OLD_EXECUTION_TITLE not in text
-    assert "## Ejecución por etapas" in text.splitlines()
+    assert "## Ejecución por etapas" not in text.splitlines()
+    assert STAGE_EXECUTION_TITLE in text.splitlines()
 
 
 def changelog_section(text: str, title: str) -> str:
