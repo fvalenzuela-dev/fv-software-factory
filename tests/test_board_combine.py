@@ -23,7 +23,7 @@ MANUAL = "REVISIÓN MANUAL"
 NO_REVIEW_FRAGMENT = "no tiene una ronda de revisión"
 UNKNOWN_JOB_FRAGMENT = "No existe el trabajo"
 OMITTED_FRAGMENT = "omitió"
-OUTPUT_KEYS = {"id", "path", "stage", "iteration", "action", "reasons", "rejections_so_far", "pause"}
+OUTPUT_KEYS = {"id", "path", "stage", "iteration", "action", "reasons", "rejections_so_far", "reject"}
 
 
 def make_job(stage=STAGE, verdicts=(), reviewers=(REVIEWER,), rejections=0, base=0, iteration=1):
@@ -61,7 +61,7 @@ def test_all_approved_with_high_confidence_approves():
     outcome = combine(job)
 
     assert outcome["action"] == "approve"
-    assert outcome["pause"] is None
+    assert outcome["reject"] is None
     assert outcome["reasons"] == []
 
 
@@ -84,27 +84,25 @@ def test_confidence_exactly_at_threshold_approves():
     assert outcome["action"] == "approve"
 
 
-def test_confidence_just_below_threshold_pauses_for_low_confidence():
-    """Row: a reviewer with confidence < 0.7 pauses the stage."""
+def test_confidence_just_below_threshold_rejects_for_low_confidence():
+    """Row: a reviewer with confidence < 0.7 rejects the stage."""
     job = make_job(verdicts=[verdict(confidence=0.69)])
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
-    assert outcome["pause"]["reason"] == "low_confidence"
-    assert outcome["pause"]["stages"] == [STAGE]
+    assert outcome["action"] == "reject"
+    assert outcome["reject"]["reason"] == "low_confidence"
     assert any("0.69" in reason and REVIEWER in reason for reason in outcome["reasons"])
 
 
-def test_manual_review_pauses_even_with_high_confidence():
-    """Row: REVISIÓN MANUAL pauses the stage."""
+def test_manual_review_rejects_even_with_high_confidence():
+    """Row: REVISIÓN MANUAL rejects the stage."""
     job = make_job(verdicts=[verdict(result=MANUAL, confidence=0.95)])
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
-    assert outcome["pause"]["reason"] == "manual_review"
-    assert outcome["pause"]["stages"] == [STAGE]
+    assert outcome["action"] == "reject"
+    assert outcome["reject"]["reason"] == "manual_review"
 
 
 def test_manual_review_outranks_low_confidence_and_detail_names_both():
@@ -116,19 +114,19 @@ def test_manual_review_outranks_low_confidence_and_detail_names_both():
 
     outcome = combine(job)
 
-    assert outcome["pause"]["reason"] == "manual_review"
-    assert outcome["pause"]["detail"] == "etapa 2: manual_review, low_confidence"
+    assert outcome["reject"]["reason"] == "manual_review"
+    assert outcome["reject"]["detail"] == "etapa 2: manual_review, low_confidence"
 
 
-def test_omitted_reviewer_pauses_for_low_confidence_and_is_named():
+def test_omitted_reviewer_rejects_for_low_confidence_and_is_named():
     """Row: a reviewer that did not answer counts as low confidence."""
     job = make_job(reviewers=(REVIEWER, TEST_REVIEWER), verdicts=[verdict()])
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
-    assert outcome["pause"]["reason"] == "low_confidence"
-    assert outcome["pause"]["detail"] == "etapa 2: low_confidence"
+    assert outcome["action"] == "reject"
+    assert outcome["reject"]["reason"] == "low_confidence"
+    assert outcome["reject"]["detail"] == "etapa 2: low_confidence"
     assert any(OMITTED_FRAGMENT in reason and TEST_REVIEWER in reason for reason in outcome["reasons"])
 
 
@@ -138,23 +136,23 @@ def test_verdict_of_another_stage_does_not_answer_the_round():
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
+    assert outcome["action"] == "reject"
     assert any(OMITTED_FRAGMENT in reason for reason in outcome["reasons"])
 
 
-def test_round_without_expected_reviewers_pauses():
+def test_round_without_expected_reviewers_rejects():
     """A stage nobody has to review can never be approved automatically."""
     job = make_job(reviewers=())
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
-    assert outcome["pause"]["reason"] == "low_confidence"
+    assert outcome["action"] == "reject"
+    assert outcome["reject"]["reason"] == "low_confidence"
     assert len(outcome["reasons"]) == 1
 
 
 def test_rejection_returns_and_keeps_the_doubts_of_the_other_reviewer_as_context():
-    """Row: any RECHAZADA returns the stage and never pauses for another reviewer's doubt."""
+    """Row: any RECHAZADA returns the stage and never rejects for another reviewer's doubt."""
     job = make_job(
         reviewers=(REVIEWER, TEST_REVIEWER),
         verdicts=[verdict(result=REJECTED), verdict(confidence=0.5, reviewer=TEST_REVIEWER)],
@@ -163,7 +161,7 @@ def test_rejection_returns_and_keeps_the_doubts_of_the_other_reviewer_as_context
     outcome = combine(job)
 
     assert outcome["action"] == "return"
-    assert outcome["pause"] is None
+    assert outcome["reject"] is None
     assert any(TEST_REVIEWER in reason and "0.5" in reason for reason in outcome["reasons"])
     assert any(REVIEWER in reason and "rechazó" in reason for reason in outcome["reasons"])
 
@@ -178,7 +176,7 @@ def test_rejection_wins_over_manual_review_of_another_reviewer():
     outcome = combine(job)
 
     assert outcome["action"] == "return"
-    assert outcome["pause"] is None
+    assert outcome["reject"] is None
 
 
 def test_rejection_with_an_omission_returns_and_names_the_omission():
@@ -196,7 +194,7 @@ def test_omission_of_the_first_reviewer_does_not_hide_a_later_rejection():
     outcome = combine(job)
 
     assert outcome["action"] == "return"
-    assert outcome["pause"] is None
+    assert outcome["reject"] is None
 
 
 def test_rejection_with_its_own_low_confidence_still_returns():
@@ -206,7 +204,7 @@ def test_rejection_with_its_own_low_confidence_still_returns():
     outcome = combine(job)
 
     assert outcome["action"] == "return"
-    assert outcome["pause"] is None
+    assert outcome["reject"] is None
 
 
 def test_first_rejection_returns_with_zero_rejections_so_far():
@@ -227,16 +225,15 @@ def test_second_rejection_returns_with_one_rejection_so_far():
     assert outcome["rejections_so_far"] == 1
 
 
-def test_third_rejection_pauses_with_three_rejections():
+def test_third_rejection_rejects_with_three_rejections():
     """Row: the third rejection since ``rejection_base`` stops the stage and asks a person."""
     job = make_job(verdicts=[verdict(result=REJECTED)], rejections=2)
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
-    assert outcome["pause"]["reason"] == "three_rejections"
-    assert outcome["pause"]["stages"] == [STAGE]
-    assert outcome["pause"]["detail"] == "etapa 2: three_rejections"
+    assert outcome["action"] == "reject"
+    assert outcome["reject"]["reason"] == "three_rejections"
+    assert outcome["reject"]["detail"] == "etapa 2: three_rejections"
     assert outcome["rejections_so_far"] == 2
     assert any("número 3" in reason for reason in outcome["reasons"])
 
@@ -251,24 +248,24 @@ def test_rejections_count_from_the_rejection_base():
     assert outcome["rejections_so_far"] == 1
 
 
-def test_third_rejection_since_the_rejection_base_pauses():
+def test_third_rejection_since_the_rejection_base_rejects():
     job = make_job(verdicts=[verdict(result=REJECTED)], rejections=5, base=3)
 
     outcome = combine(job)
 
-    assert outcome["pause"]["reason"] == "three_rejections"
+    assert outcome["reject"]["reason"] == "three_rejections"
     assert outcome["rejections_so_far"] == 2
 
 
-def test_more_rejections_than_the_limit_still_pause():
+def test_more_rejections_than_the_limit_still_reject():
     job = make_job(verdicts=[verdict(result=REJECTED)], rejections=7)
 
     outcome = combine(job)
 
-    assert outcome["pause"]["reason"] == "three_rejections"
+    assert outcome["reject"]["reason"] == "three_rejections"
 
 
-def test_third_rejection_pauses_even_when_another_reviewer_doubts():
+def test_third_rejection_rejects_even_when_another_reviewer_doubts():
     """The reason is three_rejections and the doubt travels in ``reasons``."""
     job = make_job(
         reviewers=(REVIEWER, TEST_REVIEWER),
@@ -278,8 +275,8 @@ def test_third_rejection_pauses_even_when_another_reviewer_doubts():
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
-    assert outcome["pause"]["reason"] == "three_rejections"
+    assert outcome["action"] == "reject"
+    assert outcome["reject"]["reason"] == "three_rejections"
     assert any(TEST_REVIEWER in reason for reason in outcome["reasons"])
 
 
@@ -299,7 +296,7 @@ def test_missing_rejection_base_counts_from_zero():
 
     outcome = combine(job)
 
-    assert outcome["pause"]["reason"] == "three_rejections"
+    assert outcome["reject"]["reason"] == "three_rejections"
     assert outcome["rejections_so_far"] == 2
 
 
@@ -309,7 +306,7 @@ def test_reviewer_after_an_omission_is_still_evaluated():
 
     outcome = combine(job)
 
-    assert outcome["pause"]["reason"] == "manual_review"
+    assert outcome["reject"]["reason"] == "manual_review"
     assert len(outcome["reasons"]) == 2
 
 
@@ -321,7 +318,7 @@ def test_direct_path_approved_uses_null_stage():
 
     assert outcome == {
         "id": JOB_ID, "path": "completo", "stage": None, "iteration": 1, "action": "approve",
-        "reasons": [], "rejections_so_far": 0, "pause": None,
+        "reasons": [], "rejections_so_far": 0, "reject": None,
     }
 
 
@@ -335,17 +332,34 @@ def test_direct_path_rejection_returns_and_never_counts_rejections():
     assert outcome["action"] == "return"
     assert outcome["stage"] is None
     assert outcome["rejections_so_far"] == 0
-    assert outcome["pause"] is None
+    assert outcome["reject"] is None
 
 
-def test_direct_path_low_confidence_pauses_without_stage_numbers():
+def test_direct_path_low_confidence_rejects_with_round_detail():
     job = make_job(stage=None, verdicts=[verdict(confidence=0.5, stage=None)])
 
     outcome = combine(job)
 
-    assert outcome["action"] == "pause"
-    assert outcome["pause"]["stages"] == []
-    assert outcome["pause"]["detail"] == "ronda directa: low_confidence"
+    assert outcome["action"] == "reject"
+    assert outcome["reject"]["detail"] == "ronda directa: low_confidence"
+
+
+def test_outcome_never_uses_the_pause_action_or_key():
+    """The run ends as not accepted: ``pause`` is gone from every outcome."""
+    doubtful = make_job(verdicts=[verdict(confidence=0.5)])
+    third = make_job(verdicts=[verdict(result=REJECTED)], rejections=2)
+
+    outcomes = [combine(doubtful), combine(third), combine(make_job(verdicts=[verdict()]))]
+
+    assert all("pause" not in outcome and outcome["action"] != "pause" for outcome in outcomes)
+
+
+def test_reject_carries_only_reason_and_detail():
+    job = make_job(verdicts=[verdict(confidence=0.5)])
+
+    outcome = combine(job)
+
+    assert set(outcome["reject"]) == {"reason", "detail"}
 
 
 def test_combine_does_not_mutate_the_job():
