@@ -629,3 +629,15 @@ def test_redact_detail_of_a_non_dictionary_is_empty():
 
 def test_redact_tool_input_turns_non_finite_floats_into_none():
     assert traces_redact.redact_tool_input("Bash", {"x": float("nan")}) == {"x": None}
+
+
+def test_redact_detail_keeps_a_leaf_at_exactly_the_maximum_depth():
+    value = "end"
+    for _ in range(traces_redact.MAX_DEPTH):
+        value = {"k": value}
+
+    result = traces_redact.redact_detail(value)
+
+    for _ in range(traces_redact.MAX_DEPTH):
+        result = result["k"]
+    assert result == "end"
