@@ -29,7 +29,7 @@ from typing import Any, Dict, List, NoReturn, Optional, Tuple
 
 import traces_store
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 HARNESS_DIR_NAME = ".harness"
 BOARD_FILE_NAME = "board.json"
 BOARD_TEMP_PREFIX = "board-"
@@ -48,11 +48,6 @@ SINGLE_STAGE_COUNT = 1
 FIRST_STAGE_INDEX = 0
 JOBS_DIR_NAME = "trabajos"
 VERDICTS_DIR_NAME = "veredictos"
-NOTES_DIR_NAME = "notas"
-NOTE_NAME_TEMPLATE = "nota-{stamp}.md"
-NUMBERED_NOTE_NAME_TEMPLATE = "nota-{stamp}-{number}.md"
-FIRST_NOTE_SUFFIX = 2
-NOTE_STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 PATH_SEPARATOR = "/"
 PLANS_DIR_NAME = "planes"
 PLAN_NAME_TEMPLATE = "{job_id}-{date}.md"
@@ -68,10 +63,12 @@ JOB_ID_PATTERN = re.compile(r"[^\s\x00-\x1f\x7f/\\]+")
 RESERVED_JOB_IDS = (".", "..")
 MIN_CONFIDENCE = 0.0
 MAX_CONFIDENCE = 1.0
-REQUIRED_JOB_KEYS = ("id", "stages", "result", "pause")
+REQUIRED_JOB_KEYS = ("id", "stages", "result")
 REQUIRED_STAGE_KEYS = ("number", "status", "rejections")
-LEGACY_JOB_KEYS = ("current_batch",)
-LEGACY_STAGE_KEYS = ("batch",)
+LEGACY_JOB_KEYS = ("current_batch", "pause", "notes")
+LEGACY_STAGE_KEYS = ("batch", "rejection_base", "approved_by")
+LEGACY_STATUS_WAITING_HUMAN = "waiting_human"
+LEGACY_PHASE_WAITING_HUMAN = "waiting_human"
 LEGACY_REVIEW_KEYS = ("batch", "stages", "scopes")
 
 TRACE_SERVER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trace_server.py")
@@ -93,21 +90,18 @@ STATUS_PENDING = "pending"
 STATUS_IMPLEMENTING = "implementing"
 STATUS_REVIEWING = "reviewing"
 STATUS_RETURNED = "returned"
-STATUS_WAITING_HUMAN = "waiting_human"
 STATUS_APPROVED = "approved"
 STAGE_STATUSES = (
     STATUS_PENDING,
     STATUS_IMPLEMENTING,
     STATUS_REVIEWING,
     STATUS_RETURNED,
-    STATUS_WAITING_HUMAN,
     STATUS_APPROVED,
 )
 
 PHASE_PLANNING = "planning"
 PHASE_IMPLEMENTING = "implementing"
 PHASE_REVIEWING = "reviewing"
-PHASE_WAITING_HUMAN = "waiting_human"
 PHASE_DONE = "done"
 PHASE_STOPPED = "stopped"
 
@@ -122,16 +116,8 @@ COMMAND_CLOSE = "close"
 COMMAND_REVIEW_START = "review-start"
 COMMAND_VERDICT_PATH = "verdict-path"
 COMMAND_VERDICT = "verdict"
-COMMAND_PAUSE = "pause"
 COMMAND_DASHBOARD = "dashboard"
-COMMAND_NOTE_PATH = "note-path"
-COMMAND_RESUME = "resume"
 COMMAND_PLAN_PATH = "plan-path"
-
-DECISION_APPROVE = "approve"
-DECISION_RETURN = "return"
-DECISIONS = (DECISION_APPROVE, DECISION_RETURN)
-APPROVER_HUMAN = "human"
 
 VERDICT_APPROVED = "APROBADA"
 VERDICT_REJECTED = "RECHAZADA"
@@ -139,21 +125,17 @@ VERDICT_MANUAL_REVIEW = "REVISIÓN MANUAL"
 VERDICT_RESULTS = (VERDICT_APPROVED, VERDICT_REJECTED, VERDICT_MANUAL_REVIEW)
 
 TRACE_ACTOR_ORCHESTRATOR = "orchestrator"
-TRACE_ACTOR_HUMAN = "human"
 TRACE_ACTOR_REVIEWER_PREFIX = "reviewer:"
 TRACE_KIND_JOB_START = "job_start"
 TRACE_KIND_STAGE_SET = "stage_set"
 TRACE_KIND_REVIEW_START = "review_start"
 TRACE_KIND_VERDICT = "verdict"
-TRACE_KIND_PAUSE = "pause"
-TRACE_KIND_RESUME = "resume"
 TRACE_KIND_CLOSE = "close"
 TRACE_KIND_PLAN_PATH = "plan_path"
 
-PAUSE_MANUAL_REVIEW = "manual_review"
-PAUSE_LOW_CONFIDENCE = "low_confidence"
-PAUSE_THREE_REJECTIONS = "three_rejections"
-PAUSE_REASONS = (PAUSE_MANUAL_REVIEW, PAUSE_LOW_CONFIDENCE, PAUSE_THREE_REJECTIONS, "decision")
+REASON_MANUAL_REVIEW = "manual_review"
+REASON_LOW_CONFIDENCE = "low_confidence"
+REASON_THREE_REJECTIONS = "three_rejections"
 
 INVALID_PATH_MESSAGE = "El camino '{value}' no es válido; use uno de: {allowed}."
 INVALID_STATUS_MESSAGE = "El estado '{value}' no es válido; use uno de: {allowed}."
@@ -164,7 +146,6 @@ INVALID_STAGE_MESSAGE = (
 DUPLICATE_STAGE_MESSAGE = "Hay números de etapa repetidos en --stage; cada etapa debe tener un número distinto."
 UNKNOWN_JOB_MESSAGE = "No existe el trabajo '{job_id}' en {path}."
 UNKNOWN_STAGE_MESSAGE = "El trabajo '{job_id}' no tiene la etapa {number}."
-INVALID_REASON_MESSAGE = "El motivo '{value}' no es válido; use uno de: {allowed}."
 INVALID_REVIEWER_NAME_MESSAGE = (
     "El revisor '{value}' no es válido; use solo letras, números, guiones y guion bajo."
 )
@@ -177,14 +158,6 @@ INVALID_BRANCH_MESSAGE = (
     "y, sin el prefijo feature/ o fix/, debe servir como identificador (sin espacios ni '/')."
 )
 INVALID_PLAN_DATE_MESSAGE = "La fecha '{value}' no es válida; use el formato yyyymmdd (por ejemplo 20261129)."
-INVALID_DECISION_MESSAGE = "La decisión '{value}' no es válida; use uno de: {allowed}."
-NOT_PAUSED_MESSAGE = "El trabajo '{job_id}' no está pausado; no hay nada que retomar."
-NOTE_REQUIRED_MESSAGE = "Para devolver hay que indicar --note-file con el archivo de la nota de la persona."
-NOTE_NOT_ALLOWED_MESSAGE = "--note-file solo se usa con --decision return."
-MISSING_NOTE_FILE_MESSAGE = (
-    "No existe el archivo de nota '{file}' dentro de {folder}; guárdelo en la ruta que imprime note-path "
-    "antes de retomar."
-)
 INVALID_CONFIDENCE_MESSAGE = "La confianza '{value}' no es válida; use un número entre 0 y 1."
 NO_REVIEW_MESSAGE = "El trabajo '{job_id}' no tiene una ronda de revisión; use review-start primero."
 UNEXPECTED_REVIEWER_MESSAGE = (
@@ -195,7 +168,6 @@ REVIEW_STAGE_REQUIRED_MESSAGE = "La ronda de un trabajo completo requiere --stag
 REVIEW_STAGE_DIRECT_MESSAGE = "El camino directo no usa --stage: no tiene etapas."
 INVALID_LEGACY_STAGES_MESSAGE = "review.stages of a version 1 board must be null or a list."
 REVIEW_ONE_STAGE_MESSAGE = "Una ronda revisa una sola etapa; use --stage una vez."
-PAUSE_ONE_STAGE_MESSAGE = "Una pausa afecta a una sola etapa como máximo; use --stage una vez."
 MISSING_VERDICT_FILE_MESSAGE = (
     "No existe el archivo de veredicto '{file}' dentro de {folder}; escríbalo antes de registrar el veredicto."
 )
@@ -220,13 +192,13 @@ MAX_REJECTIONS = 3
 ACTION_REJECT = "reject"
 ACTION_RETURN = "return"
 ACTION_APPROVE = "approve"
-REJECT_PRECEDENCE = (PAUSE_MANUAL_REVIEW, PAUSE_LOW_CONFIDENCE, PAUSE_THREE_REJECTIONS)
+REJECT_PRECEDENCE = (REASON_MANUAL_REVIEW, REASON_LOW_CONFIDENCE, REASON_THREE_REJECTIONS)
 REASON_MANUAL_MESSAGE = "{reviewer} pidió revisión manual."
 REASON_LOW_CONFIDENCE_MESSAGE = "{reviewer} dio confianza {confidence}, menor que {minimum}."
 REASON_OMITTED_MESSAGE = "{reviewer} omitió la etapa."
 REASON_NO_REVIEWERS_MESSAGE = "Ningún revisor debía opinar sobre la etapa."
 REASON_REJECTED_MESSAGE = "{reviewer} rechazó la etapa."
-REASON_THIRD_REJECTION_MESSAGE = "Sería el rechazo número {count} desde la última decisión de una persona."
+REASON_THIRD_REJECTION_MESSAGE = "Sería el rechazo número {count}."
 REJECT_DETAIL_STAGE_TEMPLATE = "etapa {stage}: {reason}"
 REJECT_DETAIL_DIRECT_TEMPLATE = "ronda directa: {reason}"
 REJECT_REASON_SEPARATOR = ", "
@@ -333,13 +305,38 @@ def is_valid_job(job: Any) -> bool:
     )
 
 
-def normalize_legacy_job(job: Job) -> None:
-    """Rewrite a job of schema version 1 (batches) into version 2 (one stage per round), in memory.
+def drop_removed_pause_fields(job: Job) -> bool:
+    """Remove the fields of schema versions 1 and 2 that version 3 no longer has, in memory.
 
-    Drops the batch keys and turns ``review.stages`` into ``review.stage``: a round of one
-    stage keeps it, a direct round keeps ``None`` and a round of several stages is discarded
-    (``review`` becomes ``None``; the orchestrator reopens it). ``pause.stages`` is kept as is.
-    Jobs already in version 2 are left untouched.
+    Drops ``current_batch``, ``pause`` and ``notes`` from the job and ``batch``,
+    ``rejection_base`` and ``approved_by`` from its stages. A stage that was
+    ``waiting_human`` becomes ``returned``.
+
+    Args:
+        job: A valid job; it is modified in place.
+
+    Returns:
+        Whether the job had a pause, a stage waiting for a person or that phase, so its
+        derived phase is stale.
+    """
+    stale = bool(job.get("pause")) or job.get("phase") == LEGACY_PHASE_WAITING_HUMAN
+    for key in LEGACY_JOB_KEYS:
+        job.pop(key, None)
+    for stage in job["stages"]:
+        for key in LEGACY_STAGE_KEYS:
+            stage.pop(key, None)
+        if stage["status"] == LEGACY_STATUS_WAITING_HUMAN:
+            stage["status"] = STATUS_RETURNED
+            stale = True
+    return stale
+
+
+def normalize_legacy_review(job: Job) -> None:
+    """Rewrite the review round of a schema version 1 job (batches) into one stage per round, in memory.
+
+    Turns ``review.stages`` into ``review.stage``: a round of one stage keeps it, a direct
+    round keeps ``None`` and a round of several stages is discarded (``review`` becomes
+    ``None``; the coordinator reopens it). Rounds already in the current shape are left untouched.
 
     Args:
         job: A valid job; it is modified in place.
@@ -347,11 +344,6 @@ def normalize_legacy_job(job: Job) -> None:
     Raises:
         ValueError: If ``review.stages`` is neither ``None`` nor a list.
     """
-    for key in LEGACY_JOB_KEYS:
-        job.pop(key, None)
-    for stage in job["stages"]:
-        for key in LEGACY_STAGE_KEYS:
-            stage.pop(key, None)
     review = job.get("review")
     if not isinstance(review, dict) or "stages" not in review:
         return
@@ -366,6 +358,25 @@ def normalize_legacy_job(job: Job) -> None:
         review["stage"] = legacy_stages[FIRST_STAGE_INDEX]
     else:
         job["review"] = None
+
+
+def normalize_legacy_job(job: Job) -> None:
+    """Rewrite a job of schema version 1 or 2 into version 3, in memory.
+
+    Version 3 has no pauses, notes, rejection bases or approvers and one stage per review
+    round; the derived phase is recomputed when the old one depended on a pause.
+    Jobs already in version 3 are left untouched.
+
+    Args:
+        job: A valid job; it is modified in place.
+
+    Raises:
+        ValueError: If ``review.stages`` is neither ``None`` nor a list.
+    """
+    stale_phase = drop_removed_pause_fields(job)
+    normalize_legacy_review(job)
+    if stale_phase:
+        job["phase"] = derive_phase(job)
 
 
 def load_board(root: str) -> Board:
@@ -520,7 +531,7 @@ def derive_stageless_phase(job: Job) -> str:
 
 
 def derive_phase(job: Job) -> str:
-    """Compute the phase of a job from its result, pause and stages.
+    """Compute the phase of a job from its result and stages.
 
     Args:
         job: Job dictionary.
@@ -532,8 +543,6 @@ def derive_phase(job: Job) -> str:
         return PHASE_DONE
     if job["result"] in (RESULT_STOPPED, RESULT_ESCALATED):
         return PHASE_STOPPED
-    if job["pause"]:
-        return PHASE_WAITING_HUMAN
     stages = job["stages"]
     if not stages:
         return derive_stageless_phase(job)
@@ -589,8 +598,6 @@ def parse_stage(spec: str) -> Dict[str, Any]:
         "name": fields[SECOND_STAGE_FIELD],
         "status": STATUS_PENDING,
         "rejections": 0,
-        "rejection_base": 0,
-        "approved_by": None,
     }
 
 
@@ -705,8 +712,6 @@ def job_start(root: str, args: argparse.Namespace) -> None:
             "created_at": now_iso(),
             "result": None,
             "review": None,
-            "pause": None,
-            "notes": [],
         }
         board["jobs"].append(job)
     job.update({"path": job_path, "plan": args.plan, "stages": stages})
@@ -955,7 +960,7 @@ def evaluate_stage(
 
     A rejection wins: a stage with any rejection returns and never ends the run for the
     doubts of another reviewer, which stay in ``reasons`` as context for the correction;
-    the only exception is a rejection that would be the third since ``rejection_base``,
+    the only exception is a rejection that would be the third of the stage,
     which ends the run as not accepted. Without rejections, a manual review, a confidence
     below the minimum, an omission or a round without reviewers also ends the run as not
     accepted (``reject``); otherwise the stage is approved.
@@ -997,14 +1002,14 @@ def evaluate_stage(
         reasons.append(REASON_NO_REVIEWERS_MESSAGE)
     rejections_so_far = 0
     if job_stage is not None:
-        rejections_so_far = job_stage["rejections"] - job_stage.get("rejection_base", 0)
+        rejections_so_far = job_stage["rejections"]
     third = rejected and rejections_so_far + 1 >= MAX_REJECTIONS
     if third:
         reasons.append(REASON_THIRD_REJECTION_MESSAGE.format(count=rejections_so_far + 1))
     if rejected:
-        reject_reasons = [PAUSE_THREE_REJECTIONS] if third else []
+        reject_reasons = [REASON_THREE_REJECTIONS] if third else []
     else:
-        doubts = ((PAUSE_MANUAL_REVIEW, manual), (PAUSE_LOW_CONFIDENCE, low))
+        doubts = ((REASON_MANUAL_REVIEW, manual), (REASON_LOW_CONFIDENCE, low))
         reject_reasons = [reason for reason, found in doubts if found]
     if reject_reasons:
         action = ACTION_REJECT
@@ -1310,7 +1315,7 @@ def relative_job_file(
 ) -> str:
     """Return a file relative to ``.harness/``, checking it exists in one folder of a job.
 
-    Shared by the verdict and note files, so both are bounded the same way.
+    Keeps the file inside the folder of the job, whatever links the path goes through.
 
     Args:
         root: Project root.
@@ -1396,147 +1401,6 @@ def record_verdict(root: str, args: argparse.Namespace) -> None:
     )
 
 
-def pause_job(root: str, args: argparse.Namespace) -> None:
-    """Pause a job until a person decides, marking the given stage (at most one) as waiting for a human.
-
-    Args:
-        root: Project root.
-        args: Parsed options of ``pause``.
-
-    Raises:
-        BoardError: On an invalid reason, more than one stage, an unknown job or stage, or an unreadable board.
-    """
-    reason = choice(args.reason, PAUSE_REASONS, INVALID_REASON_MESSAGE)
-    board = load_board(root)
-    job = find_job(board, args.id, root)
-    if len(args.stage) > 1:
-        raise BoardError(PAUSE_ONE_STAGE_MESSAGE)
-    stages = [find_stage(job, number) for number in args.stage]
-    for stage in stages:
-        stage["status"] = STATUS_WAITING_HUMAN
-    job["pause"] = {"reason": reason, "stages": list(args.stage), "since": now_iso(), "detail": args.detail}
-    touch_job(job)
-    save_board(root, board)
-    record_trace_event(
-        root, TRACE_KIND_PAUSE, job_id=job["id"],
-        detail={"reason": reason, "stages": list(args.stage), "detail": args.detail},
-    )
-
-
-def notes_dir(root: str, job_id: str) -> str:
-    """Return the folder where the notes of a person for ``job_id`` are stored."""
-    return os.path.join(root, HARNESS_DIR_NAME, JOBS_DIR_NAME, job_id, NOTES_DIR_NAME)
-
-
-def note_path(root: str, args: argparse.Namespace) -> None:
-    """Print the absolute path where a person's note must be written, creating its folder.
-
-    The name carries the UTC time; when that name is taken (even by a link) a numeric
-    suffix is added, so a note never overwrites a file or follows a link.
-
-    Args:
-        root: Project root.
-        args: Parsed options of ``note-path``.
-
-    Raises:
-        BoardError: On an unknown job, an unreadable board or a folder that cannot be created.
-    """
-    job = find_job(load_board(root), args.id, root)
-    folder = notes_dir(root, job["id"])
-    ensure_dir(folder)
-    stamp = current_time().strftime(NOTE_STAMP_FORMAT)
-    print(free_note_path(folder, stamp))
-
-
-def free_note_path(folder: str, stamp: str) -> str:
-    """Return a path in ``folder`` for the note of ``stamp`` that does not exist yet.
-
-    Args:
-        folder: Notes folder of the job.
-        stamp: UTC time used in the file name.
-
-    Returns:
-        The plain name when free, otherwise the first free name with a numeric suffix.
-    """
-    path = os.path.join(folder, NOTE_NAME_TEMPLATE.format(stamp=stamp))
-    number = FIRST_NOTE_SUFFIX
-    while os.path.lexists(path):
-        path = os.path.join(folder, NUMBERED_NOTE_NAME_TEMPLATE.format(stamp=stamp, number=number))
-        number += 1
-    return path
-
-
-def relative_note_file(root: str, job_id: str, file_option: str) -> str:
-    """Return the note file relative to ``.harness/``, checking it exists in the notes folder of the job.
-
-    Args:
-        root: Project root.
-        job_id: Identifier of the job that owns the note.
-        file_option: Absolute path (as printed by ``note-path``) or path relative to ``.harness/``.
-
-    Raises:
-        BoardError: If the file does not exist or lies outside the notes folder of the job.
-    """
-    return relative_job_file(
-        root, job_id, notes_dir(root, job_id), NOTES_DIR_NAME, file_option, MISSING_NOTE_FILE_MESSAGE
-    )
-
-
-def resume_job(root: str, args: argparse.Namespace) -> None:
-    """Clear the pause of a job with the decision of a person.
-
-    ``approve`` leaves the paused stages approved by a human. ``return`` leaves them
-    returned without counting a rejection, restarts the limit of rejections from their
-    current count and records the note. Only the stages listed in the pause change.
-    Once saved, the pause that was removed is printed as one JSON line with ``since``,
-    ``reason``, ``detail``, ``stages`` and ``decision``, because the board no longer has it.
-
-    Args:
-        root: Project root.
-        args: Parsed options of ``resume``.
-
-    Raises:
-        BoardError: On an invalid decision, an unknown or unpaused job, a missing note when
-            returning or a note given when approving, a note file that is not in the notes
-            folder of the job, a stage of the pause that no longer exists or an unreadable board.
-    """
-    decision = choice(args.decision, DECISIONS, INVALID_DECISION_MESSAGE)
-    board = load_board(root)
-    job = find_job(board, args.id, root)
-    if not job["pause"]:
-        raise BoardError(NOT_PAUSED_MESSAGE.format(job_id=args.id))
-    note = None
-    if decision == DECISION_RETURN:
-        if args.note_file is None:
-            raise BoardError(NOTE_REQUIRED_MESSAGE)
-        note = relative_note_file(root, job["id"], args.note_file)
-    elif args.note_file is not None:
-        raise BoardError(NOTE_NOT_ALLOWED_MESSAGE)
-    pause = job["pause"]
-    stages = [find_stage(job, number) for number in pause["stages"]]
-    for stage in stages:
-        if decision == DECISION_APPROVE:
-            stage["status"] = STATUS_APPROVED
-            stage["approved_by"] = APPROVER_HUMAN
-        else:
-            stage["status"] = STATUS_RETURNED
-            stage["rejection_base"] = stage["rejections"]
-    if note is not None:
-        job["notes"].append(note)
-    job["pause"] = None
-    touch_job(job)
-    save_board(root, board)
-    removed = {
-        "since": pause["since"],
-        "reason": pause["reason"],
-        "detail": pause["detail"],
-        "stages": pause["stages"],
-        "decision": decision,
-    }
-    record_trace_event(root, TRACE_KIND_RESUME, job_id=job["id"], actor=TRACE_ACTOR_HUMAN, detail=removed)
-    print(json.dumps(removed, ensure_ascii=False))
-
-
 def publish_dashboard(root: str, args: argparse.Namespace) -> None:
     """Prepare ``.harness`` and print how to start the board server.
 
@@ -1617,20 +1481,6 @@ def build_parser() -> argparse.ArgumentParser:
     verdict.add_argument("--reviewed-sha", required=True)
     verdict.add_argument("--stage", type=int, default=None)
 
-    pause = subparsers.add_parser(COMMAND_PAUSE, help="Pausa un trabajo a la espera de una persona.")
-    pause.add_argument("--id", required=True)
-    pause.add_argument("--reason", required=True)
-    pause.add_argument("--detail", required=True)
-    pause.add_argument("--stage", type=int, action="append", default=[])
-
-    note = subparsers.add_parser(COMMAND_NOTE_PATH, help="Imprime la ruta donde guardar la nota de una persona.")
-    note.add_argument("--id", required=True)
-
-    resume = subparsers.add_parser(COMMAND_RESUME, help="Retoma un trabajo pausado con la decisión de una persona.")
-    resume.add_argument("--id", required=True)
-    resume.add_argument("--decision", required=True)
-    resume.add_argument("--note-file", default=None)
-
     plan = subparsers.add_parser(COMMAND_PLAN_PATH, help="Imprime la ruta del plan de una rama.")
     plan.add_argument("--branch", required=True)
     plan.add_argument("--date", required=True)
@@ -1660,9 +1510,6 @@ HANDLERS = {
     COMMAND_REVIEW_START: review_start,
     COMMAND_VERDICT_PATH: verdict_path,
     COMMAND_VERDICT: record_verdict,
-    COMMAND_PAUSE: pause_job,
-    COMMAND_NOTE_PATH: note_path,
-    COMMAND_RESUME: resume_job,
     COMMAND_PLAN_PATH: plan_path,
     COMMAND_NEXT_K: next_k,
     COMMAND_DIFF_CHECK: diff_check,

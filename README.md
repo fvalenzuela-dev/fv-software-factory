@@ -30,7 +30,7 @@ Cada etapa de un plan es su propia ronda: la implementa un `implementer` nuevo d
 
 Cada pedido que cambia el repo va por uno de **dos caminos**: el **directo** (un solo `implementer` sin plan y revisión liviana, para cambios chicos y claros, sin decisiones de diseño ni zonas sensibles) o el **completo** (plan, etapas y revisores). La clasificación y el procedimiento los escribirá Python en la Fase 2; los umbrales están en las constantes de `board/board.py`. Ver [AGENTS.md → Camino directo](./AGENTS.md#camino-directo).
 
-Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harness/` (`board.json` con etapas, rondas de revisión y pausas, y los veredictos completos de cada revisor en `trabajos/<id>/veredictos/`), escrito con `board/board.py` e ignorado por git de forma local, así `git status` no cambia. Ver [AGENTS.md → Estado de trabajos](./AGENTS.md#estado-de-trabajos-boardjson).
+Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harness/` (`board.json` con etapas, y rondas de revisión, y los veredictos completos de cada revisor en `trabajos/<id>/veredictos/`), escrito con `board/board.py` e ignorado por git de forma local, así `git status` no cambia. Ver [AGENTS.md → Estado de trabajos](./AGENTS.md#estado-de-trabajos-boardjson).
 
 Los planes viven en `.harness/planes/<id>-<yyyymmdd>.md`: son locales, no se commitean ni viajan con la rama (para seguir en otra máquina hay que copiar `.harness/`), y las etapas se aprueban sin commit de aprobación.
 
@@ -134,12 +134,8 @@ Para dejar una lista de pedidos y que el harness los tome de a uno, escribir `.h
 ```
 
 - `/harness:siguiente` toma el primer ítem `- [ ]` (también se reconocen `*` y la sangría), lo marca `- [~]` con el identificador del trabajo y lo procesa como un pedido nuevo: elige el camino y pasa por los mismos controles que cualquier pedido. Procesa **un solo ítem** por invocación.
-- Al cerrar el trabajo el ítem queda `- [x]`; si se pausa o se detiene, sigue en `- [~]`.
+- Al cerrar el trabajo el ítem queda `- [x]`; si se detiene, sigue en `- [~]`.
 - Si el archivo no existe, el comando lo crea con un ejemplo comentado. Las demás líneas (títulos, notas) no se tocan.
-
-### Retomar un trabajo pausado
-
-El comando `/harness:retomar` ya no existe: la fábrica no pausa para esperar a una persona. El subcomando `board.py resume` se quita en una etapa posterior de la Fase 1.
 
 ### Actualizar
 

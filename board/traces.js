@@ -415,7 +415,7 @@ function renderSummary(summary) {
   tracesElements.summary.appendChild(el("p", "meta", fill(TEXT_SHARED_NOTE, { shared: TEXT_SHARED })));
 }
 
-/** Builds the readable actor of an event ("revisor: reviewer", "persona"...). */
+/** Builds the readable actor of an event ("revisor: reviewer", "orquestador"...). */
 function actorText(actor) {
   if (!actor) {
     return "";

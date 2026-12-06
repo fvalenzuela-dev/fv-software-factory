@@ -519,7 +519,7 @@ def append_event(
         batch: Batch number, if any.
         stage: Stage number, if any.
         iteration: Review iteration, if any.
-        actor: Who decided: ``orchestrator``, ``reviewer:<name>`` or ``human``.
+        actor: Who decided: ``orchestrator`` or ``reviewer:<name>``.
         detail: Extra data, stored as JSON.
 
     Returns:
