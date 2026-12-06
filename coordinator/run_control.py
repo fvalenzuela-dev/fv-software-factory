@@ -329,9 +329,10 @@ def read_pids(root: str, job_id: str) -> Optional[PidsRecord]:
 
 
 def _matches_start(probe: ProcessProbe, pid: int, token: Optional[str]) -> bool:
-    """Return whether ``pid`` runs now with the start fingerprint ``token`` (never raises)."""
-    if not token:
-        return False
+    """Return whether ``pid`` runs now with the start fingerprint ``token`` (never raises).
+
+    The caller guarantees that ``token`` is not empty.
+    """
     try:
         return probe.start_token(pid) == token
     except (ProcessLookupError, PermissionError):
