@@ -14,7 +14,7 @@ The messages a person reads are in Spanish; identifiers and docstrings are in En
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import board
 import git_client
@@ -206,8 +206,8 @@ def check_tdd(
     """
     returned: List[str] = []
     rounds_with_commits = set()
-    reds: Dict[int, int] = {}
-    greens: Dict[int, int] = {}
+    reds: Set[int] = set()
+    greens: Set[int] = set()
     if not commits:
         returned.append(TDD_NO_COMMITS_MESSAGE)
     for item in commits:
@@ -226,18 +226,18 @@ def check_tdd(
             if commit_type not in NON_CODE_TYPES:
                 returned.append(TDD_CODE_NOT_ALLOWED_MESSAGE.format(sha=sha))
         elif commit_type == TYPE_TEST and match.group("message").startswith(RED_MARK):
-            reds[commit_round] = reds.get(commit_round, 0) + 1
+            reds.add(commit_round)
             returned.extend(_red_problems(item))
         elif commit_type in CODE_TYPES:
-            greens[commit_round] = greens.get(commit_round, 0) + 1
-            if not reds.get(commit_round):
+            greens.add(commit_round)
+            if commit_round not in reds:
                 returned.append(TDD_GREEN_WITHOUT_RED_MESSAGE.format(sha=sha))
     if commits and round_k not in rounds_with_commits:
         returned.append(TDD_NO_ROUND_COMMITS_MESSAGE.format(round_k=round_k))
     if tdd_required and commits:
-        if not reds.get(FIRST_ROUND):
+        if FIRST_ROUND not in reds:
             returned.append(TDD_MISSING_PHASE_MESSAGE.format(phase=TDD_PHASE_RED))
-        if not greens.get(FIRST_ROUND):
+        if FIRST_ROUND not in greens:
             returned.append(TDD_MISSING_PHASE_MESSAGE.format(phase=TDD_PHASE_GREEN))
     data = {"commits": len(commits), "round": round_k}
     return _decide(GATE_TDD, TDD_CHECKED, [], returned, [], data)
