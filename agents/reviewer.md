@@ -77,7 +77,7 @@ Si la etapa volvió del `implementer`, el orquestador te entrega, además del SH
 
 - Revisa **completo** el diff incremental `git diff <ultimo>..HEAD`: todas tus reglas, sobre esas líneas.
 - Verifica **una por una** tus observaciones anteriores y comprueba de nuevo los criterios de `stage.acceptance` que tocan los archivos cambiados.
-- **Amplía a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el orquestador lo informa; no cuentan las marcas de estado ni la bitácora). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
+- **Amplía a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el orquestador lo informa; no cuentan las marcas de estado). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
 - Si habías aprobado, verifica solo los commits nuevos (`<ultimo>..HEAD`).
 - Revisas **solo la etapa de la ronda**; las etapas ya aprobadas no se vuelven a revisar.
 - Tu veredicto sigue cubriendo `<base>..HEAD`.

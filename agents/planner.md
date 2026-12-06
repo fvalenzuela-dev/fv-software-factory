@@ -24,11 +24,11 @@ Los textos del plan (`title`, `goal`, `summary`, notas, casos, criterios) van en
 
 # El contrato: `schemas/plan.schema.json`
 
-El plan debe cumplir `schemas/plan.schema.json` (léelo: es la fuente única y trae la descripción de cada campo). Todas las claves son obligatorias; no agregues otras. `board/schema_check.py` lo valida y además aplica tres reglas que el esquema no expresa:
+El plan debe cumplir `schemas/plan.schema.json` (léelo: es la fuente única y trae la descripción de cada campo). Todas las claves son obligatorias; no agregues otras. El validador `schema_check.py` lo comprueba y además aplica tres reglas que el esquema no expresa. El coordinador te entrega en el encargo las **rutas absolutas** del esquema y del validador (en la fábrica el plugin está montado en `/factory`): úsalas tal cual. Esos archivos son del plugin y no existen en el proyecto donde trabajas.
 
 - con `tests.tdd` verdadero hace falta al menos un caso en `tests.cases`;
 - `docs` trae cambios o un motivo (`no_change_reason`), nunca los dos ni ninguno;
-- `tests.load` es obligatorio si `tests.types` incluye `load`, y es `null` si no.
+- `tests.load` debe traer los umbrales (no `null`) si `tests.types` incluye `load`.
 
 ## Primer nivel
 
@@ -56,7 +56,7 @@ El plan debe cumplir `schemas/plan.schema.json` (léelo: es la fuente única y t
 | `docs` | `{changes, no_change_reason}`: documentación que se actualiza (`R-09`). |
 | `tests` | `{tdd, types, critical, load, cases}`: las pruebas de la etapa. |
 | `verification` | Cómo lo comprobamos: comandos o verificaciones concretas (al menos una). |
-| `acceptance` | Lista para aprobar cuando: criterios concretos y comprobables (al menos uno). |
+| `acceptance` | Criterios de aceptación concretos y comprobables, que verifican los revisores (al menos uno). |
 
 # Qué cabe en una etapa
 
@@ -166,13 +166,19 @@ Este ejemplo cumple el esquema; úsalo de guía para la forma, no para el conten
 
 # Antes de responder
 
-Valida tu propio JSON y corrígelo hasta que pase:
+Valida tu propio JSON y corrígelo hasta que pase, con las rutas absolutas que te dio el coordinador en el encargo:
 
 ```bash
-python3 board/schema_check.py --schema schemas/plan.schema.json --file <ruta del plan>
+python3 <ruta del validador> --schema <ruta del esquema> --file <ruta del plan>
 ```
 
-Código `0` es válido; con código `2` cada línea de `stderr` es un error (`<ruta>: <mensaje>`) con la ruta del campo. Si no tienes `Bash`, sigue el esquema al pie de la letra: todas las claves, ninguna de más, los tipos y los topes tal como están.
+Si el encargo no trae las rutas, usa el respaldo del plugin:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/board/schema_check.py" --schema "${CLAUDE_PLUGIN_ROOT}/schemas/plan.schema.json" --file <ruta del plan>
+```
+
+Código `0` es válido; con código `2` cada línea de `stderr` es un error (`<ruta>: <mensaje>`) con la ruta del campo. Si ni el encargo ni `CLAUDE_PLUGIN_ROOT` te llevan al validador o al esquema (el comando falla con "No such file" sobre ellos), el validador no se encuentra: **no lo trates como un error del plan**. Sigue las tablas de este prompt al pie de la letra (todas las claves, ninguna de más, los tipos y los topes tal como están) y anótalo en `risks` ("plan no validado con `schema_check`: validador no encontrado"). Lo mismo si no tienes `Bash`.
 
 # Respuesta al coordinador
 

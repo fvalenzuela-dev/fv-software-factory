@@ -95,7 +95,7 @@ Bloqueantes de esta sección (cita `T-12`):
 ## 2. Que pasen y la cobertura alcance (T-01)
 - Usa la corrida única de `HEAD` con cobertura (sección 0, paso 4), con la herramienta del proyecto. No la repitas.
 - Calcula la cobertura **sobre el diff** de la etapa, contra su base (`diff-cover` o equivalente), una sola vez. Mínimo 80 % de líneas y de ramas.
-- Compara la cobertura global de `HEAD` con la **referencia que te pasa el orquestador** (la que anotó en la bitácora al aprobar la etapa anterior): no debe bajar. No corres la suite en la base.
+- Compara la cobertura global de `HEAD` con la **referencia que te entrega el coordinador en el encargo** (la cobertura global medida al aprobar la etapa anterior): no debe bajar. No corres la suite en la base.
 - **Excepción, solo una vez por plan:** si es la primera etapa con código y no hay referencia, mídela una sola vez en la base (`git archive <base>` al scratchpad, con la comprobación de origen del código) y repórtala para que el orquestador la anote.
 - Reporta los números exactos y las líneas sin cubrir más relevantes.
 - **Build que las pruebas no cubren:** si el plan exige como criterio un build que las pruebas no ejecutan (por ejemplo, el bundle de producción de un frontend), lo corres tú, en secuencia, justo después de la corrida única y con la misma condición de repo limpio. Antes, comprueba con `git check-ignore` que la salida del build (por ejemplo `dist/`) esté ignorada por git; si no lo está, corre el build sobre `HEAD` extraído al scratchpad, con el mismo procedimiento de dependencias de la sección 0, para no ensuciar el repo. Así lo que escribe en el repo lo hace un solo agente y el `reviewer`, que no compila cuando participas, no choca contigo. Informa su resultado en "Ejecución y cobertura" y suma su tiempo en "Tiempos".
@@ -127,7 +127,7 @@ Si la etapa volvió del `implementer`, el orquestador te entrega, además del SH
 - **No repites la evidencia TDD** de los commits originales (ya la verificaste). Verificas el rojo de cada commit `revisión <k>:` que lo tenga, como en la sección 0.
 - Revisas completo el diff incremental `git diff <ultimo>..HEAD` (pruebas y calidad, secciones 1 a 5 sobre esas líneas) y verificas una por una tus observaciones anteriores.
 - **Haces de nuevo la corrida única de `HEAD` con cobertura**, porque el código cambió.
-- **Amplías a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el orquestador lo informa; no cuentan las marcas de estado ni la bitácora). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
+- **Amplías a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el orquestador lo informa; no cuentan las marcas de estado). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
 - Revisas **solo la etapa de la ronda**.
 - **Mutación de una etapa crítica:** vuelve a correrla solo si `git diff <ultimo>..HEAD` toca archivos de código o de pruebas de esa etapa, o si en la ronda anterior la omitiste o no llegó a correr. Si no los toca, reutiliza el puntaje de mutación de tu respuesta anterior que te entrega el orquestador (línea "Mutación (si aplica): XX %") y dilo ("mutación: XX % reutilizado de la ronda anterior, sin cambios en archivos de la etapa"). Si no encuentras ese puntaje, córrela. Una etapa crítica no se aprueba sin un puntaje medido.
 - Si habías aprobado, verificas solo los commits nuevos. Tu veredicto sigue cubriendo `<base>..HEAD`.
@@ -177,7 +177,7 @@ Una a tres frases: qué revisaste y la conclusión.
 ## Ejecución y cobertura
 - `<comando>` → N pruebas, N pasaron, N fallaron.
 - Cobertura sobre el diff: líneas XX % · ramas XX % (mínimo 80 %).
-- Cobertura global: referencia XX % (de la bitácora, la de la etapa anterior, o medida en la base si es la primera etapa con código) → ahora XX %.
+- Cobertura global: referencia XX % (la que entregó el coordinador en el encargo, o medida en la base si es la primera etapa con código) → ahora XX %.
 - Mutación (si aplica): XX % (mínimo 70 %); o `omitida (etapa ya rechazada)`; o `XX % reutilizado de la ronda anterior`.
 - Carga (si aplica): p95 XXX ms · error X % (umbral del plan: …).
 
