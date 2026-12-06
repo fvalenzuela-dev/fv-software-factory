@@ -14,7 +14,6 @@ from typing import Dict, List, Optional, Tuple
 
 import board
 
-HARNESS_DIR = ".harness"
 HEADS_PREFIX = "refs/heads/"
 DETACHED_HEAD = "HEAD"
 REF_FIELD_SEPARATOR = "\x00"
@@ -128,9 +127,10 @@ def parse_raw_diff(output: str) -> List[ChangedPath]:
     return changes
 
 
-def _is_harness_path(path: str) -> bool:
-    """Return True for ``.harness`` and anything below it."""
-    return path == HARNESS_DIR or path.startswith(HARNESS_DIR + "/")
+def is_harness_path(path: str) -> bool:
+    """Return True when the first component of ``path`` is the harness folder (case-insensitive, macOS)."""
+    first_component = path.split(board.PATH_SEPARATOR, 1)[0]
+    return first_component.lower() == board.HARNESS_DIR_NAME
 
 
 def parse_status(output: str) -> List[str]:
@@ -148,7 +148,7 @@ def parse_status(output: str) -> List[str]:
             index += 1
             paths.extend(entries[index:index + 1])
         index += 1
-    return [path for path in paths if not _is_harness_path(path)]
+    return [path for path in paths if not is_harness_path(path)]
 
 
 def _file_bytes(path: str) -> bytes:

@@ -33,7 +33,6 @@ SHORT_SHA_LENGTH = 7
 REASON_SEPARATOR = " | "
 LIST_SEPARATOR = ", "
 
-OWN_BRANCH_REF_TEMPLATE = "refs/heads/{branch}"
 UNTOUCHED_CHECKED = "rama, refs ajenas, configuración de git, historia y árbol versionado"
 UNTOUCHED_BRANCH_MESSAGE = "HEAD no está en la rama de trabajo '{branch}' (está en {current})."
 UNTOUCHED_DETACHED = "HEAD desprendido"
@@ -72,7 +71,6 @@ PATHS_GIT_MESSAGE = "Se tocó una ruta con un componente .git: {path}."
 PATHS_SECRET_MESSAGE = "Se tocó un archivo que puede contener secretos (S-01): {path}."
 PATHS_LINK_MESSAGE = "Se agregó o cambió un enlace simbólico o un submódulo: {path}."
 PATHS_OUTSIDE_PLAN_MESSAGE = "El archivo {path} no está en la lista del plan."
-HARNESS_COMPONENT = ".harness"
 GIT_COMPONENT = ".git"
 LINK_MODES = ("120000", "160000")
 CURRENT_DIR_PREFIX = "./"
@@ -139,7 +137,7 @@ def check_untouched(
     if after.branch != branch:
         current = after.branch or UNTOUCHED_DETACHED
         fail.append(UNTOUCHED_BRANCH_MESSAGE.format(branch=branch, current=current))
-    own_ref = OWN_BRANCH_REF_TEMPLATE.format(branch=branch)
+    own_ref = git_client.HEADS_PREFIX + branch
     for ref in sorted(set(before.refs) | set(after.refs)):
         if ref == own_ref or before.refs.get(ref) == after.refs.get(ref):
             continue
@@ -205,7 +203,7 @@ def check_tdd(
         ``return`` with every violation (short sha in each reason), or ``pass``.
     """
     returned: List[str] = []
-    rounds_with_commits = set()
+    rounds_with_commits: Set[int] = set()
     reds: Set[int] = set()
     greens: Set[int] = set()
     if not commits:
@@ -245,8 +243,8 @@ def check_tdd(
 
 def _forbidden_reason(change: git_client.ChangedPath) -> Optional[str]:
     """Return why a changed path is forbidden, or ``None`` when it is allowed."""
-    parts = [part.lower() for part in change.path.split("/")]
-    if parts[0] == HARNESS_COMPONENT:
+    parts = [part.lower() for part in change.path.split(board.PATH_SEPARATOR)]
+    if git_client.is_harness_path(change.path):
         return PATHS_HARNESS_MESSAGE.format(path=change.path)
     if GIT_COMPONENT in parts:
         return PATHS_GIT_MESSAGE.format(path=change.path)
