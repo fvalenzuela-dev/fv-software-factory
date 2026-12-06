@@ -711,6 +711,26 @@ def test_version_two_job_that_was_not_touched_gets_a_phase_without_waiting_human
     assert job["phase"] == "implementing"
 
 
+@pytest.mark.parametrize(
+    ("pause", "stored_phase"),
+    [(PAUSE, "waiting_human"), (None, "waiting_human"), (PAUSE, "reviewing")],
+    ids=["pause-and-phase", "phase-only", "pause-only"],
+)
+def test_version_two_job_with_a_stale_pause_or_phase_but_no_waiting_stage_is_rederived(
+    tmp_path, pause, stored_phase
+):
+    stale = version_two_job("other", ["approved", "pending"], pause)
+    stale["phase"] = stored_phase
+    write_version_two_board(tmp_path, [version_two_job(JOB_ID, ["pending"], None), stale])
+
+    run(tmp_path, "stage-set", "--id", JOB_ID, "--stage", "1", "--status", "implementing")
+
+    job = next(job for job in load(tmp_path)["jobs"] if job["id"] == "other")
+    assert "pause" not in job
+    assert [stage["status"] for stage in job["stages"]] == ["approved", "pending"]
+    assert job["phase"] == "implementing"
+
+
 def test_version_two_direct_job_with_a_pause_loses_it_and_keeps_its_round(tmp_path):
     review = {"stage": None, "iteration": 1, "expected_reviewers": [REVIEWER], "verdicts": []}
     pause = {"reason": "decision", "stages": [], "since": "2026-01-01T00:00:00Z", "detail": "x"}
