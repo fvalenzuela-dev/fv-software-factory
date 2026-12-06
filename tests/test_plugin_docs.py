@@ -30,6 +30,8 @@ REMOVED_PATHS = [
     "skills/self-evaluation",
     "commands/retomar.md",
     "tests/test_orchestrator_modules.py",
+    "board/telemetry_export.py",
+    "tests/test_telemetry_export.py",
 ]
 REMOVED_REFERENCES = [
     "orchestrator.md",
@@ -44,6 +46,19 @@ REMOVED_REFERENCES = [
     "direct-path",
     "paused-job",
     "self-evaluation",
+]
+TELEMETRY_REFERENCES = ["telemetry_export", "eventos.jsonl", "HARNESS_TELEMETRY_DIR"]
+TELEMETRY_SOURCES = [
+    "board/*.py",
+    "board/*.js",
+    "board/*.html",
+    "hooks/**/*.py",
+    "hooks/*.json",
+    "agents/*.md",
+    "skills/*/SKILL.md",
+    "commands/*.md",
+    "AGENTS.md",
+    "README.md",
 ]
 RETIRED_DESCRIPTION_WORDS = ["orquestador", "architect-howard"]
 
@@ -156,6 +171,18 @@ def test_live_docs_do_not_mention_the_removed_pieces():
         f"{path.relative_to(REPO_ROOT)}: {reference}"
         for path in live_doc_files()
         for reference in REMOVED_REFERENCES
+        if reference in path.read_text(encoding="utf-8")
+    )
+
+    assert hits == []
+
+
+def test_live_files_do_not_mention_the_telemetry_export():
+    hits = sorted(
+        f"{path.relative_to(REPO_ROOT)}: {reference}"
+        for pattern in TELEMETRY_SOURCES
+        for path in REPO_ROOT.glob(pattern)
+        for reference in TELEMETRY_REFERENCES
         if reference in path.read_text(encoding="utf-8")
     )
 
