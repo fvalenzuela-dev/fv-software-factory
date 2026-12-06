@@ -230,6 +230,77 @@ def test_null_load_without_load_type_is_valid(schema, plan):
     assert errors_for(schema, plan) == []
 
 
+def test_critical_without_mutation_type_breaks_the_cross_rule(schema, plan):
+    plan["stage"]["tests"]["critical"] = True
+    plan["stage"]["tests"]["types"] = ["unit"]
+
+    assert errors_for(schema, plan) == [
+        "stage.tests.types: debe incluir mutation si critical es verdadero"
+    ]
+
+
+def test_critical_with_mutation_type_is_valid(schema, plan):
+    plan["stage"]["tests"]["critical"] = True
+    plan["stage"]["tests"]["types"] = ["unit", "mutation"]
+
+    assert errors_for(schema, plan) == []
+
+
+def test_not_critical_with_empty_types_is_valid(schema, plan):
+    plan["stage"]["tests"]["critical"] = False
+    plan["stage"]["tests"]["types"] = []
+
+    assert errors_for(schema, plan) == []
+
+
+def test_load_settings_without_load_type_break_the_cross_rule(schema, plan):
+    plan["stage"]["tests"]["types"] = ["unit"]
+    plan["stage"]["tests"]["load"] = {
+        "users": 50,
+        "duration_seconds": 60,
+        "p95_ms": 300,
+        "max_error_rate": 0.01,
+    }
+
+    assert errors_for(schema, plan) == [
+        "stage.tests.types: debe incluir load si load trae umbrales"
+    ]
+
+
+def test_null_load_with_unit_type_is_valid(schema, plan):
+    plan["stage"]["tests"]["types"] = ["unit"]
+    plan["stage"]["tests"]["load"] = None
+
+    assert errors_for(schema, plan) == []
+
+
+def test_new_type_rules_do_not_fail_on_broken_shapes(schema, plan):
+    plan["stage"]["tests"]["critical"] = "yes"
+    plan["stage"]["tests"]["types"] = "unit"
+    plan["stage"]["tests"]["load"] = {"users": 1}
+
+    errors = guarded(errors_for, schema, plan)
+
+    assert isinstance(errors, list)
+    assert "stage.tests.critical: debe ser de tipo boolean, no string" in errors
+    assert "stage.tests.types: debe ser de tipo array, no string" in errors
+
+
+def test_cli_process_rejects_critical_plan_without_mutation(tmp_path, plan):
+    plan["stage"]["tests"]["critical"] = True
+    plan_file = write_json(tmp_path / "critico.json", plan)
+
+    result = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT_PATH), "--schema", str(SCHEMA_PATH), "--file", plan_file],
+        capture_output=True, text=True, check=False,
+    )
+
+    assert result.returncode == EXIT_INVALID
+    assert result.stderr == (
+        f"{plan_file}: stage.tests.types: debe incluir mutation si critical es verdadero\n"
+    )
+
+
 def test_all_errors_are_reported_not_only_the_first(schema, plan):
     plan["schema_version"] = 2
     del plan["stage"]["acceptance"]

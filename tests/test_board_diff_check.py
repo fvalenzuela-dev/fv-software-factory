@@ -21,7 +21,7 @@ STAGE_LIMITS = {"files": 8, "lines": 600}
 DIRECT_KEYS = {
     "mode", "change_files", "change_lines", "test_lines", "doc_lines", "total_lines", "limits", "exceeded",
 }
-STAGE_KEYS = {"mode", "files", "lines", "test_lines", "limits", "exceeded"}
+STAGE_KEYS = {"mode", "files", "lines", "deleted_files", "test_lines", "limits", "exceeded"}
 INVALID_MODE_MARKER = "El modo 'otro'"
 INVALID_BATCH_MODE_MARKER = "El modo 'batch'"
 INVALID_SHA_MARKER = "SHA"
@@ -426,3 +426,113 @@ def test_diff_check_creates_no_harness_folder(repo, capsys):
     direct(repo, capsys, base)
 
     assert not (repo / ".harness").exists()
+
+
+def delete_files(root, names):
+    """Delete the tracked ``names`` from the working tree of ``root``."""
+    for name in names:
+        (root / name).unlink()
+
+
+@pytest.fixture
+def repo_with_ten_files(repo):
+    """Return ``(repo, base)`` where ``base`` already tracks ``d0..d8.py`` and ``keep.py``."""
+    for index in range(9):
+        write_lines(repo, "d%d.py" % index, 1)
+    write_lines(repo, "keep.py", 1)
+    commit_all(repo)
+    return repo, head(repo)
+
+
+def test_stage_does_not_count_deleted_change_files_in_files(repo_with_ten_files, capsys):
+    repo, base = repo_with_ten_files
+    delete_files(repo, ["d%d.py" % index for index in range(9)])
+    write_lines(repo, "keep.py", 2)
+    commit_all(repo)
+
+    out = stage(repo, capsys, base)
+
+    assert (out["files"], out["deleted_files"]) == (1, 9)
+    assert "files" not in out["exceeded"]
+
+
+def test_stage_counts_the_lines_of_a_deleted_file(repo, capsys):
+    write_lines(repo, "big.py", 700)
+    commit_all(repo)
+    base = head(repo)
+    delete_files(repo, ["big.py"])
+    commit_all(repo)
+
+    out = stage(repo, capsys, base)
+
+    assert (out["files"], out["lines"], out["deleted_files"]) == (0, 700, 1)
+    assert out["exceeded"] == ["lines"]
+
+
+def test_stage_still_flags_nine_modified_files(repo, capsys):
+    for index in range(9):
+        write_lines(repo, "m%d.py" % index, 1)
+    commit_all(repo)
+    base = head(repo)
+    for index in range(9):
+        write_lines(repo, "m%d.py" % index, 2)
+    commit_all(repo)
+
+    out = stage(repo, capsys, base)
+
+    assert (out["files"], out["deleted_files"]) == (9, 0)
+    assert out["exceeded"] == ["files"]
+
+
+def test_stage_ignores_a_deleted_test_file_in_files_and_deleted_files(repo, capsys):
+    write_lines(repo, "tests/test_old.py", 5)
+    commit_all(repo)
+    base = head(repo)
+    delete_files(repo, ["tests/test_old.py"])
+    commit_all(repo)
+
+    out = stage(repo, capsys, base)
+
+    assert (out["files"], out["deleted_files"], out["lines"], out["test_lines"]) == (0, 0, 0, 5)
+
+
+def test_stage_counts_a_rename_as_one_file_and_one_deleted_file(repo, capsys):
+    write_lines(repo, "old_name.py", 3)
+    commit_all(repo)
+    base = head(repo)
+    git(repo, "mv", "old_name.py", "new_name.py")
+    commit_all(repo)
+
+    out = stage(repo, capsys, base)
+
+    assert (out["files"], out["deleted_files"]) == (1, 1)
+
+
+def test_stage_counts_a_deleted_documentation_file_as_deleted(repo, capsys):
+    write_lines(repo, "README.md", 4)
+    commit_all(repo)
+    base = head(repo)
+    delete_files(repo, ["README.md"])
+    commit_all(repo)
+
+    out = stage(repo, capsys, base)
+
+    assert (out["files"], out["lines"], out["deleted_files"]) == (0, 4, 1)
+
+
+def test_stage_reports_no_deleted_files_when_base_is_head(repo, capsys):
+    out = stage(repo, capsys, head(repo))
+
+    assert out["deleted_files"] == 0
+
+
+def test_direct_keeps_its_result_when_a_file_is_deleted(repo_with_ten_files, capsys):
+    repo, base = repo_with_ten_files
+    delete_files(repo, ["d0.py"])
+    commit_all(repo)
+
+    out = direct(repo, capsys, base)
+
+    assert set(out) == DIRECT_KEYS
+    assert (out["change_files"], out["change_lines"], out["total_lines"]) == (1, 1, 1)
+    assert out["exceeded"] == []
