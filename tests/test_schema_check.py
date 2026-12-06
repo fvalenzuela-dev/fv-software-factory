@@ -657,18 +657,23 @@ def test_main_rejects_non_json_constants_in_the_plan(tmp_path, plan, constant, c
     ]
 
 
+def top_level_calls(calls):
+    """Count the ``check_schema`` calls made with only the schema (recursion passes a path)."""
+    return calls.count(1)
+
+
 def test_main_checks_the_schema_only_once(monkeypatch):
     calls = []
     real_check_schema = schema_check.check_schema
     monkeypatch.setattr(
         schema_check,
         "check_schema",
-        lambda *args, **kwargs: calls.append(1) or real_check_schema(*args, **kwargs),
+        lambda *args, **kwargs: calls.append(len(args)) or real_check_schema(*args, **kwargs),
     )
 
     code = schema_check.main(["--schema", str(SCHEMA_PATH), "--file", str(VALID_PLAN_PATH)])
 
-    assert (code, len(calls)) == (EXIT_OK, 1)
+    assert (code, top_level_calls(calls)) == (EXIT_OK, 1)
 
 
 def test_check_plan_and_validate_check_the_schema_only_once(monkeypatch, schema, plan):
@@ -677,10 +682,10 @@ def test_check_plan_and_validate_check_the_schema_only_once(monkeypatch, schema,
     monkeypatch.setattr(
         schema_check,
         "check_schema",
-        lambda *args, **kwargs: calls.append(1) or real_check_schema(*args, **kwargs),
+        lambda *args, **kwargs: calls.append(len(args)) or real_check_schema(*args, **kwargs),
     )
 
     schema_check.check_plan(schema, plan)
     schema_check.validate(schema, plan)
 
-    assert len(calls) == 2
+    assert top_level_calls(calls) == 2
