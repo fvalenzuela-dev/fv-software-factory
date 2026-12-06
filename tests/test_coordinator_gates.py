@@ -550,3 +550,174 @@ def test_gate_result_is_immutable():
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         result.outcome = gates.OUTCOME_FAIL
+
+
+# ---------------------------------------------------------------- literal contract (names and Spanish messages)
+
+
+def test_outcome_and_gate_names_are_the_documented_values():
+    assert (gates.OUTCOME_PASS, gates.OUTCOME_FRICTION, gates.OUTCOME_RETURN, gates.OUTCOME_FAIL) == (
+        "pass", "friction", "return", "fail",
+    )
+    assert (gates.GATE_UNTOUCHED, gates.GATE_TDD, gates.GATE_PATHS, gates.GATE_SIZE) == (
+        "untouched", "tdd", "paths", "size",
+    )
+    assert gates.SHORT_SHA_LENGTH == 7
+
+
+def test_untouched_messages_are_exact():
+    refs_moved = {"refs/heads/main": "z" * 40, OWN_REF: HEAD_B}
+    refs_added = {"refs/heads/main": "m" * 40, OWN_REF: HEAD_B, "refs/tags/v1": HEAD_B}
+    ancestry = git_client.Ancestry(rewritten=("c" * 40, "e" * 40), merges=("d" * 40,))
+
+    assert untouched(after=snapshot(head=HEAD_B, branch=None)).reasons == (
+        "HEAD no está en la rama de trabajo 'feature/x' (está en HEAD desprendido).",
+    )
+    assert untouched(after=snapshot(head=HEAD_B, branch="otra")).reasons == (
+        "HEAD no está en la rama de trabajo 'feature/x' (está en otra).",
+    )
+    assert untouched(after=snapshot(head=HEAD_B, refs=refs_moved)).reasons == (
+        "La referencia refs/heads/main cambió.",
+    )
+    assert untouched(after=snapshot(head=HEAD_B, refs={OWN_REF: HEAD_B})).reasons == (
+        "La referencia refs/heads/main desapareció.",
+    )
+    assert untouched(after=snapshot(head=HEAD_B, refs=refs_added)).reasons == (
+        "Apareció la referencia refs/tags/v1.",
+    )
+    assert untouched(after=snapshot(head=HEAD_B, digest="otro")).reasons == (
+        "Cambió la configuración o los hooks de git.",
+    )
+    assert untouched(ancestry=ancestry).reasons == (
+        "Se reescribió la historia: se perdieron los commits ccccccc, eeeeeee.",
+        "Hay commits de merge: ddddddd.",
+    )
+    assert untouched(allowed=False).reasons == ("Un agente que no debía commitear movió HEAD a bbbbbbb.",)
+    assert untouched(dirty=["a.py", "b.py"]).reasons == (
+        "Quedaron cambios versionados sin commitear: a.py, b.py.",
+    )
+
+
+def test_untouched_data_and_checked_describe_the_check():
+    result = untouched()
+
+    assert result.data == {"head_before": HEAD_A, "head_after": HEAD_B}
+    assert result.checked == "rama, refs ajenas, configuración de git, historia y árbol versionado"
+
+
+def test_tdd_messages_are_exact():
+    assert tdd([]).reasons == ("La etapa no tiene commits.",)
+    assert tdd([commit("9", "wip")], required=False).reasons[0] == (
+        "El commit 9999999 no tiene la forma tipo(ámbito): asunto con el ámbito (x-E1) y un tipo válido."
+    )
+    future = commit("3", "refactor(x-E1): 🔵 revisión 3: forma", ("a.py",))
+    assert tdd([red(), green(), future], round_k=2).reasons == (
+        "El commit 3333333 es de la ronda 3, pero la ronda actual es la 2.",
+        "No hay commits de la ronda 2 (revisión 2:).",
+    )
+    assert tdd([commit("2", "feat(x-E1): 🟢 a")], required=False).reasons == (
+        "El commit 2222222 cambia código, pero la etapa no lleva TDD: solo se permiten docs y chore.",
+    )
+    assert tdd([green(), red()]).reasons == ("El commit 2222222 (verde) no tiene un rojo anterior en su ronda.",)
+    assert tdd([red(files=()), green()]).reasons == ("El commit rojo 1111111 no tiene archivos.",)
+    assert tdd([red(files=("src/a.py", "src/b.py", "tests/t.py")), green()]).reasons == (
+        "El commit rojo 1111111 toca archivos que no son de pruebas: src/a.py, src/b.py.",
+    )
+    assert tdd([commit("5", "docs(x-E1): guía")]).reasons == (
+        "La primera ronda no tiene un commit rojo.",
+        "La primera ronda no tiene un commit verde.",
+    )
+    assert gates.TDD_CHECKED == "asuntos, ámbitos, rondas y archivos de los commits de la etapa"
+
+
+def test_tdd_data_counts_commits_and_round():
+    result = tdd([red(), green(), commit("3", "refactor(x-E1): 🔵 revisión 2: f", ("a.py",))], round_k=2)
+
+    assert result.data == {"commits": 3, "round": 2}
+
+
+def test_tdd_two_reds_and_two_greens_in_a_round_pass():
+    commits = [red(sha="1"), red(sha="3"), green(sha="2"), green(kind="fix", sha="4")]
+
+    assert tdd(commits).outcome == gates.OUTCOME_PASS
+
+
+def test_tdd_green_needs_a_red_marker_not_only_a_test_commit():
+    unmarked_test = commit("3", "test(x-E1): sin marca", ("tests/test_a.py",))
+
+    result = tdd([unmarked_test, green()])
+
+    assert result.reasons[0] == "El commit 2222222 (verde) no tiene un rojo anterior en su ronda."
+
+
+def test_tdd_a_marked_non_test_commit_is_not_red():
+    marked_feat = commit("3", "feat(x-E1): 🔴 no es una prueba", ("src/a.py",))
+
+    result = tdd([marked_feat])
+
+    assert result.reasons == (
+        "El commit 3333333 (verde) no tiene un rojo anterior en su ronda.",
+        "La primera ronda no tiene un commit rojo.",
+    )
+
+
+def test_paths_messages_are_exact():
+    assert paths([change(".harness/x")]).reasons == ("Se tocó una ruta del harness: .harness/x.",)
+    assert paths([change("a/.git/x")]).reasons == ("Se tocó una ruta con un componente .git: a/.git/x.",)
+    assert paths([change("deploy/key.pem")]).reasons == (
+        "Se tocó un archivo que puede contener secretos (S-01): deploy/key.pem.",
+    )
+    assert paths([change("l", mode="120000")]).reasons == (
+        "Se agregó o cambió un enlace simbólico o un submódulo: l.",
+    )
+    assert paths([change("src/otro.py")]).reasons == ("El archivo src/otro.py no está en la lista del plan.",)
+    assert gates.PATHS_CHECKED == "rutas cambiadas frente a las prohibidas y al plan"
+
+
+def test_paths_data_counts_the_files():
+    assert paths([change("src/a.py"), change("README.md")]).data == {"files": 2}
+
+
+def test_paths_harness_only_counts_as_the_first_component():
+    assert paths([change("docs/.harness/x.md")], plan_files=None).outcome == gates.OUTCOME_PASS
+
+
+def test_paths_a_forbidden_file_outside_the_plan_is_only_a_fail():
+    result = paths([change(".harness/x")])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert len(result.reasons) == 1
+
+
+def test_size_messages_are_exact():
+    result = gates.check_size({"exceeded": ["lines", "files"]}, "stage")
+
+    assert result.reasons == ("Se superó el umbral de: lines, files.",)
+    assert result.checked == "tamaño del cambio frente a los umbrales"
+
+
+def test_record_gate_joins_reasons_with_the_documented_separator():
+    trace = FakeTrace()
+
+    gates.record_gate(trace, make_result(gates.OUTCOME_FAIL, ["uno", "dos"]), 1, 1)
+
+    assert trace.calls[0]["reason"] == "uno | dos"
+
+
+def test_record_gate_without_data_sends_none():
+    trace = FakeTrace()
+    result = gates.GateResult(name="size", outcome=gates.OUTCOME_PASS, reasons=(), checked="c")
+
+    gates.record_gate(trace, result, None, None)
+
+    assert trace.calls[0]["data"] is None
+    assert result.data == {}
+
+
+def test_a_default_result_does_not_share_its_data_between_instances():
+    first = gates.GateResult(name="a", outcome=gates.OUTCOME_PASS, reasons=(), checked="c")
+    second = gates.GateResult(name="b", outcome=gates.OUTCOME_PASS, reasons=(), checked="c")
+
+    first.data["x"] = 1
+
+    assert second.data == {}

@@ -95,3 +95,37 @@ def test_parse_status_of_empty_output_is_empty():
 def test_parse_status_does_not_skip_names_that_only_start_like_harness():
     assert git_client.parse_status(status_entry(" M", ".harness2/x")) == [".harness2/x"]
     assert git_client.parse_status(status_entry(" M", ".harness")) == []
+
+
+def test_parse_refs_and_raw_diff_messages_name_the_bad_entry():
+    with pytest.raises(git_client.GitError) as refs_error:
+        git_client.parse_refs("refs/heads/main\n")
+    with pytest.raises(git_client.GitError) as diff_error:
+        git_client.parse_raw_diff("src/a.py" + NUL)
+
+    assert str(refs_error.value) == (
+        "La salida de git for-each-ref no tiene el formato esperado: refs/heads/main."
+    )
+    assert str(diff_error.value) == "La salida de git diff no tiene el formato esperado: src/a.py."
+
+
+@pytest.mark.parametrize("line", [f"{NUL}{SHA_1}", f"refs/heads/main{NUL}", f"{NUL}"])
+def test_parse_refs_rejects_empty_name_or_object(line):
+    with pytest.raises(git_client.GitError):
+        git_client.parse_refs(line + "\n")
+
+
+def test_parse_status_handles_a_copy_and_a_worktree_rename():
+    output = f" C copy.py{NUL}orig.py{NUL}" + f" R moved.py{NUL}before.py{NUL}" + status_entry("??", "x.py")
+
+    assert git_client.parse_status(output) == ["copy.py", "orig.py", "moved.py", "before.py", "x.py"]
+
+
+def test_parse_status_does_not_swallow_the_next_entry_after_a_plain_change():
+    output = status_entry("M ", "a.py") + status_entry(" D", "b.py")
+
+    assert git_client.parse_status(output) == ["a.py", "b.py"]
+
+
+def test_parse_status_rename_without_origin_keeps_only_the_new_path():
+    assert git_client.parse_status(f"R  new.py{NUL}") == ["new.py"]
