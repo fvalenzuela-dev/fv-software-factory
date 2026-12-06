@@ -14,7 +14,7 @@ import os
 import signal
 import subprocess
 from dataclasses import dataclass
-from typing import Callable, Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
 
 COMMAND_NOT_FOUND_CODE = 127
 DEFAULT_KILL_GRACE_S = 5.0
@@ -65,6 +65,39 @@ def _stop_group(process: "subprocess.Popen[str]", kill_grace_s: float) -> None:
     except subprocess.TimeoutExpired:
         pass
     _signal_group(process.pid, signal.SIGKILL)
+
+
+def _collect_after_kill(
+    process: "subprocess.Popen[str]", wait_s: float
+) -> Tuple[str, str]:
+    """Collect the output of a stopped process without waiting forever.
+
+    A descendant that left the process group may keep the pipes open, so
+    ``communicate`` is bounded; if it expires, the pipes are closed and the
+    partial output (empty if none) is returned.
+
+    Args:
+        process: The process whose group was just stopped.
+        wait_s: Seconds to wait for the pipes to close.
+
+    Returns:
+        The standard output and standard error captured.
+    """
+    try:
+        return process.communicate(timeout=wait_s)
+    except subprocess.TimeoutExpired as expired:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+        process.wait()
+        return _as_text(expired.stdout), _as_text(expired.stderr)
+
+
+def _as_text(data: Union[str, bytes, None]) -> str:
+    """Return partial output as text (it may be bytes or ``None``)."""
+    if isinstance(data, bytes):
+        return data.decode(errors=ENCODING_ERRORS)
+    return data or ""
 
 
 def run_process(
@@ -122,15 +155,19 @@ def run_process(
             pid=0,
             timed_out=False,
         )
-    if on_start is not None:
-        on_start(process.pid)
     timed_out = False
     try:
+        if on_start is not None:
+            on_start(process.pid)
         stdout, stderr = process.communicate(input=stdin, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         timed_out = True
         _stop_group(process, kill_grace_s)
-        stdout, stderr = process.communicate()
+        stdout, stderr = _collect_after_kill(process, kill_grace_s)
+    except BaseException:
+        _stop_group(process, kill_grace_s)
+        process.wait()
+        raise
     return ProcessOutcome(
         returncode=process.returncode,
         stdout=stdout or "",
