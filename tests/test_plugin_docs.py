@@ -31,6 +31,11 @@ REMOVED_PATHS = [
     "skills/paused-job",
     "skills/self-evaluation",
     "commands/retomar.md",
+    "commands/siguiente.md",
+    "commands/statusline.md",
+    "statusline",
+    "tests/test_install_statusline.py",
+    "tests/test_statusline_script.py",
     "tests/test_orchestrator_modules.py",
     "board/telemetry_export.py",
     "tests/test_telemetry_export.py",
@@ -48,7 +53,18 @@ REMOVED_REFERENCES = [
     "direct-path",
     "paused-job",
     "self-evaluation",
+    "harness:siguiente",
+    "harness:statusline",
+    "siguiente.md",
+    "statusline",
 ]
+TABLERO_COMMAND_FILE = "commands/tablero.md"
+TABLERO_DESCRIPTION_PHRASE = "corridas de la fábrica"
+TABLERO_LOCAL_ADDRESS = "127.0.0.1"
+TABLERO_FORBIDDEN_FLAG = "--bind"
+PYTEST_CONFIG_FILE = "pytest.ini"
+PYTHONPATH_PREFIX = "pythonpath"
+CODE_FENCE_PATTERN = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 TELEMETRY_REFERENCES = ["telemetry_export", "eventos.jsonl", "HARNESS_TELEMETRY_DIR"]
 TELEMETRY_SOURCES = [
     "board/*.py",
@@ -565,3 +581,24 @@ def test_relative_validator_pattern_allows_the_plugin_root_and_placeholders(samp
 
 def test_test_reviewer_does_not_read_the_reference_coverage_from_a_ledger():
     assert RETIRED_LEDGER_WORD not in read_repo_file(TEST_REVIEWER_FILE).lower()
+
+
+def test_tablero_command_describes_the_factory_runs():
+    description = parse_frontmatter(read_repo_file(TABLERO_COMMAND_FILE))["description"]
+
+    assert TABLERO_DESCRIPTION_PHRASE in description
+
+
+def test_tablero_command_serves_only_on_the_local_address():
+    text = read_repo_file(TABLERO_COMMAND_FILE)
+    code_blocks = CODE_FENCE_PATTERN.findall(text)
+
+    assert TABLERO_LOCAL_ADDRESS in text
+    assert [block for block in code_blocks if TABLERO_FORBIDDEN_FLAG in block] == []
+
+
+def test_pytest_pythonpath_does_not_include_the_removed_statusline_folder():
+    lines = read_repo_file(PYTEST_CONFIG_FILE).splitlines()
+    pythonpath = [line for line in lines if line.startswith(PYTHONPATH_PREFIX)][0]
+
+    assert "statusline" not in pythonpath.split()
