@@ -633,3 +633,10 @@ def test_briefs_with_huge_inputs_stay_bounded():
 
     for text in texts:
         assert len(text) < 30_000
+
+
+def test_fix_brief_accepts_the_first_round():
+    text = fix_text(k=1)
+
+    assert fact(text, briefs.FACT_ROUND) == "1"
+    assert "🔴 revisión 1:" in fact(text, briefs.FACT_COMMIT_FORM)
