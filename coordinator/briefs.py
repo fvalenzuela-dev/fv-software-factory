@@ -55,6 +55,7 @@ LABEL_IMPLEMENTER_REPORT = "Informe del implementer"
 LABEL_PREVIOUS_ANSWER = "Tu respuesta anterior"
 LABEL_COMBINED = "Observaciones combinadas de todos los revisores"
 LABEL_UNCOVERED = "Líneas sin cubrir sobre el diff"
+LABEL_SUITE_REASON = "Motivo de la suite no medida"
 
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 FENCE_CHAR = "`"
@@ -123,7 +124,7 @@ PATH_DIRECT_LABEL = request_module.PATH_DIRECT
 PATH_COMPLETE_LABEL = request_module.PATH_COMPLETE
 SUITE_GREEN = "verde"
 SUITE_RED = "roja"
-SUITE_NOT_MEASURED = "no medida ({reason})"
+SUITE_NOT_MEASURED = "no medida"
 NO_COVERAGE_REFERENCE = "no hay referencia: mídela una sola vez en la base"
 
 REVIEWER_AGENT = "reviewer"
@@ -525,8 +526,7 @@ def reviewer_brief(
 def _suite_facts(suite: evidence.SuiteReport) -> List[Tuple[str, str]]:
     """Return the facts of the suite the coordinator measured: its state, the global coverage and the diff's."""
     if suite.status == evidence.STATUS_NOT_MEASURED:
-        reason = run_log.WORD_SEPARATOR.join(run_log.clean_text(suite.reason, SUITE_REASON_LIMIT).split())
-        return [(FACT_SUITE, SUITE_NOT_MEASURED.format(reason=reason))]
+        return [(FACT_SUITE, SUITE_NOT_MEASURED)]
     facts = [(FACT_SUITE, SUITE_GREEN if suite.status == evidence.STATUS_GREEN else SUITE_RED)]
     if suite.coverage is not None:
         value = GLOBAL_COVERAGE_FORMAT.format(
@@ -539,6 +539,13 @@ def _suite_facts(suite: evidence.SuiteReport) -> List[Tuple[str, str]]:
         )
         facts.append((FACT_DIFF_COVERAGE, value))
     return facts
+
+
+def _suite_blocks(suite: evidence.SuiteReport) -> List[str]:
+    """Return the data blocks of the suite: why it was not measured (it may carry output of pytest), or the misses."""
+    if suite.status == evidence.STATUS_NOT_MEASURED:
+        return [data_block(LABEL_SUITE_REASON, suite.reason, SUITE_REASON_LIMIT)]
+    return _misses_blocks(suite)
 
 
 def _misses_blocks(suite: evidence.SuiteReport) -> List[str]:
@@ -604,5 +611,5 @@ def test_reviewer_brief(
         facts.extend(_suite_facts(suite))
     blocks = _review_blocks(request, implementer_text, log, review_round)
     if suite is not None:
-        blocks.extend(_misses_blocks(suite))
+        blocks.extend(_suite_blocks(suite))
     return _render(TEST_REVIEWER_TITLE, facts, blocks, REVIEW_CLOSING.format(agent=agent))

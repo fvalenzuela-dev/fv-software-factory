@@ -38,7 +38,6 @@ STATUS_RED = "red"
 STATUS_NOT_MEASURED = "not_measured"
 PYTEST_EXIT_OK = 0
 PYTEST_EXIT_FAILED = 1
-PYTEST_EXIT_INTERRUPTED = 2
 PYTEST_EXIT_NO_TESTS = 5
 
 MIN_DIFF_COVERAGE = 80.0
@@ -170,7 +169,7 @@ def tools_available(
 ) -> bool:
     """Return True when ``python`` can import pytest, pytest-cov and diff-cover (isolated mode)."""
     outcome = runner([python, "-I", "-c", TOOLS_CHECK_CODE], cwd=cwd, timeout_s=timeout_s, env=env)
-    return outcome.returncode == 0 and not outcome.timed_out
+    return outcome.returncode == PYTEST_EXIT_OK and not outcome.timed_out
 
 
 def _is_finite_number(value: Any) -> bool:
@@ -325,7 +324,7 @@ def _measure_diff(
         f"--compare-branch={base}", "--format", f"{DIFF_FORMAT_PREFIX}{diff_path}",
     ]
     run = runner(command, cwd=worktree, timeout_s=timeout_s, env=env)
-    if run.timed_out or run.returncode != 0:
+    if run.timed_out or run.returncode != PYTEST_EXIT_OK:
         return None
     text = _read_report(diff_path)
     return None if text is None else parse_diff_cover_json(text)
