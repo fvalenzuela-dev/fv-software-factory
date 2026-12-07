@@ -203,6 +203,21 @@ def _is_direct(request: request_module.Request) -> bool:
     return request.path == request_module.PATH_DIRECT
 
 
+def _check_plan_path(request: request_module.Request, plan_path: Optional[str]) -> bool:
+    """Return whether the request is direct; ``ValueError`` if the path and ``plan_path`` do not match."""
+    direct = _is_direct(request)
+    if direct and plan_path is not None:
+        raise ValueError(DIRECT_WITH_PLAN_ERROR)
+    if not direct and not plan_path:
+        raise ValueError(COMPLETE_WITHOUT_PLAN_ERROR)
+    return direct
+
+
+def _request_and_criteria_blocks(request: request_module.Request) -> List[str]:
+    """Return the data blocks of the request (title, description) and of its acceptance criteria."""
+    return _request_blocks(request) + [_criteria_block(request)]
+
+
 def _scope(request: request_module.Request) -> str:
     """Return the commit scope of the work: ``(<id>)`` in the direct path, ``(<id>-E1)`` in the complete one."""
     if _is_direct(request):
@@ -299,7 +314,7 @@ def planner_brief(
         (FACT_SCHEMA_PATH, schema_path),
         (FACT_VALIDATOR_PATH, validator_path),
     ]
-    blocks = _request_blocks(request) + [_criteria_block(request)]
+    blocks = _request_and_criteria_blocks(request)
     closing = PLANNER_CLOSING
     if explorer_text is None:
         closing = LINE_BREAK.join([NO_FINDINGS_MESSAGE, closing])
@@ -331,11 +346,7 @@ def implementer_brief(
     Raises:
         ValueError: If the request path and ``plan_path`` or ``tdd`` do not match.
     """
-    direct = _is_direct(request)
-    if direct and plan_path is not None:
-        raise ValueError(DIRECT_WITH_PLAN_ERROR)
-    if not direct and not plan_path:
-        raise ValueError(COMPLETE_WITHOUT_PLAN_ERROR)
+    direct = _check_plan_path(request, plan_path)
     if not direct and tdd is None:
         raise ValueError(COMPLETE_WITHOUT_TDD_ERROR)
     common = [
@@ -351,9 +362,9 @@ def implementer_brief(
             (FACT_MAX_LINES, str(board.MAX_DIRECT_CHANGE_LINES)),
             (FACT_MAX_TOTAL_LINES, str(board.MAX_DIRECT_TOTAL_LINES)),
         ]
-        blocks = _request_blocks(request) + [_criteria_block(request)]
+        blocks = _request_and_criteria_blocks(request)
     else:
-        facts = [(FACT_PLAN_PATH, plan_path)] + common + [(FACT_TDD, TDD_YES if tdd else TDD_NO)]
+        facts = [(FACT_PLAN_PATH, plan_path)] + common + [(FACT_TDD, _flag(tdd))]
         blocks = []
     blocks.extend(_log_blocks(log))
     return _render(IMPLEMENTER_TITLE, facts, blocks, IMPLEMENTER_CLOSING)
@@ -412,7 +423,7 @@ class ReviewRound:
 
     last_sha: str
     own_previous_text: Any
-    combined: Tuple[Tuple[str, verdicts.Observation], ...]
+    combined: Sequence[Tuple[str, verdicts.Observation]]
 
 
 def _review_facts(
@@ -425,11 +436,7 @@ def _review_facts(
     review_round: Optional[ReviewRound],
 ) -> List[Tuple[str, str]]:
     """Return the facts both reviewers share; ``ValueError`` if the path and ``plan_path`` do not match."""
-    direct = _is_direct(request)
-    if direct and plan_path is not None:
-        raise ValueError(DIRECT_WITH_PLAN_ERROR)
-    if not direct and not plan_path:
-        raise ValueError(COMPLETE_WITHOUT_PLAN_ERROR)
+    direct = _check_plan_path(request, plan_path)
     facts = [] if direct else [(FACT_PLAN_PATH, plan_path)]
     facts.append((FACT_PATH, PATH_DIRECT_LABEL if direct else PATH_COMPLETE_LABEL))
     facts.extend([(FACT_BASE_SHA, base_sha), (FACT_HEAD, head_sha)])
@@ -448,7 +455,7 @@ def _review_blocks(
     review_round: Optional[ReviewRound],
 ) -> List[str]:
     """Return the data blocks both reviewers share."""
-    blocks = _request_blocks(request) + [_criteria_block(request)] if _is_direct(request) else []
+    blocks = _request_and_criteria_blocks(request) if _is_direct(request) else []
     blocks.append(data_block(LABEL_IMPLEMENTER_REPORT, implementer_text, IMPLEMENTER_REPORT_LIMIT))
     if review_round is not None:
         blocks.append(data_block(LABEL_PREVIOUS_ANSWER, review_round.own_previous_text, PREVIOUS_ANSWER_LIMIT))
