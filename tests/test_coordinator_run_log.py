@@ -68,6 +68,16 @@ def test_clean_text_masks_a_secret_split_by_control_characters():
     assert "abc123" not in cleaned
 
 
+@pytest.mark.parametrize("char", ["\x0b", "\x0c", "\x80", "\x9f", "\x08", "\x0e", "\x1f"])
+def test_clean_text_removes_each_edge_of_the_control_ranges(char):
+    assert run_log.clean_text(f"a{char}b", 100) == "ab"
+
+
+@pytest.mark.parametrize("char", ["\n", "\t", " ", "\xa0"])
+def test_clean_text_keeps_the_characters_next_to_the_control_ranges(char):
+    assert run_log.clean_text(f"a{char}b", 100) == f"a{char}b"
+
+
 @pytest.mark.parametrize("value", [None, ""])
 def test_clean_text_returns_empty_for_nothing(value):
     assert run_log.clean_text(value, 300) == ""

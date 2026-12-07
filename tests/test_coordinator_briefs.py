@@ -255,3 +255,17 @@ def test_a_brief_stays_bounded_with_enormous_texts():
     text = planner_text(req, explorer_text="h" * HUGE_TEXT_LENGTH, log=log)
 
     assert len(text) < 30_000
+
+
+def test_planner_brief_cuts_the_log_block_to_its_limit():
+    log = run_log.RunLog()
+    for number in range(run_log.MAX_RENDERED_ENTRIES):
+        log.add("a" * 5_000, "t" * 5_000)
+    rendered = log.render()
+    assert len(rendered) > briefs.LOG_LIMIT
+
+    text = planner_text(log=log)
+
+    expected = run_log.clean_text(rendered, briefs.LOG_LIMIT)
+    assert f"{briefs.LABEL_LOG}:\n```\n{expected}\n```" in text
+    assert expected.endswith(marker(len(rendered) - briefs.LOG_LIMIT))
