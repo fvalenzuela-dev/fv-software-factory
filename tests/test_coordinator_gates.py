@@ -5,6 +5,7 @@ import dataclasses
 import pytest
 
 import board
+import evidence
 import gates
 import git_client
 import verdicts
@@ -968,3 +969,114 @@ def test_record_gate_registers_the_explorer_friction_as_passed():
     assert trace.calls[0]["name"] == gates.GATE_EXPLORER
     assert trace.calls[0]["passed"] is True
     assert "La corrida sigue sin hallazgos del explorer" in trace.calls[0]["reason"]
+
+
+# ---------------------------------------------------------------- suite
+
+GREEN = evidence.STATUS_GREEN
+COVERAGE = evidence.Coverage(lines_percent=96.78, branches_percent=95.12)
+
+
+def diff_coverage(percent, changed_lines=10):
+    return evidence.DiffCoverage(
+        percent=percent, changed_lines=changed_lines, violations=(evidence.FileMisses(path="a.py", lines=(3,)),),
+    )
+
+
+def suite_report(status=GREEN, reason=None, coverage=COVERAGE, diff=None):
+    return evidence.SuiteReport(status, reason, coverage, diff)
+
+
+def test_check_suite_passes_a_green_suite_with_enough_diff_coverage():
+    result = gates.check_suite(suite_report(diff=diff_coverage(85.0)))
+
+    assert result.name == gates.GATE_SUITE
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+    assert result.checked == gates.SUITE_CHECKED
+
+
+def test_check_suite_returns_the_work_when_the_suite_is_red():
+    result = gates.check_suite(suite_report(status=evidence.STATUS_RED, diff=diff_coverage(100.0)))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == (gates.SUITE_RED_MESSAGE,)
+
+
+def test_check_suite_is_friction_with_the_reason_when_not_measured():
+    report = suite_report(status=evidence.STATUS_NOT_MEASURED, reason="tiempo agotado", coverage=None)
+
+    result = gates.check_suite(report)
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+    assert result.reasons == (gates.SUITE_NOT_MEASURED_MESSAGE.format(reason="tiempo agotado"),)
+
+
+def test_check_suite_is_friction_when_the_diff_coverage_is_below_the_minimum():
+    result = gates.check_suite(suite_report(diff=diff_coverage(79.99)))
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+    assert result.reasons == (gates.SUITE_LOW_DIFF_MESSAGE.format(percent=79.99, minimum=evidence.MIN_DIFF_COVERAGE),)
+
+
+def test_check_suite_passes_with_exactly_the_minimum():
+    result = gates.check_suite(suite_report(diff=diff_coverage(80.0)))
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_check_suite_passes_a_green_suite_without_diff_measurement():
+    assert gates.check_suite(suite_report(diff=None)).outcome == gates.OUTCOME_PASS
+
+
+def test_check_suite_uses_the_given_minimum():
+    result = gates.check_suite(suite_report(diff=diff_coverage(85.0)), min_diff_percent=90.0)
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+
+
+def test_check_suite_default_minimum_is_the_single_constant_of_evidence():
+    assert evidence.MIN_DIFF_COVERAGE == 80.0
+
+
+def test_check_suite_data_has_the_figures_and_never_the_pytest_output():
+    report = suite_report(diff=diff_coverage(85.0, changed_lines=8))
+
+    result = gates.check_suite(report)
+
+    assert result.data == {
+        "status": GREEN,
+        "lines_percent": 96.78,
+        "branches_percent": 95.12,
+        "diff_percent": 85.0,
+        "changed_lines": 8,
+    }
+
+
+def test_check_suite_data_without_measurements_has_none_values():
+    result = gates.check_suite(suite_report(status=evidence.STATUS_NOT_MEASURED, reason="x", coverage=None))
+
+    assert result.data == {
+        "status": evidence.STATUS_NOT_MEASURED,
+        "lines_percent": None,
+        "branches_percent": None,
+        "diff_percent": None,
+        "changed_lines": None,
+    }
+
+
+def test_check_suite_red_with_low_diff_still_returns_and_keeps_both_reasons():
+    result = gates.check_suite(suite_report(status=evidence.STATUS_RED, diff=diff_coverage(10.0)))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons[0] == gates.SUITE_RED_MESSAGE
+    assert len(result.reasons) == 2
+
+
+def test_record_gate_registers_the_suite_friction_as_passed():
+    trace = FakeTrace()
+
+    gates.record_gate(trace, gates.check_suite(suite_report(diff=diff_coverage(10.0))), None, 1)
+
+    assert trace.calls[0]["name"] == gates.GATE_SUITE
+    assert trace.calls[0]["passed"] is True

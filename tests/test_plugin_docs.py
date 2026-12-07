@@ -9,6 +9,7 @@ import pytest
 
 import board
 import briefs
+import evidence
 import schema_check
 import verdicts
 
@@ -657,3 +658,50 @@ def test_implementer_prompt_has_the_phrases_of_the_fix_brief():
 
     for phrase in IMPLEMENTER_PHRASES:
         assert phrase in text
+
+
+SUITE_FACT_PHRASES = [
+    briefs.FACT_SUITE,
+    briefs.FACT_GLOBAL_COVERAGE,
+    briefs.FACT_DIFF_COVERAGE,
+    briefs.SUITE_NOT_MEASURED.split("(")[0].strip(),
+]
+CODING_STANDARDS_SKILL = "coding-standards"
+PYTHON_LANGUAGE_ROW_MARK = "| Python |"
+
+
+def python_row_of_coding_standards() -> str:
+    """Return the row of the table "Lenguaje del proyecto" that detects Python."""
+    rows = [line for line in read_skill(CODING_STANDARDS_SKILL).splitlines() if PYTHON_LANGUAGE_ROW_MARK in line]
+    assert len(rows) == 1
+    return rows[0]
+
+
+def test_test_reviewer_prompt_has_the_phrases_of_the_suite_facts():
+    text = read_repo_file(TEST_REVIEWER_FILE).lower()
+
+    for phrase in SUITE_FACT_PHRASES:
+        assert phrase.lower() in text
+
+
+def test_test_reviewer_prompt_still_measures_when_the_suite_is_not_in_the_brief():
+    text = read_repo_file(TEST_REVIEWER_FILE)
+
+    assert briefs.SUITE_NOT_MEASURED.split("(")[0].strip() in text
+    assert "no viene" in text
+
+
+def test_python_manifests_are_the_ones_of_the_python_row_of_coding_standards():
+    row = python_row_of_coding_standards()
+
+    for manifest in evidence.PYTHON_MANIFESTS:
+        assert f"`{manifest}`" in row
+
+
+def test_python_requirements_pattern_is_the_one_of_the_python_row_of_coding_standards():
+    row = python_row_of_coding_standards()
+
+    assert evidence.PYTHON_REQUIREMENTS_NAME in row
+    assert evidence.PYTHON_REQUIREMENTS_PATTERN.fullmatch("requirements-dev.txt")
+    assert evidence.PYTHON_REQUIREMENTS_PATTERN.fullmatch("requirements.txt")
+    assert not evidence.PYTHON_REQUIREMENTS_PATTERN.fullmatch("requirements")

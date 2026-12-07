@@ -1,6 +1,7 @@
 """Tests for ``coordinator/git_client.py`` against real git repositories in ``tmp_path`` (no network)."""
 
 import os
+import shutil
 import stat
 import subprocess
 
@@ -297,3 +298,110 @@ def test_git_failures_are_git_errors_in_spanish(tmp_path):
 def test_snapshot_outside_a_repository_is_a_git_error(tmp_path):
     with pytest.raises(git_client.GitError):
         git_client.snapshot(str(tmp_path))
+
+
+# ---------------------------------------------------------------- temporary_worktree
+
+
+def worktree_lines(root):
+    return git(root, "worktree", "list", "--porcelain").count("worktree ")
+
+
+def test_temporary_worktree_checks_out_the_requested_sha_outside_the_repo(repo):
+    first = git(repo, "rev-parse", "HEAD")
+    commit(repo, "chore: second", {"second.txt": "2"})
+
+    with git_client.temporary_worktree(str(repo), first) as path:
+        assert os.path.isfile(os.path.join(path, "base.txt"))
+        assert not os.path.exists(os.path.join(path, "second.txt"))
+        assert os.path.commonpath([os.path.realpath(path), os.path.realpath(str(repo))]) != os.path.realpath(str(repo))
+        assert worktree_lines(repo) == 2
+
+
+def test_temporary_worktree_leaves_nothing_behind_after_the_block(repo):
+    head = git(repo, "rev-parse", "HEAD")
+
+    with git_client.temporary_worktree(str(repo), head) as path:
+        temp_dir = os.path.dirname(path)
+
+    assert not os.path.exists(temp_dir)
+    assert worktree_lines(repo) == 1
+
+
+def test_temporary_worktree_cleans_up_when_the_block_raises(repo):
+    head = git(repo, "rev-parse", "HEAD")
+    seen = {}
+
+    with pytest.raises(RuntimeError):
+        with git_client.temporary_worktree(str(repo), head) as path:
+            seen["temp_dir"] = os.path.dirname(path)
+            raise RuntimeError("boom")
+
+    assert not os.path.exists(seen["temp_dir"])
+    assert worktree_lines(repo) == 1
+
+
+def test_temporary_worktree_cleans_up_when_the_block_removed_the_worktree_itself(repo):
+    head = git(repo, "rev-parse", "HEAD")
+
+    with git_client.temporary_worktree(str(repo), head) as path:
+        temp_dir = os.path.dirname(path)
+        git(repo, "worktree", "remove", "--force", path)
+
+    assert not os.path.exists(temp_dir)
+
+
+def test_temporary_worktree_does_not_change_refs_or_the_config_digest(repo):
+    head = git(repo, "rev-parse", "HEAD")
+    before = git_client.snapshot(str(repo))
+
+    with git_client.temporary_worktree(str(repo), head):
+        pass
+
+    after = git_client.snapshot(str(repo))
+    assert (after.refs, after.config_digest, after.head) == (before.refs, before.config_digest, before.head)
+    assert git(repo, "status", "--porcelain") == ""
+
+
+def test_temporary_worktree_with_an_invalid_sha_is_a_git_error_and_creates_nothing(repo, monkeypatch, tmp_path):
+    created = []
+    monkeypatch.setattr(git_client.tempfile, "mkdtemp", lambda *args, **kwargs: created.append(1) or str(tmp_path))
+
+    with pytest.raises(git_client.GitError):
+        with git_client.temporary_worktree(str(repo), "zzzz"):
+            pytest.fail("the block must not run")
+
+    assert created == []
+    assert worktree_lines(repo) == 1
+
+
+def test_temporary_worktree_with_an_unknown_sha_is_a_git_error(repo):
+    with pytest.raises(git_client.GitError):
+        with git_client.temporary_worktree(str(repo), "f" * 40):
+            pytest.fail("the block must not run")
+
+    assert worktree_lines(repo) == 1
+
+
+def test_temporary_worktree_prunes_a_worktree_left_by_a_dead_coordinator(repo, tmp_path):
+    head = git(repo, "rev-parse", "HEAD")
+    orphan = tmp_path / "orphan"
+    git(repo, "worktree", "add", "--detach", str(orphan), head)
+    shutil.rmtree(orphan)
+    assert worktree_lines(repo) == 2
+
+    with git_client.temporary_worktree(str(repo), head):
+        assert worktree_lines(repo) == 2
+
+    assert worktree_lines(repo) == 1
+
+
+def test_temporary_worktree_never_runs_a_repository_hook(repo):
+    marker = repo / "hook-ran"
+    make_executable(repo / ".git" / "hooks" / "post-checkout", f"#!/bin/sh\ntouch '{marker}'\n")
+    head = git(repo, "rev-parse", "HEAD")
+
+    with git_client.temporary_worktree(str(repo), head):
+        pass
+
+    assert not marker.exists()
