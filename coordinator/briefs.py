@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import board
+import evidence
 import request as request_module
 import run_log
 import traces_redact
@@ -39,6 +40,8 @@ OBSERVATIONS_LIMIT = 8_000
 IMPLEMENTER_REPORT_LIMIT = 3_000
 PREVIOUS_ANSWER_LIMIT = 6_000
 GATE_REASONS_LIMIT = 2_000
+MISSES_LIMIT = 2_000
+SUITE_REASON_LIMIT = evidence.REASON_EXCERPT_LIMIT
 
 LABEL_REQUEST = "Título del pedido"
 LABEL_DESCRIPTION = "Descripción del pedido"
@@ -51,6 +54,7 @@ LABEL_GATE_REASONS = "Motivos de las compuertas"
 LABEL_IMPLEMENTER_REPORT = "Informe del implementer"
 LABEL_PREVIOUS_ANSWER = "Tu respuesta anterior"
 LABEL_COMBINED = "Observaciones combinadas de todos los revisores"
+LABEL_UNCOVERED = "Líneas sin cubrir sobre el diff"
 
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 FENCE_CHAR = "`"
@@ -65,6 +69,10 @@ REVIEWER_GROUP_FORMAT = "- {reviewer}:"
 OBSERVATION_FORMAT = "  - [{tag}] {text}"
 DIFF_CHECK_KEY_FORMAT = "diff-check {key}"
 COVERAGE_FORMAT = "{value} %"
+GLOBAL_COVERAGE_FORMAT = "{lines} % líneas, {branches} % ramas"
+DIFF_COVERAGE_FORMAT = "{percent} % de {changed} líneas"
+MISS_FORMAT = "{path}: {lines}"
+MISS_LINES_SEPARATOR = ", "
 COMMIT_FORM_FORMAT = (
     "test{scope}: 🔴 revisión {k}: …; feat{scope}: 🟢 revisión {k}: …; refactor{scope}: 🔵 revisión {k}: …"
 )
@@ -96,6 +104,9 @@ FACT_CRITICAL = "Crítico"
 FACT_LAST_REVIEWED_SHA = "Último SHA revisado"
 FACT_PLAN_CHANGED = "Plan cambió"
 FACT_COVERAGE_REFERENCE = "Cobertura global de referencia"
+FACT_SUITE = "Suite en HEAD medida por el coordinador"
+FACT_GLOBAL_COVERAGE = "Cobertura global en HEAD"
+FACT_DIFF_COVERAGE = "Cobertura sobre el diff"
 FACT_ROUND = "Ronda de corrección"
 FACT_COMMIT_FORM = "Forma de los commits"
 FACT_VERDICT_FILE = "Veredicto completo"
@@ -110,6 +121,9 @@ TDD_NO = NO
 TDD_IF_CODE = "sí si cambias código"
 PATH_DIRECT_LABEL = request_module.PATH_DIRECT
 PATH_COMPLETE_LABEL = request_module.PATH_COMPLETE
+SUITE_GREEN = "verde"
+SUITE_RED = "roja"
+SUITE_NOT_MEASURED = "no medida ({reason})"
 NO_COVERAGE_REFERENCE = "no hay referencia: mídela una sola vez en la base"
 
 REVIEWER_AGENT = "reviewer"
@@ -508,6 +522,37 @@ def reviewer_brief(
     return _render(REVIEWER_TITLE, facts, blocks, REVIEW_CLOSING.format(agent=agent))
 
 
+def _suite_facts(suite: evidence.SuiteReport) -> List[Tuple[str, str]]:
+    """Return the facts of the suite the coordinator measured: its state, the global coverage and the diff's."""
+    if suite.status == evidence.STATUS_NOT_MEASURED:
+        reason = run_log.WORD_SEPARATOR.join(run_log.clean_text(suite.reason, SUITE_REASON_LIMIT).split())
+        return [(FACT_SUITE, SUITE_NOT_MEASURED.format(reason=reason))]
+    facts = [(FACT_SUITE, SUITE_GREEN if suite.status == evidence.STATUS_GREEN else SUITE_RED)]
+    if suite.coverage is not None:
+        value = GLOBAL_COVERAGE_FORMAT.format(
+            lines=suite.coverage.lines_percent, branches=suite.coverage.branches_percent,
+        )
+        facts.append((FACT_GLOBAL_COVERAGE, value))
+    if suite.diff_coverage is not None:
+        value = DIFF_COVERAGE_FORMAT.format(
+            percent=suite.diff_coverage.percent, changed=suite.diff_coverage.changed_lines,
+        )
+        facts.append((FACT_DIFF_COVERAGE, value))
+    return facts
+
+
+def _misses_blocks(suite: evidence.SuiteReport) -> List[str]:
+    """Return the data block of the uncovered changed lines (paths are text of the repository), or ``[]``."""
+    diff = suite.diff_coverage
+    if diff is None or not diff.violations:
+        return []
+    lines = [
+        MISS_FORMAT.format(path=item.path, lines=MISS_LINES_SEPARATOR.join(str(line) for line in item.lines))
+        for item in diff.violations
+    ]
+    return [data_block(LABEL_UNCOVERED, LINE_BREAK.join(lines), MISSES_LIMIT)]
+
+
 def test_reviewer_brief(
     request: request_module.Request,
     plan_path: Optional[str],
@@ -520,6 +565,7 @@ def test_reviewer_brief(
     log: run_log.RunLog,
     review_round: Optional[ReviewRound] = None,
     agent: str = TEST_REVIEWER_AGENT,
+    suite: Optional[evidence.SuiteReport] = None,
 ) -> str:
     """Return the brief of the ``test-reviewer`` (complete path only).
 
@@ -535,6 +581,9 @@ def test_reviewer_brief(
         log: Log of the run so far.
         review_round: Data of the previous round, if this is a re-review.
         agent: Name the reviewer must write in ``Revisor:``.
+        suite: The suite measured by the coordinator at ``HEAD`` (``evidence.measure_suite``), or ``None``
+            to leave it to the ``test-reviewer`` as before. Its figures are facts; the uncovered lines
+            go into a data block.
 
     Returns:
         The brief.
@@ -551,5 +600,9 @@ def test_reviewer_brief(
             NO_COVERAGE_REFERENCE if coverage_reference is None else COVERAGE_FORMAT.format(value=coverage_reference),
         )
     )
+    if suite is not None:
+        facts.extend(_suite_facts(suite))
     blocks = _review_blocks(request, implementer_text, log, review_round)
+    if suite is not None:
+        blocks.extend(_misses_blocks(suite))
     return _render(TEST_REVIEWER_TITLE, facts, blocks, REVIEW_CLOSING.format(agent=agent))

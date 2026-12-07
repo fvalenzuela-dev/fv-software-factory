@@ -65,6 +65,8 @@ Es lo primero que revisas. Aplica a la etapa con código (`stage.tests.tdd` verd
    - **La comprobación del origen del código sigue siendo obligatoria:** el código bajo prueba debe resolverse dentro de `$WORK`, no a través del enlace. Si el enlace hace que se resuelva fuera de `$WORK`, descarta el enlace y restaura en `$WORK` en modo offline. En Node, compruébalo con `node -p "require.resolve('<módulo>')"` ejecutado desde `$WORK`: la ruta debe quedar dentro de `$WORK`.
    - Si nada de lo anterior funciona, la confianza baja a menos de 0.7, como indica la calibración.
 4. **Suite completa con cobertura en `HEAD`: una sola corrida por ronda de revisión de la etapa.** Es la única vez que corres la suite completa, salvo la excepción de la sección 2 (medición de cobertura en la base, una vez por plan). Esa misma corrida confirma que la suite está verde en `HEAD`, mide la cobertura sobre el diff (sección 2) y mide la cobertura global.
+   - **Si el encargo trae la suite medida por el coordinador** (hecho `Suite en HEAD medida por el coordinador`, con `Cobertura global en HEAD`, `Cobertura sobre el diff` y las líneas sin cubrir), **no la repites**: esos números los midió Python en una copia temporal de `HEAD` y los tomas como hechos. Una suite `roja` no llega a ti (vuelve antes al `implementer`); si te llega, es bloqueante.
+   - **Si el encargo dice `no medida (<motivo>)`, o no trae ese hecho** (por ejemplo, el encargo no viene del coordinador o el proyecto no es Python), la mides tú como hasta ahora, con el procedimiento de arriba.
    - **Dónde:** en el repo del usuario, solo si `git status --porcelain` sale vacío. Si muestra cualquier cosa (archivos sin commit, sin seguimiento o en conflicto), extrae `HEAD` al scratchpad (`git archive`) y corre ahí, con la misma comprobación de origen del código del paso 3.
    - En el repo del usuario solo ejecutas pruebas y cobertura. Los reportes y cachés que generen las herramientas en rutas ignoradas por git (`coverage.xml`, `.pytest_cache`, `bin/`, `obj/`, `target/`) son aceptables.
 5. **Verde de cada 🟢, con verificación mínima.** No se corre la suite completa en el 🟢:
@@ -93,8 +95,9 @@ Bloqueantes de esta sección (cita `T-12`):
 - Si falta un tipo obligatorio (por ejemplo, un endpoint nuevo sin prueba funcional), es **bloqueante**.
 
 ## 2. Que pasen y la cobertura alcance (T-01)
-- Usa la corrida única de `HEAD` con cobertura (sección 0, paso 4), con la herramienta del proyecto. No la repitas.
-- Calcula la cobertura **sobre el diff** de la etapa, contra su base (`diff-cover` o equivalente), una sola vez. Mínimo 80 % de líneas y de ramas.
+- Si el encargo trae la suite medida por el coordinador (sección 0, paso 4), usa esos números: la cobertura global y la cobertura sobre el diff (que mide solo líneas) ya están medidas; no vuelves a medirlas. Juzga si alcanzan: mínimo 80 % sobre el diff, y las líneas sin cubrir que el encargo lista pueden tener una exclusión legítima (`T-09`) o ser una prueba que falta (`T-01`). La cobertura de **ramas** sobre el diff no la mide el coordinador: la evalúas tú leyendo el código y las pruebas.
+- Si el encargo no la trae o dice `no medida`, usa la corrida única de `HEAD` con cobertura (sección 0, paso 4), con la herramienta del proyecto. No la repitas.
+- En ese caso calcula la cobertura **sobre el diff** de la etapa, contra su base (`diff-cover` o equivalente), una sola vez. Mínimo 80 % de líneas y de ramas.
 - Compara la cobertura global de `HEAD` con la **referencia que te entrega el coordinador en el encargo** (la cobertura global medida al aprobar la etapa anterior): no debe bajar. No corres la suite en la base.
 - **Excepción, solo una vez por corrida:** si el coordinador no te entrega la referencia, mídela una sola vez en la base (`git archive <base>` al scratchpad, con la comprobación de origen del código) y repórtala en tu informe.
 - Reporta los números exactos y las líneas sin cubrir más relevantes.
@@ -126,7 +129,7 @@ Si la etapa volvió del `implementer`, el coordinador te entrega, además del SH
 
 - **No repites la evidencia TDD** de los commits originales (ya la verificaste). Verificas el rojo de cada commit `revisión <k>:` que lo tenga, como en la sección 0.
 - Revisas completo el diff incremental `git diff <ultimo>..HEAD` (pruebas y calidad, secciones 1 a 5 sobre esas líneas) y verificas una por una tus observaciones anteriores.
-- **Haces de nuevo la corrida única de `HEAD` con cobertura**, porque el código cambió.
+- **Haces de nuevo la corrida única de `HEAD` con cobertura**, porque el código cambió, salvo que el encargo traiga la suite medida por el coordinador para el `HEAD` actual: entonces usas esa.
 - **Amplías a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el coordinador lo informa; no cuentan las marcas de estado). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
 - Revisas **solo la etapa de la ronda**.
 - **Mutación de una etapa crítica:** vuelve a correrla solo si `git diff <ultimo>..HEAD` toca archivos de código o de pruebas de esa etapa, o si en la ronda anterior la omitiste o no llegó a correr. Si no los toca, reutiliza el puntaje de mutación de tu respuesta anterior que te entrega el coordinador (línea "Mutación (si aplica): XX %") y dilo ("mutación: XX % reutilizado de la ronda anterior, sin cambios en archivos de la etapa"). Si no encuentras ese puntaje, córrela. Una etapa crítica no se aprueba sin un puntaje medido.
