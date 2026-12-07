@@ -4,8 +4,10 @@ import dataclasses
 
 import pytest
 
+import board
 import gates
 import git_client
+import verdicts
 from git_client import ChangedPath, Commit, RepoSnapshot
 
 BRANCH = "feature/x"
@@ -735,3 +737,192 @@ def test_tdd_keeps_evaluating_after_an_invalid_or_future_commit():
     for sha_char in "8721":
         assert sha_char * gates.SHORT_SHA_LENGTH in joined
 
+
+
+# ---------------------------------------------------------------- verdict gate
+
+REVIEWER = "reviewer"
+
+
+def reading(result=board.VERDICT_APPROVED, confidence=0.9, reviewer=REVIEWER, observations=(), doubts=None):
+    verdict = verdicts.Verdict(result, confidence, reviewer, tuple(observations), doubts)
+    return verdicts.VerdictReading(verdict, ())
+
+
+def blocking(text="falta algo"):
+    return verdicts.Observation(verdicts.TAG_BLOCKING, text)
+
+
+def minor(text="sugerencia"):
+    return verdicts.Observation(verdicts.TAG_MINOR, text)
+
+
+def test_verdict_gate_passes_a_coherent_approval():
+    given = reading(observations=[minor()])
+
+    check = gates.check_verdict(given, REVIEWER)
+
+    assert check.gate.name == gates.GATE_VERDICT
+    assert check.gate.outcome == gates.OUTCOME_PASS
+    assert check.gate.reasons == ()
+    assert check.gate.checked == gates.VERDICT_CHECKED
+    assert check.effective == given.verdict
+
+
+def test_verdict_gate_turns_an_approval_with_blocking_into_a_rejection():
+    given = reading(confidence=0.9, observations=[blocking(), minor()])
+
+    check = gates.check_verdict(given, REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_RETURN
+    assert check.gate.reasons == (gates.VERDICT_APPROVED_WITH_BLOCKING_MESSAGE,)
+    assert check.effective.result == board.VERDICT_REJECTED
+    assert check.effective.confidence == 0.9
+    assert check.effective.observations == given.verdict.observations
+    assert given.verdict.result == board.VERDICT_APPROVED
+
+
+def test_verdict_gate_passes_a_rejection_with_blocking():
+    check = gates.check_verdict(reading(board.VERDICT_REJECTED, observations=[blocking()]), REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_PASS
+    assert check.effective.result == board.VERDICT_REJECTED
+
+
+def test_verdict_gate_notes_a_rejection_without_blocking():
+    check = gates.check_verdict(reading(board.VERDICT_REJECTED, observations=[minor()]), REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_FRICTION
+    assert check.gate.reasons == (gates.VERDICT_REJECTED_WITHOUT_BLOCKING_MESSAGE,)
+    assert check.effective.result == board.VERDICT_REJECTED
+
+
+def test_verdict_gate_keeps_a_manual_review_with_blocking():
+    check = gates.check_verdict(reading(board.VERDICT_MANUAL_REVIEW, 0.5, observations=[blocking()], doubts="x"), REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_FRICTION
+    assert check.gate.reasons == (gates.VERDICT_MANUAL_WITH_BLOCKING_MESSAGE,)
+    assert check.effective.result == board.VERDICT_MANUAL_REVIEW
+
+
+def test_verdict_gate_passes_a_manual_review_without_blocking():
+    check = gates.check_verdict(reading(board.VERDICT_MANUAL_REVIEW, 0.5, doubts="duda"), REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_PASS
+
+
+def test_verdict_gate_notes_low_confidence_without_doubts():
+    check = gates.check_verdict(reading(confidence=0.6), REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_FRICTION
+    assert check.gate.reasons == (gates.VERDICT_NO_DOUBTS_MESSAGE,)
+    assert check.effective.confidence == 0.6
+
+
+def test_verdict_gate_passes_low_confidence_with_doubts():
+    check = gates.check_verdict(reading(confidence=0.6, doubts="No pude verificar"), REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_PASS
+
+
+def test_verdict_gate_passes_the_exact_minimum_confidence_without_doubts():
+    check = gates.check_verdict(reading(confidence=board.MIN_APPROVAL_CONFIDENCE), REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_PASS
+
+
+@pytest.mark.parametrize("declared, message", [
+    (None, gates.VERDICT_REVIEWER_MISSING_MESSAGE),
+    ("reviewer-x", gates.VERDICT_REVIEWER_MISMATCH_MESSAGE.format(declared="reviewer-x", launched=REVIEWER)),
+])
+def test_verdict_gate_notes_a_missing_or_different_reviewer(declared, message):
+    given = reading(reviewer=declared)
+
+    check = gates.check_verdict(given, REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_FRICTION
+    assert check.gate.reasons == (message,)
+    assert check.effective == given.verdict
+
+
+def test_verdict_gate_unreadable_is_omitted_with_the_reading_problems():
+    given = verdicts.VerdictReading(None, ("uno", "dos"))
+
+    check = gates.check_verdict(given, REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_OMITTED
+    assert check.gate.reasons == ("uno", "dos")
+    assert check.effective is None
+    assert check.gate.data == {
+        "reviewer": REVIEWER, "declared": None, "effective": None, "confidence": None, "blocking": 0, "minor": 0,
+    }
+
+
+def test_verdict_gate_adds_up_problems_and_keeps_the_most_serious_outcome():
+    given = reading(reviewer="reviewer-x", observations=[blocking()])
+
+    check = gates.check_verdict(given, REVIEWER)
+
+    assert check.gate.outcome == gates.OUTCOME_RETURN
+    assert check.gate.reasons == (
+        gates.VERDICT_APPROVED_WITH_BLOCKING_MESSAGE,
+        gates.VERDICT_REVIEWER_MISMATCH_MESSAGE.format(declared="reviewer-x", launched=REVIEWER),
+    )
+
+
+def test_verdict_gate_data_has_figures_and_never_the_observation_text():
+    given = reading(observations=[blocking("secreto-uno"), minor("secreto-dos"), minor()])
+
+    check = gates.check_verdict(given, REVIEWER)
+
+    assert check.gate.data == {
+        "reviewer": REVIEWER,
+        "declared": board.VERDICT_APPROVED,
+        "effective": board.VERDICT_REJECTED,
+        "confidence": 0.9,
+        "blocking": 1,
+        "minor": 2,
+    }
+    assert "secreto" not in repr(check.gate.data)
+
+
+def test_verdict_check_is_immutable():
+    check = gates.check_verdict(reading(), REVIEWER)
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        check.effective = None
+
+
+def test_record_gate_omitted_does_not_pass_and_carries_the_reasons():
+    trace = FakeTrace()
+
+    gates.record_gate(trace, make_result(gates.OUTCOME_OMITTED, ["a", "b"]), 1, 1)
+
+    assert trace.calls[0]["passed"] is False
+    assert trace.calls[0]["reason"] == gates.REASON_SEPARATOR.join(["a", "b"])
+
+
+def test_omitted_is_a_distinct_outcome_that_is_not_passing():
+    assert gates.OUTCOME_OMITTED == "omitted"
+    assert gates.OUTCOME_OMITTED not in gates.PASSING_OUTCOMES
+
+
+def test_decide_ranks_omitted_above_the_other_outcomes():
+    result = gates._decide("n", "c", ["f"], ["r"], ["x"], omitted=["o"])
+
+    assert result.outcome == gates.OUTCOME_OMITTED
+    assert result.reasons == ("o", "f", "r", "x")
+
+
+@pytest.mark.parametrize("fail, returned, friction, outcome", [
+    (["f"], ["r"], ["x"], gates.OUTCOME_FAIL),
+    ([], ["r"], ["x"], gates.OUTCOME_RETURN),
+    ([], [], ["x"], gates.OUTCOME_FRICTION),
+    ([], [], [], gates.OUTCOME_PASS),
+])
+def test_decide_keeps_the_original_order_without_omitted(fail, returned, friction, outcome):
+    result = gates._decide("n", "c", fail, returned, friction, {"k": 1})
+
+    assert result.outcome == outcome
+    assert result.reasons == tuple(fail + returned + friction)
+    assert result.data == {"k": 1}
