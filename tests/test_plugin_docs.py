@@ -8,6 +8,7 @@ from typing import Dict, Iterable, List
 import pytest
 
 import board
+import briefs
 import schema_check
 import verdicts
 
@@ -624,3 +625,35 @@ def test_explorer_prompt_names_the_sections_the_coordinator_requires():
 
 def test_explorer_prompt_does_not_make_every_section_optional():
     assert EXPLORER_OPTIONAL_PHRASE not in read_repo_file(EXPLORER_FILE)
+
+
+REVIEWER_FILE = "agents/reviewer.md"
+TEST_REVIEWER_FILE = "agents/test-reviewer.md"
+IMPLEMENTER_FILE = "agents/implementer.md"
+IMPLEMENTER_PHRASES = ["revisión <k>:", "HEAD"]
+
+
+def test_reviewer_prompt_has_the_phrases_of_the_brief_facts():
+    text = read_repo_file(REVIEWER_FILE).lower()
+
+    for phrase in (
+        briefs.FACT_BASE_SHA,
+        briefs.FACT_LAST_REVIEWED_SHA,
+        briefs.FACT_PLAN_CHANGED,
+        briefs.FACT_WITH_TEST_REVIEWER,
+    ):
+        assert phrase.lower() in text
+
+
+def test_test_reviewer_prompt_has_the_phrases_of_the_brief_facts():
+    text = read_repo_file(TEST_REVIEWER_FILE).lower()
+
+    for phrase in (briefs.FACT_BASE_SHA, briefs.FACT_LAST_REVIEWED_SHA, briefs.FACT_PLAN_CHANGED):
+        assert phrase.lower() in text
+
+
+def test_implementer_prompt_has_the_phrases_of_the_fix_brief():
+    text = read_repo_file(IMPLEMENTER_FILE)
+
+    for phrase in IMPLEMENTER_PHRASES:
+        assert phrase in text
