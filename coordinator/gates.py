@@ -33,6 +33,7 @@ GATE_TDD = "tdd"
 GATE_PATHS = "paths"
 GATE_SIZE = "size"
 GATE_VERDICT = "verdict"
+GATE_EXPLORER = "explorer"
 SHORT_SHA_LENGTH = 7
 REASON_SEPARATOR = " | "
 LIST_SEPARATOR = verdicts.LIST_SEPARATOR
@@ -91,6 +92,9 @@ VERDICT_MANUAL_WITH_BLOCKING_MESSAGE = "El revisor pidió revisión manual y dej
 VERDICT_NO_DOUBTS_MESSAGE = "La confianza es baja y el revisor no explicó sus dudas."
 VERDICT_REVIEWER_MISSING_MESSAGE = "El veredicto no dice quién es el revisor."
 VERDICT_REVIEWER_MISMATCH_MESSAGE = "El veredicto dice que el revisor es '{declared}', pero se lanzó '{launched}'."
+
+EXPLORER_CHECKED = "secciones obligatorias del informe del explorer"
+EXPLORER_UNREADABLE_MESSAGE = "La corrida sigue sin hallazgos del explorer: {problems}"
 
 
 @dataclass(frozen=True)
@@ -384,3 +388,14 @@ def record_gate(trace: Any, result: GateResult, stage: Optional[int], iteration:
         stage=stage,
         iteration=iteration,
     )
+
+
+def check_explorer(report: verdicts.ExplorerReport) -> GateResult:
+    """Check the explorer's report: ``pass`` if it is readable, otherwise ``friction``, never ``fail``.
+
+    Without findings the run goes on and the planner investigates by itself.
+    """
+    if report.text is not None:
+        return _decide(GATE_EXPLORER, EXPLORER_CHECKED, [], [], [])
+    reason = EXPLORER_UNREADABLE_MESSAGE.format(problems=REASON_SEPARATOR.join(report.problems))
+    return _decide(GATE_EXPLORER, EXPLORER_CHECKED, [], [], [reason])

@@ -54,7 +54,7 @@ Una a tres frases que respondan directamente la pregunta.
 - Lo que no pudiste confirmar y cómo podría averiguarse.
 ```
 
-Omite las secciones que no apliquen. No pegues bloques largos de código: cita la ruta y la línea, y como máximo un fragmento corto si es imprescindible.
+`## Respuesta corta` y `## Hallazgos` son obligatorias (si no encontraste nada, dilo en `## Hallazgos`); omite las demás si no aplican. No pegues bloques largos de código: cita la ruta y la línea, y como máximo un fragmento corto si es imprescindible.
 
 # Si no encuentras algo
 
