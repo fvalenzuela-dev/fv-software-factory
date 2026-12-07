@@ -68,6 +68,10 @@ def test_clean_text_masks_a_secret_split_by_control_characters():
     assert "abc123" not in cleaned
 
 
+def test_clean_text_turns_unicode_line_separators_into_line_breaks():
+    assert run_log.clean_text("a\u2028b\u2029c", 100) == "a\nb\nc"
+
+
 @pytest.mark.parametrize("char", ["\x0b", "\x0c", "\x80", "\x9f", "\x08", "\x0e", "\x1f"])
 def test_clean_text_removes_each_edge_of_the_control_ranges(char):
     assert run_log.clean_text(f"a{char}b", 100) == "ab"
@@ -185,7 +189,9 @@ def test_add_verdict_uses_the_launched_name_and_the_effective_figures():
     log.add_verdict("reviewer", check)
 
     rendered = log.render()
-    assert rendered == "- reviewer: RECHAZADA (0.82), bloqueantes: 2, menores: 1"
+    assert rendered == (
+        f"- reviewer: RECHAZADA (0.82), {verdicts.TAG_BLOCKING}: 2, {verdicts.TAG_MINOR}: 1"
+    )
     assert SECRET_OBSERVATION not in rendered
     assert DECLARED_NAME not in rendered
 

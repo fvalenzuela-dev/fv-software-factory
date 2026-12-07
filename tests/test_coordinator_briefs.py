@@ -10,6 +10,7 @@ import briefs
 import request
 import run_log
 import traces_redact
+import verdicts
 
 FIXTURE = Path(__file__).parent / "fixtures" / "request_valid.json"
 HUGE_TEXT_LENGTH = 200_000
@@ -269,3 +270,15 @@ def test_planner_brief_cuts_the_log_block_to_its_limit():
     expected = run_log.clean_text(rendered, briefs.LOG_LIMIT)
     assert f"{briefs.LABEL_LOG}:\n```\n{expected}\n```" in text
     assert expected.endswith(marker(len(rendered) - briefs.LOG_LIMIT))
+
+
+def test_explorer_brief_names_the_sections_with_the_titles_of_the_verdicts_module(monkeypatch):
+    titles = {verdicts.HEADING_SHORT_ANSWER: "Resumen", verdicts.HEADING_FINDINGS: "Datos"}
+    monkeypatch.setattr(verdicts, "EXPLORER_SECTION_TITLES", titles)
+
+    text = briefs.explorer_brief(make_request())
+
+    assert "`## Resumen` y `## Datos`" in text
+    assert "dilo en `## Datos`" in text
+    assert "Hallazgos" not in text
+    assert "Respuesta corta" not in text
