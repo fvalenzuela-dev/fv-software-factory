@@ -1,0 +1,7 @@
+<?xml version="1.0" ?>
+<coverage version="7.10.7" timestamp="1796686365368" lines-valid="12" lines-covered="11" line-rate="0.9678" branches-valid="10" branches-covered="9" branch-rate="0.9512" complexity="0">
+	<sources>
+		<source>/repo</source>
+	</sources>
+	<packages/>
+</coverage>

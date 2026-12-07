@@ -16,7 +16,7 @@ import process_runner
 import protect_secrets
 
 FIXTURES = Path(__file__).parent / "fixtures" / "evidence"
-COVERAGE_XML = (FIXTURES / "coverage.xml").read_text(encoding="utf-8")
+COVERAGE_XML = (FIXTURES / "coverage_sample.xml").read_text(encoding="utf-8")
 DIFF_JSON = (FIXTURES / "diff.json").read_text(encoding="utf-8")
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
@@ -481,7 +481,7 @@ def test_measure_suite_a_report_over_the_limit_is_ignored(python_root, fake_work
 def test_measure_suite_reason_is_trimmed_and_masked(python_root, fake_worktree):
     stdout = "x" * HUGE_OUTPUT_LENGTH + f" {FAKE_TOKEN}"
 
-    report = measure(python_root, FakeRunner(suite=evidence.PYTEST_EXIT_INTERRUPTED, stdout=stdout))
+    report = measure(python_root, FakeRunner(suite=2, stdout=stdout))
 
     assert len(report.reason) < evidence.REASON_EXCERPT_LIMIT * 2
     assert FAKE_TOKEN not in report.reason
@@ -490,7 +490,7 @@ def test_measure_suite_reason_is_trimmed_and_masked(python_root, fake_worktree):
 def test_measure_suite_reason_keeps_the_end_of_the_output(python_root, fake_worktree):
     stdout = "start\n" + "x" * 5_000 + "\nFINAL ERROR"
 
-    report = measure(python_root, FakeRunner(suite=evidence.PYTEST_EXIT_INTERRUPTED, stdout=stdout))
+    report = measure(python_root, FakeRunner(suite=2, stdout=stdout))
 
     assert "FINAL ERROR" in report.reason
     assert "start" not in report.reason

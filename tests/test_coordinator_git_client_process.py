@@ -364,14 +364,14 @@ def test_temporary_worktree_does_not_change_refs_or_the_config_digest(repo):
 
 
 def test_temporary_worktree_with_an_invalid_sha_is_a_git_error_and_creates_nothing(repo, monkeypatch, tmp_path):
-    created = []
-    monkeypatch.setattr(git_client.tempfile, "mkdtemp", lambda *args, **kwargs: created.append(1) or str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(git_client.tempfile, "tempdir", None)
 
     with pytest.raises(git_client.GitError):
         with git_client.temporary_worktree(str(repo), "zzzz"):
             pytest.fail("the block must not run")
 
-    assert created == []
+    assert list(tmp_path.glob(f"{git_client.WORKTREE_TEMP_PREFIX}*")) == []
     assert worktree_lines(repo) == 1
 
 
