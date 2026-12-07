@@ -18,6 +18,7 @@ import traces_redact
 import verdicts
 
 CONTROL_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+LINE_SEPARATOR_PATTERN = re.compile("[\u2028\u2029]")
 LINE_BREAK = verdicts.LINE_BREAK
 MAX_RENDERED_ENTRIES = 20
 ENTRY_LIMIT = traces_redact.PROMPT_LIMIT
@@ -26,7 +27,7 @@ ENTRY_FORMAT = "- {actor}: {text}"
 GATE_ACTOR = "compuerta {name}"
 GATE_TEXT = "{outcome}"
 GATE_REASONS_TEXT = "{outcome} — {reasons}"
-VERDICT_TEXT = "{result} ({confidence:.2f}), bloqueantes: {blocking}, menores: {minor}"
+VERDICT_TEXT = "{result} ({confidence:.2f}), {blocking_tag}: {blocking}, {minor_tag}: {minor}"
 VERDICT_UNREADABLE = "veredicto ilegible"
 AGENT_FAILED = "falló ({error})"
 AGENT_FINISHED = "terminó"
@@ -41,13 +42,14 @@ def clean_text(text: Any, limit: int) -> str:
         limit: Maximum number of characters kept (see ``traces_redact.redact_text``).
 
     Returns:
-        The cleaned text. Tabs and line breaks are kept; secrets are masked and a text longer than
-        ``limit`` ends with the ``traces_redact`` trim marker.
+        The cleaned text. Tabs and line breaks are kept (U+2028 and U+2029 become line breaks);
+        secrets are masked and a text longer than ``limit`` ends with the ``traces_redact`` trim marker.
     """
     if text is None:
         return ""
     unified = str(text).replace(verdicts.WINDOWS_LINE_BREAK, LINE_BREAK)
     unified = unified.replace(verdicts.OLD_MAC_LINE_BREAK, LINE_BREAK)
+    unified = LINE_SEPARATOR_PATTERN.sub(LINE_BREAK, unified)
     return traces_redact.redact_text(CONTROL_PATTERN.sub("", unified), limit)
 
 
@@ -98,7 +100,9 @@ class RunLog:
         text = VERDICT_TEXT.format(
             result=verdict.result,
             confidence=verdict.confidence,
+            blocking_tag=verdicts.TAG_BLOCKING,
             blocking=len(verdict.blocking),
+            minor_tag=verdicts.TAG_MINOR,
             minor=len(verdict.minor),
         )
         self.add(reviewer, text)
