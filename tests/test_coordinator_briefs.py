@@ -368,7 +368,7 @@ def test_implementer_brief_complete_does_not_carry_the_request_text():
 
 def test_implementer_brief_complete_with_log_has_the_log_block():
     log = run_log.RunLog()
-    log.add("entrada de la bitácora")
+    log.add("explorer", "entrada de la bitácora")
 
     text = implementer_text(log=log)
 
