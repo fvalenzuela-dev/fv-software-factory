@@ -538,3 +538,129 @@ def test_coverage_reference_is_none_without_coverage_data():
     report = evidence.SuiteReport(evidence.STATUS_GREEN, None, None, None)
 
     assert evidence.coverage_reference(report) is None
+
+
+# ---------------------------------------------------------------- literal values and edges (mutation gaps)
+
+
+@pytest.mark.parametrize("instance", [
+    evidence.Coverage(1.0, 1.0),
+    evidence.FileMisses("a.py", (1,)),
+    evidence.DiffCoverage(1.0, 1, ()),
+    evidence.SuiteReport("green", None, None, None),
+])
+def test_report_values_are_immutable(instance):
+    field = next(iter(instance.__dataclass_fields__))
+
+    with pytest.raises(Exception) as error:
+        setattr(instance, field, None)
+
+    assert type(error.value).__name__ == "FrozenInstanceError"
+
+
+def test_interpreter_path_inside_the_project_is_dot_venv_bin_python(tmp_path):
+    path = tmp_path / ".venv" / "bin" / "python"
+    path.parent.mkdir(parents=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    assert evidence.python_interpreter(str(tmp_path)) == str(path)
+
+
+def test_tools_check_isolates_the_interpreter_and_imports_the_three_tools(tmp_path):
+    runner = FakeRunner()
+
+    evidence.tools_available("/py", runner, str(tmp_path), {}, TIMEOUT_S)
+
+    args = runner.calls[0]["args"]
+    assert args[1] == "-I"
+    assert all(name in args[-1] for name in ("pytest", "pytest_cov", "diff_cover"))
+
+
+def test_the_status_names_are_the_documented_ones():
+    assert (evidence.STATUS_GREEN, evidence.STATUS_RED, evidence.STATUS_NOT_MEASURED) == ("green", "red", "not_measured")
+
+
+@pytest.mark.parametrize("code, status", [(0, "green"), (1, "red"), (5, "not_measured"), (2, "not_measured")])
+def test_measure_suite_maps_the_literal_pytest_exit_codes(python_root, fake_worktree, code, status):
+    assert measure(python_root, FakeRunner(suite=code)).status == status
+
+
+def test_measure_suite_reasons_are_readable_spanish(python_root, tmp_path, fake_worktree):
+    assert "sin pruebas" in measure(python_root, FakeRunner(suite=5)).reason
+    assert "tiempo agotado" in measure(python_root, FakeRunner(timed_out=True)).reason
+    assert "faltan herramientas" in measure(python_root, FakeRunner(tools=1)).reason
+    assert "no es Python" in measure(tmp_path, FakeRunner()).reason
+
+
+def test_measure_suite_reason_joins_stdout_and_stderr(python_root, fake_worktree):
+    class Noisy(FakeRunner):
+        def __call__(self, args, **kwargs):
+            result = super().__call__(args, **kwargs)
+            if "pytest" in args:
+                return outcome(2, stdout="from-stdout", stderr="from-stderr")
+            return result
+
+    report = measure(python_root, Noisy())
+
+    assert "from-stdout from-stderr" in report.reason
+
+
+def test_measure_suite_reason_keeps_the_last_words_of_a_long_output(python_root, fake_worktree):
+    stdout = " ".join(f"word{index}" for index in range(400))
+
+    report = measure(python_root, FakeRunner(suite=2, stdout=stdout))
+
+    excerpt = report.reason.split(": ", 1)[1]
+    assert excerpt.endswith("word399")
+    assert len(excerpt) <= evidence.REASON_EXCERPT_LIMIT
+    assert excerpt.startswith("word") and not excerpt.startswith("ord")
+
+
+def test_measure_suite_reason_of_a_single_huge_word_is_cut_to_the_limit(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(suite=2, stdout="y" * 5_000))
+
+    excerpt = report.reason.split(": ", 1)[1]
+    assert set(excerpt) == {"y"}
+    assert len(excerpt) == evidence.REASON_EXCERPT_LIMIT
+
+
+def test_measure_suite_diff_command_is_diff_cover_with_a_json_format(python_root, fake_worktree):
+    runner = FakeRunner()
+
+    measure(python_root, runner)
+
+    args = runner.calls[2]["args"]
+    assert args[1:3] == ["-m", "diff_cover.diff_cover_tool"]
+    assert args[args.index("--format") + 1].startswith("json:")
+
+
+def test_coverage_percentages_keep_two_decimals():
+    text = '<coverage line-rate="0.123456" branch-rate="0.987654"/>'
+
+    assert evidence.parse_coverage_xml(text) == evidence.Coverage(12.35, 98.77)
+
+
+@pytest.mark.parametrize("percent", [0, 100, 0.5, 99.5])
+def test_parse_diff_cover_json_accepts_the_edges_of_the_percentage(percent):
+    text = json.dumps({"total_percent_covered": percent, "num_changed_lines": 2, "src_stats": {}})
+
+    assert evidence.parse_diff_cover_json(text).percent == float(percent)
+
+
+def test_parse_diff_cover_json_accepts_exactly_the_limit(monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", len(DIFF_JSON))
+
+    assert evidence.parse_diff_cover_json(DIFF_JSON) is not None
+
+
+def test_a_report_file_of_exactly_the_limit_is_read(tmp_path, monkeypatch):
+    path = tmp_path / "report.xml"
+    path.write_text(COVERAGE_XML, encoding="utf-8")
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", path.stat().st_size)
+
+    assert evidence._read_report(str(path)) == COVERAGE_XML
+
+
+def test_the_default_report_limit_is_five_megabytes():
+    assert evidence.MAX_REPORT_BYTES == 5_000_000

@@ -1080,3 +1080,14 @@ def test_record_gate_registers_the_suite_friction_as_passed():
 
     assert trace.calls[0]["name"] == gates.GATE_SUITE
     assert trace.calls[0]["passed"] is True
+
+
+def test_suite_gate_messages_are_readable_spanish():
+    red = gates.check_suite(suite_report(status=evidence.STATUS_RED))
+    unmeasured = gates.check_suite(suite_report(status=evidence.STATUS_NOT_MEASURED, reason="tiempo agotado"))
+    low = gates.check_suite(suite_report(diff=diff_coverage(50.0)))
+
+    assert red.reasons == ("La suite falla en HEAD.",)
+    assert unmeasured.reasons == ("La suite no se midió: tiempo agotado",)
+    assert low.reasons == ("La cobertura sobre el diff es 50.0 %, menor que el mínimo de 80.0 %.",)
+    assert "cobertura sobre el diff" in red.checked
