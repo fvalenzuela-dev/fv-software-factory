@@ -13,9 +13,8 @@ starts a process. The outcome says what the coordinator does:
 The messages a person reads are in Spanish; identifiers and docstrings are in English.
 """
 
-import dataclasses
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import board
@@ -36,7 +35,7 @@ GATE_SIZE = "size"
 GATE_VERDICT = "verdict"
 SHORT_SHA_LENGTH = 7
 REASON_SEPARATOR = " | "
-LIST_SEPARATOR = ", "
+LIST_SEPARATOR = verdicts.LIST_SEPARATOR
 
 UNTOUCHED_CHECKED = "rama, refs ajenas, configuración de git, historia y árbol versionado"
 UNTOUCHED_BRANCH_MESSAGE = "HEAD no está en la rama de trabajo '{branch}' (está en {current})."
@@ -321,6 +320,20 @@ class VerdictCheck:
     effective: Optional[verdicts.Verdict]
 
 
+def _verdict_data(
+    reviewer: str, declared: Optional[verdicts.Verdict], effective: Optional[verdicts.Verdict],
+) -> Dict[str, Any]:
+    """Return the figures of a verdict gate: never the text of the observations."""
+    return {
+        "reviewer": reviewer,
+        "declared": declared.result if declared else None,
+        "effective": effective.result if effective else None,
+        "confidence": declared.confidence if declared else None,
+        "blocking": len(declared.blocking) if declared else 0,
+        "minor": len(declared.minor) if declared else 0,
+    }
+
+
 def check_verdict(reading: verdicts.VerdictReading, reviewer: str) -> VerdictCheck:
     """Check that what the reviewer wrote is consistent and decide what gets registered.
 
@@ -336,9 +349,7 @@ def check_verdict(reading: verdicts.VerdictReading, reviewer: str) -> VerdictChe
     """
     verdict = reading.verdict
     if verdict is None:
-        data: Dict[str, Any] = {
-            "reviewer": reviewer, "declared": None, "effective": None, "confidence": None, "blocking": 0, "minor": 0,
-        }
+        data = _verdict_data(reviewer, None, None)
         gate = _decide(GATE_VERDICT, VERDICT_CHECKED, [], [], [], data, list(reading.problems))
         return VerdictCheck(gate, None)
     returned: List[str] = []
@@ -347,7 +358,7 @@ def check_verdict(reading: verdicts.VerdictReading, reviewer: str) -> VerdictChe
     has_blocking = bool(verdict.blocking)
     if verdict.result == board.VERDICT_APPROVED and has_blocking:
         returned.append(VERDICT_APPROVED_WITH_BLOCKING_MESSAGE)
-        effective = dataclasses.replace(verdict, result=board.VERDICT_REJECTED)
+        effective = replace(verdict, result=board.VERDICT_REJECTED)
     elif verdict.result == board.VERDICT_REJECTED and not has_blocking:
         friction.append(VERDICT_REJECTED_WITHOUT_BLOCKING_MESSAGE)
     elif verdict.result == board.VERDICT_MANUAL_REVIEW and has_blocking:
@@ -358,14 +369,7 @@ def check_verdict(reading: verdicts.VerdictReading, reviewer: str) -> VerdictChe
         friction.append(VERDICT_REVIEWER_MISSING_MESSAGE)
     elif verdict.reviewer != reviewer:
         friction.append(VERDICT_REVIEWER_MISMATCH_MESSAGE.format(declared=verdict.reviewer, launched=reviewer))
-    data = {
-        "reviewer": reviewer,
-        "declared": verdict.result,
-        "effective": effective.result,
-        "confidence": verdict.confidence,
-        "blocking": len(verdict.blocking),
-        "minor": len(verdict.minor),
-    }
+    data = _verdict_data(reviewer, verdict, effective)
     return VerdictCheck(_decide(GATE_VERDICT, VERDICT_CHECKED, [], returned, friction, data), effective)
 
 

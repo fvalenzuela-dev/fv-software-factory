@@ -29,25 +29,25 @@ REQUIRED_KEYS = (KEY_RESULT, KEY_CONFIDENCE)
 TAG_BLOCKING = "bloqueante"
 TAG_MINOR = "menor"
 TAG_SEPARATOR = ","
-CODE_FENCE = "```"
+CODE_FENCES = ("```", "~~~")
+FENCE_LENGTH = 3
+KEY_SEPARATOR = ":"
+LIST_SEPARATOR = ", "
 LINE_BREAK = "\n"
 WINDOWS_LINE_BREAK = "\r\n"
 OLD_MAC_LINE_BREAK = "\r"
 BOLD_MARK = "**"
 NORMAL_FORM = "NFC"
 
-HEADING_PATTERN = re.compile(r"^##[ \t]+(?P<word>\w+)")
-FIELD_PATTERN = re.compile(
-    r"^[-*][ \t]+(?:\*\*)?(?P<key>[^:*\n]+?)(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(?P<value>.*)$"
-)
-OBSERVATION_PATTERN = re.compile(r"^[-*][ \t]+(?:\*\*)?\[(?P<label>[^\]\n]*)\](?:\*\*)?[ \t]*(?P<text>.*)$")
+HEADING_PATTERN = re.compile(r"^##[ \t]+(?:\*\*)?(?P<word>\w+)")
+BULLET_PATTERN = re.compile(r"^(?:[-*+]|\d{1,9}[.)])[ \t]+(?P<rest>.*)$")
+OBSERVATION_PATTERN = re.compile(r"^(?:\*\*)?\[(?P<label>[^\]\n]*)\](?:\*\*)?[ \t]*(?P<text>.*)$")
 CONFIDENCE_PATTERN = re.compile(r"\d+(?:\.\d+)?")
 
 NO_TEXT_MESSAGE = "El revisor no entregó texto."
 NO_BLOCK_MESSAGE = "El texto del revisor no tiene una sección '## Veredicto'."
 MISSING_FIELD_MESSAGE = "El bloque de veredicto no tiene el campo {field}."
 REPEATED_FIELD_MESSAGE = "El campo {field} del bloque de veredicto está repetido: es ambiguo."
-INVALID_RESULT_MESSAGE = "El Resultado '{value}' no es exactamente uno de: APROBADA, RECHAZADA, REVISIÓN MANUAL."
 INVALID_CONFIDENCE_MESSAGE = "La Confianza '{value}' no es un número con punto entre 0 y 1."
 
 
@@ -91,18 +91,19 @@ class VerdictReading:
 def _sections(text: str) -> Dict[str, List[str]]:
     """Return the lines of the last ``## <Title>`` section for each first word of a title.
 
-    Lines inside fenced code blocks (and the fences) are skipped; a ``###`` heading is not a section.
+    Lines inside fenced code blocks (``` or ~~~, closed only by the same fence) are skipped; a ``###`` heading is not a section.
     """
     normalized = unicodedata.normalize(NORMAL_FORM, text)
     normalized = normalized.replace(WINDOWS_LINE_BREAK, LINE_BREAK).replace(OLD_MAC_LINE_BREAK, LINE_BREAK)
     sections: Dict[str, List[str]] = {}
     current: Optional[List[str]] = None
-    in_code = False
+    fence: Optional[str] = None
     for line in normalized.split(LINE_BREAK):
-        if line.lstrip().startswith(CODE_FENCE):
-            in_code = not in_code
+        opening = line.lstrip()[:FENCE_LENGTH]
+        if opening in CODE_FENCES and fence in (None, opening):
+            fence = None if fence else opening
             continue
-        if in_code:
+        if fence:
             continue
         heading = HEADING_PATTERN.match(line)
         if heading:
@@ -118,26 +119,28 @@ def _fields(lines: List[str]) -> Tuple[Dict[str, str], List[str]]:
     found: Dict[str, str] = {}
     repeated: List[str] = []
     for line in lines:
-        match = FIELD_PATTERN.match(line)
-        if not match:
+        bullet = BULLET_PATTERN.match(line)
+        if not bullet:
             continue
-        key = match.group("key").strip().lower()
-        if key not in FIELD_LABELS:
+        raw_key, separator, raw_value = bullet.group("rest").partition(KEY_SEPARATOR)
+        key = raw_key.replace(BOLD_MARK, "").strip().lower()
+        if not separator or key not in FIELD_LABELS:
             continue
         if key in found:
             if key not in repeated:
                 repeated.append(key)
             continue
-        found[key] = match.group("value").replace(BOLD_MARK, "").strip()
+        found[key] = raw_value.replace(BOLD_MARK, "").strip()
     return found, repeated
 
 
 def _observations(lines: List[str]) -> Tuple[Observation, ...]:
-    """Return the observations: each top-level ``- [tag] text`` bullet plus the lines that follow it."""
+    """Return the observations: each top-level ``- [tag] text`` bullet (``-``, ``*``, ``+`` or ``1.``) plus the lines that follow it."""
     labels: List[str] = []
     texts: List[List[str]] = []
     for line in lines:
-        match = OBSERVATION_PATTERN.match(line)
+        bullet = BULLET_PATTERN.match(line)
+        match = OBSERVATION_PATTERN.match(bullet.group("rest")) if bullet else None
         if match:
             labels.append(match.group("label").split(TAG_SEPARATOR)[0].strip().lower())
             texts.append([match.group("text").strip()])
@@ -178,7 +181,8 @@ def parse_verdict(text: Optional[str]) -> VerdictReading:
             problems.append(MISSING_FIELD_MESSAGE.format(field=FIELD_LABELS[key]))
     result = fields.get(KEY_RESULT)
     if result is not None and KEY_RESULT not in repeated and result not in board.VERDICT_RESULTS:
-        problems.append(INVALID_RESULT_MESSAGE.format(value=result))
+        allowed = LIST_SEPARATOR.join(board.VERDICT_RESULTS)
+        problems.append(board.INVALID_RESULT_MESSAGE.format(value=result, allowed=allowed))
     raw_confidence = fields.get(KEY_CONFIDENCE)
     confidence = None if raw_confidence is None else _parse_confidence(raw_confidence)
     if raw_confidence is not None and KEY_CONFIDENCE not in repeated and confidence is None:
