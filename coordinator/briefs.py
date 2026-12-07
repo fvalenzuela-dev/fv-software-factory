@@ -8,11 +8,18 @@ block, cleaned and trimmed by ``run_log.clean_text``, between backtick fences lo
 backticks the text has, and it is inserted as a value, never used as a ``str.format`` template.
 
 The messages a person reads are in Spanish; identifiers and docstrings are in English.
+
+Briefs: ``explorer_brief``, ``planner_brief``, ``implementer_brief`` (complete and direct path),
+``implementer_fix_brief`` (the message that resumes the ``implementer`` after a rejection),
+``reviewer_brief`` and ``test_reviewer_brief`` (first round, or re-review with a ``ReviewRound``).
 """
 
+import json
 import re
-from typing import Any, List, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import board
 import request as request_module
 import run_log
 import traces_redact
@@ -27,12 +34,23 @@ DESCRIPTION_LIMIT = 4_000
 CRITERION_LIMIT = 500
 EXPLORER_LIMIT = 6_000
 LOG_LIMIT = 8_000
+OBSERVATION_LIMIT = 1_000
+OBSERVATIONS_LIMIT = 8_000
+IMPLEMENTER_REPORT_LIMIT = 3_000
+PREVIOUS_ANSWER_LIMIT = 6_000
+GATE_REASONS_LIMIT = 2_000
 
 LABEL_REQUEST = "Título del pedido"
 LABEL_DESCRIPTION = "Descripción del pedido"
 LABEL_ACCEPTANCE = "Criterios de aceptación"
 LABEL_FINDINGS = f"{verdicts.EXPLORER_SECTION_TITLES[verdicts.HEADING_FINDINGS]} del explorer"
 LABEL_LOG = "Bitácora de la corrida"
+LABEL_BLOCKING = "Observaciones bloqueantes"
+LABEL_MINOR = "Observaciones menores"
+LABEL_GATE_REASONS = "Motivos de las compuertas"
+LABEL_IMPLEMENTER_REPORT = "Informe del implementer"
+LABEL_PREVIOUS_ANSWER = "Tu respuesta anterior"
+LABEL_COMBINED = "Observaciones combinadas de todos los revisores"
 
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 FENCE_CHAR = "`"
@@ -41,7 +59,15 @@ BLOCK_FORMAT = "{label}:\n{fence}\n{body}\n{fence}"
 EMPTY_BLOCK_FORMAT = "{label}: {empty}"
 NO_CONTENT = "(sin contenido)"
 FACT_FORMAT = "- {key}: {value}"
-CRITERION_FORMAT = "- {text}"
+ITEM_FORMAT = "- {text}"
+CRITERION_FORMAT = ITEM_FORMAT
+REVIEWER_GROUP_FORMAT = "- {reviewer}:"
+OBSERVATION_FORMAT = "  - [{tag}] {text}"
+DIFF_CHECK_KEY_FORMAT = "diff-check {key}"
+COVERAGE_FORMAT = "{value} %"
+COMMIT_FORM_FORMAT = (
+    "test{scope}: 🔴 revisión {k}: …; feat{scope}: 🟢 revisión {k}: …; refactor{scope}: 🔵 revisión {k}: …"
+)
 LINE_BREAK = verdicts.LINE_BREAK
 SECTION_SEPARATOR = "\n\n"
 TITLE_FORMAT = "# {title}"
@@ -58,6 +84,36 @@ FACT_BRANCH = "Rama"
 FACT_PLAN_PATH = "Ruta del plan"
 FACT_SCHEMA_PATH = "Esquema del plan"
 FACT_VALIDATOR_PATH = "Validador del plan"
+FACT_ID = "Id"
+FACT_SCOPE = "Ámbito de commits"
+FACT_BASE_SHA = "SHA base"
+FACT_HEAD = "HEAD"
+FACT_STAGE = "Etapa"
+FACT_PATH = "Camino"
+FACT_TDD = "TDD"
+FACT_WITH_TEST_REVIEWER = "Participa el `test-reviewer`"
+FACT_CRITICAL = "Crítico"
+FACT_LAST_REVIEWED_SHA = "Último SHA revisado"
+FACT_PLAN_CHANGED = "Plan cambió"
+FACT_COVERAGE_REFERENCE = "Cobertura global de referencia"
+FACT_ROUND = "Ronda de corrección"
+FACT_COMMIT_FORM = "Forma de los commits"
+FACT_VERDICT_FILE = "Veredicto completo"
+FACT_MAX_FILES = "Máximo de archivos de cambio del camino directo"
+FACT_MAX_LINES = "Máximo de líneas de cambio del camino directo"
+FACT_MAX_TOTAL_LINES = "Máximo de líneas totales del camino directo"
+
+YES = "sí"
+NO = "no"
+TDD_YES = YES
+TDD_NO = NO
+TDD_IF_CODE = "sí si cambias código"
+PATH_DIRECT_LABEL = request_module.PATH_DIRECT
+PATH_COMPLETE_LABEL = request_module.PATH_COMPLETE
+NO_COVERAGE_REFERENCE = "no hay referencia: mídela una sola vez en la base"
+
+REVIEWER_AGENT = "reviewer"
+TEST_REVIEWER_AGENT = "test-reviewer"
 
 EXPLORER_TITLE = "Encargo para el explorer"
 EXPLORER_CLOSING = (
@@ -66,6 +122,20 @@ EXPLORER_CLOSING = (
 )
 PLANNER_TITLE = "Encargo para el planner"
 PLANNER_CLOSING = "Escribe el plan en la ruta indicada y responde solo con una línea: esa ruta."
+IMPLEMENTER_TITLE = "Encargo para el implementer"
+IMPLEMENTER_CLOSING = "Implementa lo pedido y responde con tu reporte de trabajo."
+IMPLEMENTER_FIX_TITLE = "Corrección para el implementer"
+IMPLEMENTER_FIX_CLOSING = "Corrige las observaciones bloqueantes con commits nuevos y responde con tu reporte."
+REVIEWER_TITLE = "Encargo para el reviewer"
+TEST_REVIEWER_TITLE = "Encargo para el test-reviewer"
+REVIEW_CLOSING = "Termina con el contrato de veredicto de `AGENTS.md`; en `Revisor:` escribe `{agent}`."
+
+DIRECT_WITH_PLAN_ERROR = "A direct request cannot have a plan path."
+COMPLETE_WITHOUT_PLAN_ERROR = "A complete request needs a plan path."
+COMPLETE_WITHOUT_TDD_ERROR = "A complete request needs tdd to be True or False."
+INVALID_ROUND_ERROR = "The correction round must be an integer of at least 1."
+DIRECT_WITH_TEST_REVIEWER_ERROR = "The test-reviewer does not take part in the direct path."
+TEST_REVIEWER_DIRECT_ERROR = "The test-reviewer brief is only for the complete path."
 NO_FINDINGS_MESSAGE = "Sin hallazgos del explorer: investiga lo justo en el código."
 
 
@@ -111,6 +181,70 @@ def _request_blocks(request: request_module.Request) -> List[str]:
     return [
         data_block(LABEL_REQUEST, request.title, TITLE_LIMIT),
         data_block(LABEL_DESCRIPTION, request.description, DESCRIPTION_LIMIT),
+    ]
+
+
+def _criteria_block(request: request_module.Request) -> str:
+    """Return the data block with the acceptance criteria of the request, one trimmed item each."""
+    criteria = LINE_BREAK.join(
+        CRITERION_FORMAT.format(text=run_log.clean_text(item, CRITERION_LIMIT)) for item in request.acceptance
+    )
+    return _fenced(LABEL_ACCEPTANCE, criteria)
+
+
+def _log_blocks(log: run_log.RunLog) -> List[str]:
+    """Return the data block of the log, or an empty list if the log has no entries."""
+    rendered_log = log.render()
+    return [data_block(LABEL_LOG, rendered_log, LOG_LIMIT)] if rendered_log else []
+
+
+def _is_direct(request: request_module.Request) -> bool:
+    """Return whether the request goes through the direct path."""
+    return request.path == request_module.PATH_DIRECT
+
+
+def _scope(request: request_module.Request) -> str:
+    """Return the commit scope of the work: ``(<id>)`` in the direct path, ``(<id>-E1)`` in the complete one."""
+    if _is_direct(request):
+        return board.DIRECT_SCOPE_TEMPLATE.format(job_id=request.id)
+    return board.STAGE_SCOPE_TEMPLATE.format(job_id=request.id, stage=board.FIRST_STAGE_NUMBER)
+
+
+def _observations_block(label: str, items: Sequence[Tuple[str, verdicts.Observation]]) -> List[str]:
+    """Return the data block of observations grouped by reviewer (order of appearance), or ``[]``.
+
+    Args:
+        label: Label of the block.
+        items: Pairs ``(reviewer, observation)``; each text is cleaned and trimmed to
+            ``OBSERVATION_LIMIT`` and the whole block to ``OBSERVATIONS_LIMIT``.
+
+    Returns:
+        A list with one block, or an empty list if there are no items.
+    """
+    grouped: Dict[str, List[str]] = {}
+    for reviewer, observation in items:
+        text = run_log.clean_text(observation.text, OBSERVATION_LIMIT)
+        grouped.setdefault(reviewer, []).append(OBSERVATION_FORMAT.format(tag=observation.tag, text=text))
+    lines = []
+    for reviewer, observations in grouped.items():
+        lines.append(REVIEWER_GROUP_FORMAT.format(reviewer=reviewer))
+        lines.extend(observations)
+    return [data_block(label, LINE_BREAK.join(lines), OBSERVATIONS_LIMIT)] if lines else []
+
+
+def _flag(value: bool) -> str:
+    """Return ``sí`` or ``no``."""
+    return YES if value else NO
+
+
+def _diff_check_facts(diff: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Return one fact per key of the ``diff-check`` result; nested values go as sorted JSON."""
+    return [
+        (
+            DIFF_CHECK_KEY_FORMAT.format(key=key),
+            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True),
+        )
+        for key, value in diff.items()
     ]
 
 
@@ -165,16 +299,250 @@ def planner_brief(
         (FACT_SCHEMA_PATH, schema_path),
         (FACT_VALIDATOR_PATH, validator_path),
     ]
-    criteria = LINE_BREAK.join(
-        CRITERION_FORMAT.format(text=run_log.clean_text(item, CRITERION_LIMIT)) for item in request.acceptance
-    )
-    blocks = _request_blocks(request) + [_fenced(LABEL_ACCEPTANCE, criteria)]
+    blocks = _request_blocks(request) + [_criteria_block(request)]
     closing = PLANNER_CLOSING
     if explorer_text is None:
         closing = LINE_BREAK.join([NO_FINDINGS_MESSAGE, closing])
     else:
         blocks.append(data_block(LABEL_FINDINGS, explorer_text, EXPLORER_LIMIT))
-    rendered_log = log.render()
-    if rendered_log:
-        blocks.append(data_block(LABEL_LOG, rendered_log, LOG_LIMIT))
+    blocks.extend(_log_blocks(log))
     return _render(PLANNER_TITLE, facts, blocks, closing)
+
+
+def implementer_brief(
+    request: request_module.Request,
+    plan_path: Optional[str],
+    base_sha: str,
+    tdd: Optional[bool],
+    log: run_log.RunLog,
+) -> str:
+    """Return the brief of the ``implementer``, for the complete path (with plan) or the direct one.
+
+    Args:
+        request: The validated request.
+        plan_path: Path of the plan in the complete path; ``None`` in the direct path.
+        base_sha: ``HEAD`` before starting the work.
+        tdd: ``True``/``False`` from the validated plan in the complete path; ``None`` in the direct one.
+        log: Log of the run so far.
+
+    Returns:
+        The brief. The direct one carries the request, the criteria and the direct-path thresholds.
+
+    Raises:
+        ValueError: If the request path and ``plan_path`` or ``tdd`` do not match.
+    """
+    direct = _is_direct(request)
+    if direct and plan_path is not None:
+        raise ValueError(DIRECT_WITH_PLAN_ERROR)
+    if not direct and not plan_path:
+        raise ValueError(COMPLETE_WITHOUT_PLAN_ERROR)
+    if not direct and tdd is None:
+        raise ValueError(COMPLETE_WITHOUT_TDD_ERROR)
+    common = [
+        (FACT_ID, request.id),
+        (FACT_SCOPE, _scope(request)),
+        (FACT_BRANCH, request.branch),
+        (FACT_BASE_SHA, base_sha),
+    ]
+    if direct:
+        facts = [(FACT_PATH, PATH_DIRECT_LABEL)] + common + [
+            (FACT_TDD, TDD_IF_CODE),
+            (FACT_MAX_FILES, str(board.MAX_DIRECT_CHANGE_FILES)),
+            (FACT_MAX_LINES, str(board.MAX_DIRECT_CHANGE_LINES)),
+            (FACT_MAX_TOTAL_LINES, str(board.MAX_DIRECT_TOTAL_LINES)),
+        ]
+        blocks = _request_blocks(request) + [_criteria_block(request)]
+    else:
+        facts = [(FACT_PLAN_PATH, plan_path)] + common + [(FACT_TDD, TDD_YES if tdd else TDD_NO)]
+        blocks = []
+    blocks.extend(_log_blocks(log))
+    return _render(IMPLEMENTER_TITLE, facts, blocks, IMPLEMENTER_CLOSING)
+
+
+def implementer_fix_brief(
+    request: request_module.Request,
+    k: int,
+    head_sha: str,
+    blocking: Sequence[Tuple[str, verdicts.Observation]],
+    minor: Sequence[Tuple[str, verdicts.Observation]],
+    gate_reasons: Sequence[str],
+    verdict_paths: Sequence[str],
+    log: run_log.RunLog,
+) -> str:
+    """Return the message that resumes the ``implementer`` after a rejection.
+
+    Args:
+        request: The validated request (its path decides the commit scope).
+        k: Number of the correction round, an integer of at least 1.
+        head_sha: Current ``HEAD``.
+        blocking: Pairs ``(reviewer, observation)`` that block the approval.
+        minor: Pairs ``(reviewer, observation)`` that do not block.
+        gate_reasons: Reasons of the gates written by the coordinator (they may carry paths chosen by
+            an agent, so they go into a data block).
+        verdict_paths: Paths of the full verdict files.
+        log: Log of the run so far.
+
+    Returns:
+        The brief; a block without content does not appear.
+
+    Raises:
+        ValueError: If ``k`` is not an integer of at least 1 (``bool`` is not accepted).
+    """
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError(INVALID_ROUND_ERROR)
+    facts = [
+        (FACT_ROUND, str(k)),
+        (FACT_COMMIT_FORM, COMMIT_FORM_FORMAT.format(scope=_scope(request), k=k)),
+        (FACT_HEAD, head_sha),
+        (FACT_PLAN_CHANGED, NO),
+    ] + [(FACT_VERDICT_FILE, path) for path in verdict_paths]
+    blocks = _observations_block(LABEL_BLOCKING, blocking) + _observations_block(LABEL_MINOR, minor)
+    if gate_reasons:
+        reasons = LINE_BREAK.join(
+            ITEM_FORMAT.format(text=run_log.clean_text(reason, GATE_REASONS_LIMIT)) for reason in gate_reasons
+        )
+        blocks.append(data_block(LABEL_GATE_REASONS, reasons, GATE_REASONS_LIMIT))
+    blocks.extend(_log_blocks(log))
+    return _render(IMPLEMENTER_FIX_TITLE, facts, blocks, IMPLEMENTER_FIX_CLOSING)
+
+
+@dataclass(frozen=True)
+class ReviewRound:
+    """What a re-review adds: the last reviewed SHA, the reviewer's own answer and everybody's observations."""
+
+    last_sha: str
+    own_previous_text: Any
+    combined: Tuple[Tuple[str, verdicts.Observation], ...]
+
+
+def _review_facts(
+    request: request_module.Request,
+    plan_path: Optional[str],
+    base_sha: str,
+    head_sha: str,
+    diff: Dict[str, Any],
+    critical: bool,
+    review_round: Optional[ReviewRound],
+) -> List[Tuple[str, str]]:
+    """Return the facts both reviewers share; ``ValueError`` if the path and ``plan_path`` do not match."""
+    direct = _is_direct(request)
+    if direct and plan_path is not None:
+        raise ValueError(DIRECT_WITH_PLAN_ERROR)
+    if not direct and not plan_path:
+        raise ValueError(COMPLETE_WITHOUT_PLAN_ERROR)
+    facts = [] if direct else [(FACT_PLAN_PATH, plan_path)]
+    facts.append((FACT_PATH, PATH_DIRECT_LABEL if direct else PATH_COMPLETE_LABEL))
+    facts.extend([(FACT_BASE_SHA, base_sha), (FACT_HEAD, head_sha)])
+    if not direct:
+        facts.extend([(FACT_STAGE, str(board.FIRST_STAGE_NUMBER)), (FACT_CRITICAL, _flag(critical))])
+    facts.extend(_diff_check_facts(diff))
+    if review_round is not None:
+        facts.extend([(FACT_LAST_REVIEWED_SHA, review_round.last_sha), (FACT_PLAN_CHANGED, NO)])
+    return facts
+
+
+def _review_blocks(
+    request: request_module.Request,
+    implementer_text: Any,
+    log: run_log.RunLog,
+    review_round: Optional[ReviewRound],
+) -> List[str]:
+    """Return the data blocks both reviewers share."""
+    blocks = _request_blocks(request) + [_criteria_block(request)] if _is_direct(request) else []
+    blocks.append(data_block(LABEL_IMPLEMENTER_REPORT, implementer_text, IMPLEMENTER_REPORT_LIMIT))
+    if review_round is not None:
+        blocks.append(data_block(LABEL_PREVIOUS_ANSWER, review_round.own_previous_text, PREVIOUS_ANSWER_LIMIT))
+        blocks.extend(_observations_block(LABEL_COMBINED, review_round.combined))
+    blocks.extend(_log_blocks(log))
+    return blocks
+
+
+def reviewer_brief(
+    request: request_module.Request,
+    plan_path: Optional[str],
+    base_sha: str,
+    head_sha: str,
+    diff: Dict[str, Any],
+    critical: bool,
+    with_test_reviewer: bool,
+    implementer_text: Any,
+    log: run_log.RunLog,
+    review_round: Optional[ReviewRound] = None,
+    agent: str = REVIEWER_AGENT,
+) -> str:
+    """Return the brief of the ``reviewer`` (first round, or re-review if ``review_round`` is given).
+
+    Args:
+        request: The validated request.
+        plan_path: Path of the plan in the complete path; ``None`` in the direct path.
+        base_sha: ``HEAD`` before starting the work.
+        head_sha: Current ``HEAD``.
+        diff: Result of ``diff-check``; one fact per key.
+        critical: Whether the plan marks the work as critical (complete path only).
+        with_test_reviewer: Whether the ``test-reviewer`` takes part (never in the direct path).
+        implementer_text: Final report of the ``implementer``, or ``None``.
+        log: Log of the run so far.
+        review_round: Data of the previous round, if this is a re-review.
+        agent: Name the reviewer must write in ``Revisor:``.
+
+    Returns:
+        The brief.
+
+    Raises:
+        ValueError: If the path and ``plan_path`` do not match, or the direct path asks for the
+            ``test-reviewer``.
+    """
+    direct = _is_direct(request)
+    if direct and with_test_reviewer:
+        raise ValueError(DIRECT_WITH_TEST_REVIEWER_ERROR)
+    facts = _review_facts(request, plan_path, base_sha, head_sha, diff, critical, review_round)
+    facts.append((FACT_WITH_TEST_REVIEWER, _flag(with_test_reviewer)))
+    blocks = _review_blocks(request, implementer_text, log, review_round)
+    return _render(REVIEWER_TITLE, facts, blocks, REVIEW_CLOSING.format(agent=agent))
+
+
+def test_reviewer_brief(
+    request: request_module.Request,
+    plan_path: Optional[str],
+    base_sha: str,
+    head_sha: str,
+    diff: Dict[str, Any],
+    critical: bool,
+    coverage_reference: Optional[float],
+    implementer_text: Any,
+    log: run_log.RunLog,
+    review_round: Optional[ReviewRound] = None,
+    agent: str = TEST_REVIEWER_AGENT,
+) -> str:
+    """Return the brief of the ``test-reviewer`` (complete path only).
+
+    Args:
+        request: The validated request.
+        plan_path: Path of the plan.
+        base_sha: ``HEAD`` before starting the work.
+        head_sha: Current ``HEAD``.
+        diff: Result of ``diff-check``; one fact per key.
+        critical: Whether the plan marks the work as critical.
+        coverage_reference: Global coverage before the work, or ``None`` if it is not known.
+        implementer_text: Final report of the ``implementer``, or ``None``.
+        log: Log of the run so far.
+        review_round: Data of the previous round, if this is a re-review.
+        agent: Name the reviewer must write in ``Revisor:``.
+
+    Returns:
+        The brief.
+
+    Raises:
+        ValueError: If the request goes through the direct path or there is no plan path.
+    """
+    if _is_direct(request):
+        raise ValueError(TEST_REVIEWER_DIRECT_ERROR)
+    facts = _review_facts(request, plan_path, base_sha, head_sha, diff, critical, review_round)
+    facts.append(
+        (
+            FACT_COVERAGE_REFERENCE,
+            NO_COVERAGE_REFERENCE if coverage_reference is None else COVERAGE_FORMAT.format(value=coverage_reference),
+        )
+    )
+    blocks = _review_blocks(request, implementer_text, log, review_round)
+    return _render(TEST_REVIEWER_TITLE, facts, blocks, REVIEW_CLOSING.format(agent=agent))
