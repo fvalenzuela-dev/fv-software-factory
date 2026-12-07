@@ -9,6 +9,7 @@ import pytest
 
 import board
 import schema_check
+import verdicts
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "skills"
@@ -605,3 +606,21 @@ def test_pytest_pythonpath_does_not_include_the_removed_statusline_folder():
 
     assert len(pythonpath) == 1
     assert "statusline" not in pythonpath[0].split()
+
+
+EXPLORER_FILE = "agents/explorer.md"
+EXPLORER_REQUIRED_PHRASE = "son obligatorias"
+EXPLORER_OPTIONAL_PHRASE = "Omite las secciones que no apliquen"
+
+
+def test_explorer_prompt_names_the_sections_the_coordinator_requires():
+    text = read_repo_file(EXPLORER_FILE)
+
+    for title in verdicts.EXPLORER_SECTION_TITLES.values():
+        assert f"`## {title}`" in text
+        assert f"## {title}\n" in text
+    assert EXPLORER_REQUIRED_PHRASE in text
+
+
+def test_explorer_prompt_does_not_make_every_section_optional():
+    assert EXPLORER_OPTIONAL_PHRASE not in read_repo_file(EXPLORER_FILE)

@@ -926,3 +926,45 @@ def test_decide_keeps_the_original_order_without_omitted(fail, returned, frictio
     assert result.outcome == outcome
     assert result.reasons == tuple(fail + returned + friction)
     assert result.data == {"k": 1}
+
+
+# ---------------------------------------------------------------- explorer gate
+
+
+def test_check_explorer_passes_with_a_readable_report():
+    report = verdicts.read_explorer("## Respuesta corta\nSí.\n\n## Hallazgos\n- Algo — `a.py:1`\n")
+
+    result = gates.check_explorer(report)
+
+    assert result.name == gates.GATE_EXPLORER
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+    assert result.checked == gates.EXPLORER_CHECKED
+
+
+def test_check_explorer_gives_friction_with_the_problems_when_unreadable():
+    report = verdicts.read_explorer("Solo prosa.\n")
+
+    result = gates.check_explorer(report)
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+    assert result.reasons == (
+        gates.EXPLORER_UNREADABLE_MESSAGE.format(problems=gates.REASON_SEPARATOR.join(report.problems)),
+    )
+    assert "La corrida sigue sin hallazgos del explorer" in result.reasons[0]
+    assert all(problem in result.reasons[0] for problem in report.problems)
+
+
+def test_check_explorer_never_fails_or_returns():
+    for text in (None, "", "Solo prosa.\n", "```\n## Hallazgos\n```"):
+        assert gates.check_explorer(verdicts.read_explorer(text)).outcome in gates.PASSING_OUTCOMES
+
+
+def test_record_gate_registers_the_explorer_friction_as_passed():
+    trace = FakeTrace()
+
+    gates.record_gate(trace, gates.check_explorer(verdicts.read_explorer(None)), None, None)
+
+    assert trace.calls[0]["name"] == gates.GATE_EXPLORER
+    assert trace.calls[0]["passed"] is True
+    assert "La corrida sigue sin hallazgos del explorer" in trace.calls[0]["reason"]
