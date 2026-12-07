@@ -1,9 +1,12 @@
-"""Reads the verdict block a reviewer writes at the end of its final text.
+"""Reads the final text of the agents: the verdict block of a reviewer and the report of the explorer.
 
 "The agent proposes, the code disposes." The text is free-form; this module only compares lines and
 runs anchored regular expressions on it (never executes or evaluates it) and returns what it found.
 It is tolerant in the shape (bullets, ``**``, key case, NFC, ``\\r\\n``) and strict in the values:
 the result must be exactly one of ``board.VERDICT_RESULTS`` and the confidence a number with a dot.
+
+The ``explorer`` report is readable when it has non-empty ``## Respuesta corta`` and ``## Hallazgos``
+sections.
 
 Only the last ``## Veredicto`` section outside code blocks is read, so a ``Resultado:`` line in the
 body or a quoted contract never counts. Nothing here calls git, ``board.py`` or a process.
@@ -21,6 +24,9 @@ import board
 HEADING_VERDICT = "veredicto"
 HEADING_OBSERVATIONS = "observaciones"
 HEADING_DOUBTS = "dudas"
+HEADING_SHORT_ANSWER = "respuesta"
+HEADING_FINDINGS = "hallazgos"
+EXPLORER_SECTION_TITLES = {HEADING_SHORT_ANSWER: "Respuesta corta", HEADING_FINDINGS: "Hallazgos"}
 KEY_RESULT = "resultado"
 KEY_CONFIDENCE = "confianza"
 KEY_REVIEWER = "revisor"
@@ -49,6 +55,9 @@ NO_BLOCK_MESSAGE = "El texto del revisor no tiene una sección '## Veredicto'."
 MISSING_FIELD_MESSAGE = "El bloque de veredicto no tiene el campo {field}."
 REPEATED_FIELD_MESSAGE = "El campo {field} del bloque de veredicto está repetido: es ambiguo."
 INVALID_CONFIDENCE_MESSAGE = "La Confianza '{value}' no es un número con punto entre 0 y 1."
+NO_EXPLORER_TEXT_MESSAGE = "El explorer no entregó texto."
+EXPLORER_MISSING_SECTION_MESSAGE = "El informe del explorer no tiene la sección '## {title}'."
+EXPLORER_EMPTY_SECTION_MESSAGE = "La sección '## {title}' del informe del explorer está vacía."
 
 
 @dataclass(frozen=True)
@@ -88,13 +97,25 @@ class VerdictReading:
     problems: Tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class ExplorerReport:
+    """The report of the explorer: the whole text when readable, or ``None`` with every problem (Spanish)."""
+
+    text: Optional[str]
+    problems: Tuple[str, ...]
+
+
+def normalize_line_breaks(text: str) -> str:
+    """Return ``text`` with ``\\r\\n`` and lone ``\\r`` turned into ``\\n``."""
+    return text.replace(WINDOWS_LINE_BREAK, LINE_BREAK).replace(OLD_MAC_LINE_BREAK, LINE_BREAK)
+
+
 def _sections(text: str) -> Dict[str, List[str]]:
     """Return the lines of the last ``## <Title>`` section for each first word of a title.
 
     Lines inside fenced code blocks (``` or ~~~, closed only by the same fence) are skipped; a ``###`` heading is not a section.
     """
-    normalized = unicodedata.normalize(NORMAL_FORM, text)
-    normalized = normalized.replace(WINDOWS_LINE_BREAK, LINE_BREAK).replace(OLD_MAC_LINE_BREAK, LINE_BREAK)
+    normalized = normalize_line_breaks(unicodedata.normalize(NORMAL_FORM, text))
     sections: Dict[str, List[str]] = {}
     current: Optional[List[str]] = None
     fence: Optional[str] = None
@@ -193,3 +214,25 @@ def parse_verdict(text: Optional[str]) -> VerdictReading:
     observations = _observations(sections.get(HEADING_OBSERVATIONS, []))
     reviewer = fields.get(KEY_REVIEWER) or None
     return VerdictReading(Verdict(result, confidence, reviewer, observations, doubts), ())
+
+
+def read_explorer(text: Optional[str]) -> ExplorerReport:
+    """Check that the explorer's final text has non-empty ``## Respuesta corta`` and ``## Hallazgos``.
+
+    Args:
+        text: Final text of the explorer, or ``None`` if it returned none.
+
+    Returns:
+        An ``ExplorerReport`` with the whole text when both sections (outside code blocks) have at
+        least one non-blank line, or ``text=None`` and every problem found. It never raises.
+    """
+    if text is None or not text.strip():
+        return ExplorerReport(None, (NO_EXPLORER_TEXT_MESSAGE,))
+    sections = _sections(text)
+    problems: List[str] = []
+    for heading, title in EXPLORER_SECTION_TITLES.items():
+        if heading not in sections:
+            problems.append(EXPLORER_MISSING_SECTION_MESSAGE.format(title=title))
+        elif not any(line.strip() for line in sections[heading]):
+            problems.append(EXPLORER_EMPTY_SECTION_MESSAGE.format(title=title))
+    return ExplorerReport(None if problems else text, tuple(problems))

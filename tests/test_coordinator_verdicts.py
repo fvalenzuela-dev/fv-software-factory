@@ -1,5 +1,6 @@
 """Unit tests for ``coordinator/verdicts.py``: pure reading of a reviewer's final text."""
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -527,3 +528,103 @@ def test_a_fence_of_the_other_kind_does_not_close_a_code_block():
     text = block("APROBADA", "0.8") + "\n```\n~~~\n" + block("RECHAZADA", "0.1") + "```\n"
 
     assert verdicts.parse_verdict(text).verdict.result == board.VERDICT_APPROVED
+
+
+# ---------------------------------------------------------------- read_explorer
+
+EXPLORER_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "explorer")
+EXPLORER_SHORT_ANSWER = "## Respuesta corta\nNo existe.\n"
+EXPLORER_FINDINGS = "## Hallazgos\n- Nada en `a.py:1`\n"
+
+
+def explorer_problem(title):
+    return verdicts.EXPLORER_MISSING_SECTION_MESSAGE.format(title=title)
+
+
+@pytest.mark.parametrize("name", sorted(os.listdir(EXPLORER_FIXTURES)))
+def test_read_explorer_accepts_each_fixture_whole(name):
+    with open(os.path.join(EXPLORER_FIXTURES, name), encoding="utf-8") as handle:
+        text = handle.read()
+
+    report = verdicts.read_explorer(text)
+
+    assert report.text == text
+    assert report.problems == ()
+
+
+def test_read_explorer_without_findings_names_the_section():
+    report = verdicts.read_explorer(EXPLORER_SHORT_ANSWER)
+
+    assert report.text is None
+    assert report.problems == (explorer_problem(verdicts.EXPLORER_SECTION_TITLES[verdicts.HEADING_FINDINGS]),)
+
+
+def test_read_explorer_without_short_answer_names_the_section():
+    report = verdicts.read_explorer(EXPLORER_FINDINGS)
+
+    assert report.text is None
+    assert report.problems == (explorer_problem(verdicts.EXPLORER_SECTION_TITLES[verdicts.HEADING_SHORT_ANSWER]),)
+
+
+def test_read_explorer_without_any_section_reports_both_problems():
+    report = verdicts.read_explorer("Solo prosa.\n")
+
+    assert report.text is None
+    assert len(report.problems) == 2
+
+
+@pytest.mark.parametrize("body", ["", "   \n\t\n"])
+def test_read_explorer_with_an_empty_findings_section_is_unreadable(body):
+    text = EXPLORER_SHORT_ANSWER + "\n## Hallazgos\n" + body
+
+    report = verdicts.read_explorer(text)
+
+    assert report.text is None
+    assert report.problems == (
+        verdicts.EXPLORER_EMPTY_SECTION_MESSAGE.format(title=verdicts.EXPLORER_SECTION_TITLES[verdicts.HEADING_FINDINGS]),
+    )
+
+
+def test_read_explorer_ignores_sections_inside_code_blocks():
+    text = "```\n" + EXPLORER_SHORT_ANSWER + EXPLORER_FINDINGS + "```\n"
+
+    assert verdicts.read_explorer(text).text is None
+
+
+def test_read_explorer_does_not_count_a_level_three_heading():
+    text = EXPLORER_SHORT_ANSWER + "\n### Hallazgos\n- Algo\n"
+
+    report = verdicts.read_explorer(text)
+
+    assert report.text is None
+    assert report.problems == (explorer_problem(verdicts.EXPLORER_SECTION_TITLES[verdicts.HEADING_FINDINGS]),)
+
+
+@pytest.mark.parametrize("value", [None, "", "  \n"])
+def test_read_explorer_without_text_says_so(value):
+    report = verdicts.read_explorer(value)
+
+    assert report.text is None
+    assert report.problems == (verdicts.NO_EXPLORER_TEXT_MESSAGE,)
+
+
+def test_read_explorer_reads_windows_line_breaks_and_decomposed_characters():
+    text = unicodedata.normalize("NFD", "## Respuesta corta\r\nÓ\r\n\r\n## Hallazgos\r\n- Ó — `a.py:1`\r\n")
+
+    report = verdicts.read_explorer(text)
+
+    assert report.text == text
+    assert report.problems == ()
+
+
+def test_read_explorer_finishes_on_a_pathological_line():
+    text = EXPLORER_SHORT_ANSWER + EXPLORER_FINDINGS + "#" * 50_000 + " " * 50_000 + "x\n"
+
+    assert verdicts.read_explorer(text).text == text
+
+
+def test_explorer_report_is_immutable():
+    report = verdicts.read_explorer(EXPLORER_SHORT_ANSWER + EXPLORER_FINDINGS)
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        report.text = "otro"
