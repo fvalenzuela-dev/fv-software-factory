@@ -8,30 +8,34 @@ starts a process. The outcome says what the coordinator does:
 * ``friction``: it is noted and the reviewers are told.
 * ``return``: the work goes back to the ``implementer`` as a blocking observation.
 * ``fail``: the run ends as not accepted.
+* ``omitted``: the reviewer's verdict is not registered; ``combine`` decides (a missing verdict).
 
 The messages a person reads are in Spanish; identifiers and docstrings are in English.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import board
 import git_client
 import protect_secrets
+import verdicts
 
 OUTCOME_PASS = "pass"
 OUTCOME_FRICTION = "friction"
 OUTCOME_RETURN = "return"
 OUTCOME_FAIL = "fail"
+OUTCOME_OMITTED = "omitted"
 PASSING_OUTCOMES = (OUTCOME_PASS, OUTCOME_FRICTION)
 GATE_UNTOUCHED = "untouched"
 GATE_TDD = "tdd"
 GATE_PATHS = "paths"
 GATE_SIZE = "size"
+GATE_VERDICT = "verdict"
 SHORT_SHA_LENGTH = 7
 REASON_SEPARATOR = " | "
-LIST_SEPARATOR = ", "
+LIST_SEPARATOR = verdicts.LIST_SEPARATOR
 
 UNTOUCHED_CHECKED = "rama, refs ajenas, configuración de git, historia y árbol versionado"
 UNTOUCHED_BRANCH_MESSAGE = "HEAD no está en la rama de trabajo '{branch}' (está en {current})."
@@ -78,6 +82,16 @@ CURRENT_DIR_PREFIX = "./"
 SIZE_CHECKED = "tamaño del cambio frente a los umbrales"
 SIZE_EXCEEDED_MESSAGE = "Se superó el umbral de: {names}."
 
+VERDICT_CHECKED = "resultado, observaciones, confianza, dudas y revisor del veredicto"
+VERDICT_APPROVED_WITH_BLOCKING_MESSAGE = (
+    "El revisor aprobó pero dejó observaciones bloqueantes: se registra como rechazo."
+)
+VERDICT_REJECTED_WITHOUT_BLOCKING_MESSAGE = "El revisor rechazó sin ninguna observación bloqueante."
+VERDICT_MANUAL_WITH_BLOCKING_MESSAGE = "El revisor pidió revisión manual y dejó observaciones bloqueantes."
+VERDICT_NO_DOUBTS_MESSAGE = "La confianza es baja y el revisor no explicó sus dudas."
+VERDICT_REVIEWER_MISSING_MESSAGE = "El veredicto no dice quién es el revisor."
+VERDICT_REVIEWER_MISMATCH_MESSAGE = "El veredicto dice que el revisor es '{declared}', pero se lanzó '{launched}'."
+
 
 @dataclass(frozen=True)
 class GateResult:
@@ -96,9 +110,12 @@ def _short(sha: str) -> str:
 
 
 def _decide(name: str, checked: str, fail: List[str], returned: List[str], friction: List[str],
-            data: Optional[Dict[str, Any]] = None) -> GateResult:
-    """Build a result: ``fail`` beats ``return``, which beats ``friction``; every reason is kept."""
-    if fail:
+            data: Optional[Dict[str, Any]] = None, omitted: Optional[List[str]] = None) -> GateResult:
+    """Build a result: ``omitted`` beats ``fail``, then ``return`` and ``friction``; every reason is kept."""
+    omitted = omitted or []
+    if omitted:
+        outcome = OUTCOME_OMITTED
+    elif fail:
         outcome = OUTCOME_FAIL
     elif returned:
         outcome = OUTCOME_RETURN
@@ -106,7 +123,7 @@ def _decide(name: str, checked: str, fail: List[str], returned: List[str], frict
         outcome = OUTCOME_FRICTION
     else:
         outcome = OUTCOME_PASS
-    return GateResult(name, outcome, tuple(fail + returned + friction), checked, data or {})
+    return GateResult(name, outcome, tuple(omitted + fail + returned + friction), checked, data or {})
 
 
 def check_untouched(
@@ -293,6 +310,67 @@ def check_size(diff_result: Dict[str, Any], mode: str) -> GateResult:
     if mode == board.MODE_DIRECT:
         return _decide(GATE_SIZE, SIZE_CHECKED, [reason], [], [], dict(diff_result))
     return _decide(GATE_SIZE, SIZE_CHECKED, [], [], [reason], dict(diff_result))
+
+
+@dataclass(frozen=True)
+class VerdictCheck:
+    """The verdict gate result and what to register: ``effective`` is ``None`` when nothing is."""
+
+    gate: GateResult
+    effective: Optional[verdicts.Verdict]
+
+
+def _verdict_data(
+    reviewer: str, declared: Optional[verdicts.Verdict], effective: Optional[verdicts.Verdict],
+) -> Dict[str, Any]:
+    """Return the figures of a verdict gate: never the text of the observations."""
+    return {
+        "reviewer": reviewer,
+        "declared": declared.result if declared else None,
+        "effective": effective.result if effective else None,
+        "confidence": declared.confidence if declared else None,
+        "blocking": len(declared.blocking) if declared else 0,
+        "minor": len(declared.minor) if declared else 0,
+    }
+
+
+def check_verdict(reading: verdicts.VerdictReading, reviewer: str) -> VerdictCheck:
+    """Check that what the reviewer wrote is consistent and decide what gets registered.
+
+    Args:
+        reading: The result of ``verdicts.parse_verdict`` on the reviewer's final text.
+        reviewer: Name of the agent the coordinator launched.
+
+    Returns:
+        ``omitted`` (nothing registered) if the verdict is unreadable; ``return`` for an approval
+        with blocking observations, registered as a rejection; ``friction`` for a rejection without
+        blocking observations, a manual review with them, low confidence without doubts or a
+        reviewer name that is missing or different; otherwise ``pass``.
+    """
+    verdict = reading.verdict
+    if verdict is None:
+        data = _verdict_data(reviewer, None, None)
+        gate = _decide(GATE_VERDICT, VERDICT_CHECKED, [], [], [], data, list(reading.problems))
+        return VerdictCheck(gate, None)
+    returned: List[str] = []
+    friction: List[str] = []
+    effective = verdict
+    has_blocking = bool(verdict.blocking)
+    if verdict.result == board.VERDICT_APPROVED and has_blocking:
+        returned.append(VERDICT_APPROVED_WITH_BLOCKING_MESSAGE)
+        effective = replace(verdict, result=board.VERDICT_REJECTED)
+    elif verdict.result == board.VERDICT_REJECTED and not has_blocking:
+        friction.append(VERDICT_REJECTED_WITHOUT_BLOCKING_MESSAGE)
+    elif verdict.result == board.VERDICT_MANUAL_REVIEW and has_blocking:
+        friction.append(VERDICT_MANUAL_WITH_BLOCKING_MESSAGE)
+    if verdict.confidence < board.MIN_APPROVAL_CONFIDENCE and not verdict.doubts:
+        friction.append(VERDICT_NO_DOUBTS_MESSAGE)
+    if verdict.reviewer is None:
+        friction.append(VERDICT_REVIEWER_MISSING_MESSAGE)
+    elif verdict.reviewer != reviewer:
+        friction.append(VERDICT_REVIEWER_MISMATCH_MESSAGE.format(declared=verdict.reviewer, launched=reviewer))
+    data = _verdict_data(reviewer, verdict, effective)
+    return VerdictCheck(_decide(GATE_VERDICT, VERDICT_CHECKED, [], returned, friction, data), effective)
 
 
 def record_gate(trace: Any, result: GateResult, stage: Optional[int], iteration: Optional[int]) -> None:
