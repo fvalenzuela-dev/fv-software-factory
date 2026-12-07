@@ -105,13 +105,17 @@ class ExplorerReport:
     problems: Tuple[str, ...]
 
 
+def normalize_line_breaks(text: str) -> str:
+    """Return ``text`` with ``\\r\\n`` and lone ``\\r`` turned into ``\\n``."""
+    return text.replace(WINDOWS_LINE_BREAK, LINE_BREAK).replace(OLD_MAC_LINE_BREAK, LINE_BREAK)
+
+
 def _sections(text: str) -> Dict[str, List[str]]:
     """Return the lines of the last ``## <Title>`` section for each first word of a title.
 
     Lines inside fenced code blocks (``` or ~~~, closed only by the same fence) are skipped; a ``###`` heading is not a section.
     """
-    normalized = unicodedata.normalize(NORMAL_FORM, text)
-    normalized = normalized.replace(WINDOWS_LINE_BREAK, LINE_BREAK).replace(OLD_MAC_LINE_BREAK, LINE_BREAK)
+    normalized = normalize_line_breaks(unicodedata.normalize(NORMAL_FORM, text))
     sections: Dict[str, List[str]] = {}
     current: Optional[List[str]] = None
     fence: Optional[str] = None

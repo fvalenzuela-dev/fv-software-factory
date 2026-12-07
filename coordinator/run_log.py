@@ -47,8 +47,7 @@ def clean_text(text: Any, limit: int) -> str:
     """
     if text is None:
         return ""
-    unified = str(text).replace(verdicts.WINDOWS_LINE_BREAK, LINE_BREAK)
-    unified = unified.replace(verdicts.OLD_MAC_LINE_BREAK, LINE_BREAK)
+    unified = verdicts.normalize_line_breaks(str(text))
     unified = LINE_SEPARATOR_PATTERN.sub(LINE_BREAK, unified)
     return traces_redact.redact_text(CONTROL_PATTERN.sub("", unified), limit)
 
