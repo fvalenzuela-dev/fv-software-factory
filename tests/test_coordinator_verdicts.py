@@ -1,6 +1,8 @@
 """Unit tests for ``coordinator/verdicts.py``: pure reading of a reviewer's final text."""
 
 import os
+import subprocess
+import sys
 import unicodedata
 
 import pytest
@@ -30,6 +32,10 @@ def block(result="APROBADA", confidence="0.9", reviewer="reviewer", extra=""):
     if reviewer is not None:
         lines.append("- Revisor: " + reviewer)
     return "\n".join(lines) + "\n" + extra
+
+
+def invalid_result(value):
+    return board.INVALID_RESULT_MESSAGE.format(value=value, allowed=", ".join(board.VERDICT_RESULTS))
 
 
 def read_fixture(name):
@@ -268,7 +274,7 @@ def test_invalid_result_is_unreadable(result):
     reading = verdicts.parse_verdict(block(result))
 
     assert reading.verdict is None
-    assert reading.problems == (verdicts.INVALID_RESULT_MESSAGE.format(value=result),)
+    assert reading.problems == (invalid_result(result),)
 
 
 def test_missing_result_is_unreadable():
@@ -315,7 +321,7 @@ def test_several_problems_are_all_reported():
     assert reading.verdict is None
     assert reading.problems == (
         verdicts.REPEATED_FIELD_MESSAGE.format(field="Confianza"),
-        verdicts.INVALID_RESULT_MESSAGE.format(value="APROBADO"),
+        invalid_result("APROBADO"),
     )
 
 
@@ -378,3 +384,146 @@ def test_verdict_types_are_frozen():
 
     with pytest.raises(Exception):
         verdict.result = board.VERDICT_REJECTED
+
+
+# ---------------------------------------------------------------- revisión 1
+
+COORDINATOR_DIR = os.path.join(os.path.dirname(__file__), os.pardir, "coordinator")
+BOARD_DIR = os.path.join(os.path.dirname(__file__), os.pardir, "board")
+PATHOLOGICAL_TIMEOUT_SECONDS = 10
+PATHOLOGICAL_SIZE = 50000
+PARSE_SCRIPT = (
+    "import sys\n"
+    "sys.path[:0] = [sys.argv[1], sys.argv[2]]\n"
+    "import verdicts\n"
+    "verdicts.parse_verdict(sys.stdin.read())\n"
+)
+
+
+def parses_quickly(text):
+    """Parse ``text`` in a child process so a catastrophic pattern cannot hang the suite."""
+    try:
+        subprocess.run(
+            [sys.executable, "-I", "-c", PARSE_SCRIPT, COORDINATOR_DIR, BOARD_DIR],
+            input=text, universal_newlines=True, timeout=PATHOLOGICAL_TIMEOUT_SECONDS, check=True,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("filler", [" ", " \t"])
+@pytest.mark.parametrize("prefix, section", [
+    ("- ", ""),
+    ("* **", ""),
+    ("- [", "## Observaciones\n"),
+    ("1. [", "## Observaciones\n"),
+    ("## ", ""),
+    ("## **", ""),
+])
+def test_long_lines_of_whitespace_are_read_in_linear_time(prefix, section, filler):
+    line = prefix + filler * PATHOLOGICAL_SIZE
+    text = block(extra="\n" + section + line + "\n") if section else block(extra=line + "\n")
+
+    assert parses_quickly(text)
+
+
+@pytest.mark.parametrize("marker", ["1.", "12)", "+", "*", "-"])
+def test_observation_bullet_markers_are_accepted(marker):
+    text = block(extra="\n## Observaciones\n" + marker + " [bloqueante] algo\n")
+
+    verdict = verdicts.parse_verdict(text).verdict
+
+    assert [item.text for item in verdict.blocking] == ["algo"]
+
+
+def test_numbered_blocking_observation_is_read_after_a_bulleted_minor_one():
+    text = block(extra="\n## Observaciones\n- [menor] a\n1. [bloqueante] b\n   - detalle\n2. [menor] c\n")
+
+    verdict = verdicts.parse_verdict(text).verdict
+
+    assert [(item.tag, item.text) for item in verdict.observations] == [
+        ("menor", "a"), ("bloqueante", "b\n   - detalle"), ("menor", "c"),
+    ]
+
+
+@pytest.mark.parametrize("marker", ["1.", "+", "7)"])
+def test_other_markers_are_accepted_for_fields(marker):
+    text = "## Veredicto\n" + marker + " Resultado: APROBADA\n" + marker + " Confianza: 0.8\n"
+
+    assert verdicts.parse_verdict(text).verdict.result == board.VERDICT_APPROVED
+
+
+@pytest.mark.parametrize("text", ["1 [bloqueante] x", "1.[bloqueante] x", "a. [bloqueante] x", "[bloqueante] x"])
+def test_a_marker_that_is_not_a_bullet_does_not_open_an_observation(text):
+    verdict = verdicts.parse_verdict(block(extra="\n## Observaciones\n" + text + "\n")).verdict
+
+    assert verdict.observations == ()
+
+
+def test_result_message_lists_the_allowed_results_of_board():
+    reading = verdicts.parse_verdict(block("OK"))
+
+    assert reading.problems == (invalid_result("OK"),)
+    assert all(result in reading.problems[0] for result in board.VERDICT_RESULTS)
+
+
+@pytest.mark.parametrize("line", ["- **Resultado:** **APROBADA**", "- Resultado: **APROBADA**", "- Resultado: APROBADA **"])
+def test_bold_marks_in_the_value_are_removed(line):
+    text = "## Veredicto\n" + line + "\n- Confianza: 0.8\n"
+
+    assert verdicts.parse_verdict(text).verdict.result == board.VERDICT_APPROVED
+
+
+def test_lines_that_are_not_fields_and_unknown_fields_before_the_known_ones_are_skipped():
+    text = (
+        "## Veredicto\nTexto suelto: sin viñeta\n- sin dos puntos\n- Duración: 3 min\n"
+        "- Resultado: APROBADA\n- Nota: algo\n- Confianza: 0.8\n"
+    )
+
+    reading = verdicts.parse_verdict(text)
+
+    assert reading.problems == ()
+    assert (reading.verdict.result, reading.verdict.confidence) == (board.VERDICT_APPROVED, 0.8)
+
+
+def test_a_field_repeated_three_times_is_reported_once():
+    text = block() + "- Resultado: RECHAZADA\n- Resultado: APROBADA\n"
+
+    reading = verdicts.parse_verdict(text)
+
+    assert reading.problems == (verdicts.REPEATED_FIELD_MESSAGE.format(field="Resultado"),)
+
+
+def test_value_with_colons_keeps_everything_after_the_first_one():
+    text = block(extra="- Duración: 3:20\n")
+
+    assert verdicts.parse_verdict(text).problems == ()
+    assert verdicts.parse_verdict(block(reviewer="a:b")).verdict.reviewer == "a:b"
+
+
+@pytest.mark.parametrize("heading", ["## **Veredicto**", "##   Veredicto", "## **Veredicto** (final)"])
+def test_bold_or_spaced_verdict_headings_are_sections(heading):
+    text = heading + "\n- Resultado: APROBADA\n- Confianza: 0.9\n"
+
+    assert verdicts.parse_verdict(text).verdict.confidence == 0.9
+
+
+def test_bold_observations_heading_is_a_section():
+    text = block(extra="\n## **Observaciones**\n- [bloqueante] x\n")
+
+    assert len(verdicts.parse_verdict(text).verdict.blocking) == 1
+
+
+def test_tilde_fences_hide_their_content():
+    quoted = "\n~~~\n" + block("RECHAZADA", "0.1") + "~~~\n"
+
+    verdict = verdicts.parse_verdict(block("APROBADA", "0.8") + quoted).verdict
+
+    assert verdict.result == board.VERDICT_APPROVED
+
+
+def test_a_fence_of_the_other_kind_does_not_close_a_code_block():
+    text = block("APROBADA", "0.8") + "\n```\n~~~\n" + block("RECHAZADA", "0.1") + "```\n"
+
+    assert verdicts.parse_verdict(text).verdict.result == board.VERDICT_APPROVED
