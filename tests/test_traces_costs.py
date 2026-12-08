@@ -260,3 +260,14 @@ def test_overall_stats_without_costs_has_none(conn):
 
     assert stats["cost_usd"] is None
     assert stats["avg_job_cost_usd"] is None
+
+
+def test_agent_costs_keeps_a_zero_as_a_measured_value(conn):
+    agent_run(conn, 1, cost_usd=0, duration_s=0, usage={"input": 0})
+
+    [row] = traces_query.agent_costs(events_of(conn))
+
+    assert row["cost_usd"] == 0
+    assert row["duration_seconds"] == 0
+    assert row["input_tokens"] == 0
+    assert row["output_tokens"] is None
