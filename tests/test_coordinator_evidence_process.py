@@ -163,3 +163,126 @@ def test_measure_suite_times_out_and_is_not_measured(tmp_path):
     assert report.status == evidence.STATUS_NOT_MEASURED
     assert report.reason == evidence.TIMEOUT_REASON
     assert git(root, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+# ---------------------------------------------------------------- red/green evidence in real repos
+
+SCOPE = "(demo)"
+RED_ATTRIBUTE_TEST = "import m\n\n\ndef test_sub():\n    assert m.sub(3, 1) == 2\n"
+SUB_MODULE = MODULE + "\n\ndef sub(a, b):\n    return a - b\n"
+
+
+def red_commit(root, files, subject="test(demo): 🔴 pruebas"):
+    return commit(root, subject, files)
+
+
+def pairs_of(root, base, round_k=0):
+    import gates
+
+    return gates.phase_pairs(git_client.commits(str(root), base), SCOPE, round_k)
+
+
+def measure_pairs(root, base):
+    return evidence.red_green_evidence(str(root), pairs_of(root, base), TIMEOUT_S)
+
+
+def only_outcome(run_result):
+    assert run_result.status == "measured", run_result
+    assert len(run_result.outcomes) == 1
+    return run_result.outcomes[0]
+
+
+def assert_repo_clean(root):
+    assert git(root, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert git(root, "status", "--porcelain") == ""
+
+
+def test_red_green_real_missing_function_is_to_confirm_and_the_green_is_covered_by_head(tmp_path):
+    root = make_repo(tmp_path)
+    base = git(root, "rev-parse", "HEAD")
+    red_commit(root, {"tests/test_sub.py": RED_ATTRIBUTE_TEST})
+    commit(root, "feat(demo): 🟢 sub", {"src/m.py": SUB_MODULE})
+
+    report = measure_pairs(root, base)
+
+    phase = report.phases[0]
+    item = only_outcome(phase.red_run)
+    assert (item.outcome, item.exception) == ("failed", "AttributeError")
+    assert "sub" in item.message
+    assert evidence.classify_red(item) == "to_confirm"
+    assert phase.green_mode == "covered_by_head"
+    assert_repo_clean(root)
+
+
+def test_red_green_real_failing_assertion_is_valid(tmp_path):
+    root = make_repo(tmp_path)
+    base = git(root, "rev-parse", "HEAD")
+    red_commit(root, {"tests/test_add2.py": FAILING_TEST})
+    commit(root, "fix(demo): 🟢 add", {"src/m.py": MODULE.replace("a + b", "a + b + 1")})
+
+    report = measure_pairs(root, base)
+
+    assert evidence.classify_red(only_outcome(report.phases[0].red_run)) == "valid"
+    assert_repo_clean(root)
+
+
+def test_red_green_real_syntax_error_is_an_invalid_collection_error(tmp_path):
+    root = make_repo(tmp_path)
+    base = git(root, "rev-parse", "HEAD")
+    red_commit(root, {"tests/test_broken.py": "def broken(:\n    pass\n"})
+
+    report = measure_pairs(root, base)
+
+    item = only_outcome(report.phases[0].red_run)
+    assert (item.outcome, item.exception) == ("error", "SyntaxError")
+    assert evidence.classify_red(item) == "invalid"
+    assert report.phases[0].green_mode == "no_green"
+    assert_repo_clean(root)
+
+
+def test_red_green_real_new_module_import_error_is_to_confirm(tmp_path):
+    root = make_repo(tmp_path)
+    base = git(root, "rev-parse", "HEAD")
+    red_commit(root, {"tests/test_new.py": "import newmod\n\n\ndef test_new():\n    assert newmod.f() == 1\n"})
+    commit(root, "feat(demo): 🟢 newmod", {"src/newmod.py": "def f():\n    return 1\n"})
+
+    report = measure_pairs(root, base)
+
+    item = only_outcome(report.phases[0].red_run)
+    assert (item.outcome, item.exception) == ("error", "ModuleNotFoundError")
+    assert evidence.classify_red(item) == "to_confirm"
+
+
+def test_red_green_real_code_change_after_the_green_runs_the_green(tmp_path):
+    root = make_repo(tmp_path)
+    base = git(root, "rev-parse", "HEAD")
+    red_commit(root, {"tests/test_sub.py": RED_ATTRIBUTE_TEST})
+    commit(root, "feat(demo): 🟢 sub", {"src/m.py": SUB_MODULE})
+    commit(root, "refactor(demo): 🔵 limpieza", {"src/m.py": SUB_MODULE + "\n# tidy\n"})
+
+    report = measure_pairs(root, base)
+
+    phase = report.phases[0]
+    assert phase.green_mode == "ran"
+    green_item = only_outcome(phase.green_run)
+    assert green_item.outcome == "passed"
+    assert_repo_clean(root)
+
+
+def test_red_green_real_deleted_test_file_is_omitted_in_a_later_green(tmp_path):
+    root = make_repo(tmp_path)
+    base = git(root, "rev-parse", "HEAD")
+    red_commit(root, {"tests/test_sub.py": RED_ATTRIBUTE_TEST})
+    commit(root, "feat(demo): 🟢 sub", {"src/m.py": SUB_MODULE})
+    git(root, "rm", "-q", "tests/test_sub.py")
+    git(root, "commit", "-q", "-m", "refactor(demo): 🔵 quita la prueba")
+    pairs = pairs_of(root, base)
+    assert any(path == "tests/test_sub.py" for path in pairs[0].later_files)
+
+    report = evidence.red_green_evidence(str(root), pairs, TIMEOUT_S)
+
+    phase = report.phases[0]
+    assert only_outcome(phase.red_run).exception == "AttributeError"
+    assert phase.green_mode == "ran"
+    assert phase.green_run.status == "no_tests"
+    assert_repo_clean(root)

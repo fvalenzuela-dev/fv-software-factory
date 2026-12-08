@@ -1091,3 +1091,106 @@ def test_suite_gate_messages_are_readable_spanish():
     assert unmeasured.reasons == ("La suite no se midió: tiempo agotado",)
     assert low.reasons == ("La cobertura sobre el diff es 50.0 %, menor que el mínimo de 80.0 %.",)
     assert "cobertura sobre el diff" in red.checked
+
+
+# ---------------------------------------------------------------- phase_pairs
+
+
+def pairs(commits, scope=STAGE_SCOPE, round_k=0):
+    return gates.phase_pairs(commits, scope, round_k)
+
+
+def test_phase_pairs_matches_red_with_green_and_collects_the_files_after_it():
+    red_commit = red()
+    green_commit = green()
+    refactor = commit("3", "refactor(x-E1): 🔵 limpieza", ("src/b.py", "src/c.py"))
+
+    result = pairs([red_commit, green_commit, refactor])
+
+    assert result == [evidence.PhasePair(red_commit, green_commit, ("src/b.py", "src/c.py"))]
+
+
+def test_phase_pairs_collects_the_files_of_every_later_commit_not_only_the_next():
+    first = commit("3", "docs(x-E1): notas", ("README.md",))
+    second = commit("4", "refactor(x-E1): 🔵 limpieza", ("src/b.py",))
+
+    result = pairs([red(), green(), first, second])
+
+    assert result[0].later_files == ("README.md", "src/b.py")
+
+
+def test_phase_pairs_keeps_only_the_current_round():
+    old_red = red(sha="1")
+    old_green = green(sha="2")
+    new_red = commit("3", "test(x-E1): 🔴 revisión 2: pruebas", ("tests/test_b.py",))
+    new_green = commit("4", "fix(x-E1): 🟢 revisión 2: codigo", ("src/a.py",))
+    later = commit("5", "refactor(x-E1): 🔵 revisión 2: limpieza", ("src/z.py",))
+
+    result = pairs([old_red, old_green, new_red, new_green, later], round_k=2)
+
+    assert result == [evidence.PhasePair(new_red, new_green, ("src/z.py",))]
+
+
+def test_phase_pairs_red_without_green_has_no_green_and_no_later_files():
+    only_red = red()
+
+    result = pairs([only_red])
+
+    assert result == [evidence.PhasePair(only_red, None, ())]
+
+
+def test_phase_pairs_two_reds_share_the_same_green():
+    first = red(sha="1")
+    second = red(sha="2", files=("tests/test_b.py",))
+    green_commit = green(sha="3")
+
+    result = pairs([first, second, green_commit])
+
+    assert [pair.red for pair in result] == [first, second]
+    assert [pair.green for pair in result] == [green_commit, green_commit]
+
+
+def test_phase_pairs_each_red_takes_the_first_green_after_it():
+    first_red, first_green = red(sha="1"), green(sha="2")
+    second_red, second_green = red(sha="3"), green(sha="4", kind="fix")
+
+    result = pairs([first_red, first_green, second_red, second_green])
+
+    assert [pair.green for pair in result] == [first_green, second_green]
+    assert result[0].later_files == ("tests/test_a.py", "src/a.py")
+
+
+def test_phase_pairs_ignores_a_characterization_test_without_the_red_mark():
+    characterization = commit("1", "test(x-E1): caracterización", ("tests/test_a.py",))
+
+    assert pairs([characterization, green()]) == []
+
+
+def test_phase_pairs_ignores_commits_of_another_scope():
+    other = red(scope="otro-E1")
+
+    assert pairs([other, green(scope="otro-E1")]) == []
+
+
+def test_phase_pairs_ignores_a_green_of_another_scope():
+    red_commit = red()
+
+    result = pairs([red_commit, green(scope="otro-E1")])
+
+    assert result == [evidence.PhasePair(red_commit, None, ())]
+
+
+def test_phase_pairs_ignores_a_green_of_another_round():
+    red_commit = red()
+    other_round = commit("2", "feat(x-E1): 🟢 revisión 1: codigo", ("src/a.py",))
+
+    result = pairs([red_commit, other_round])
+
+    assert result[0].green is None
+
+
+def test_phase_pairs_works_in_the_direct_scope_and_with_no_commits():
+    direct = "(x)"
+
+    assert pairs([], scope=direct) == []
+    assert len(pairs([red(scope="x"), green(scope="x")], scope=direct)) == 1

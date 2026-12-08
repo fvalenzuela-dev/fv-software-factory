@@ -664,3 +664,511 @@ def test_a_report_file_of_exactly_the_limit_is_read(tmp_path, monkeypatch):
 
 def test_the_default_report_limit_is_five_megabytes():
     assert evidence.MAX_REPORT_BYTES == 5_000_000
+
+
+# ---------------------------------------------------------------- red/green evidence: readers
+
+JUNIT_RED = (FIXTURES / "junit_red.xml").read_text(encoding="utf-8")
+JUNIT_COLLECTION = (FIXTURES / "junit_collection.xml").read_text(encoding="utf-8")
+JUNIT_GREEN = (FIXTURES / "junit_green.xml").read_text(encoding="utf-8")
+LONG_MESSAGE_LENGTH = 10_000
+
+
+def read_outcomes(text):
+    outcomes = evidence.parse_junit(text)
+    assert outcomes is not None
+    return {item.test_id: item for item in outcomes}
+
+
+def single_case(body, attributes='classname="tests.t" name="test_x"'):
+    return f'<testsuites><testsuite><testcase {attributes}>{body}</testcase></testsuite></testsuites>'
+
+
+def test_parse_junit_reads_a_passing_test():
+    outcomes = read_outcomes(JUNIT_GREEN)
+
+    assert outcomes["tests.test_g::test_one"] == evidence.TestOutcome("tests.test_g::test_one", "passed", None, "")
+    assert len(outcomes) == 2
+
+
+def test_parse_junit_reads_an_assertion_error_from_the_location_line():
+    item = read_outcomes(JUNIT_RED)["tests.test_a::test_assert"]
+
+    assert (item.outcome, item.exception, item.message) == ("failed", "AssertionError", "assert 1 == 2")
+
+
+def test_parse_junit_reads_an_attribute_error_with_the_symbol_in_the_message():
+    item = read_outcomes(JUNIT_RED)["tests.test_a::test_attr"]
+
+    assert (item.outcome, item.exception) == ("failed", "AttributeError")
+    assert item.message == "AttributeError: module 'm' has no attribute 'f'"
+
+
+def test_parse_junit_reads_collection_errors_with_an_empty_classname():
+    outcomes = read_outcomes(JUNIT_COLLECTION)
+
+    missing = outcomes["tests.test_mod"]
+    syntax = outcomes["tests.test_syn"]
+    assert (missing.outcome, missing.exception) == ("error", "ModuleNotFoundError")
+    assert missing.message == "ModuleNotFoundError: No module named 'nomodule'"
+    assert (syntax.outcome, syntax.exception) == ("error", "SyntaxError")
+    assert syntax.message == "SyntaxError: invalid syntax"
+
+
+def test_parse_junit_reads_a_missing_fixture_as_an_error_that_names_the_fixture():
+    item = read_outcomes(JUNIT_RED)["tests.test_a::test_fixture"]
+
+    assert item.outcome == "error"
+    assert item.message == "fixture 'xyz' not found"
+
+
+def test_parse_junit_reads_skipped_tests():
+    item = read_outcomes(JUNIT_RED)["tests.test_a::test_skipped"]
+
+    assert (item.outcome, item.exception) == ("skipped", None)
+
+
+def test_parse_junit_reads_nested_testsuites():
+    text = (
+        '<testsuites><testsuite name="a"><testcase classname="c" name="one"/></testsuite>'
+        '<testsuite name="b"><testsuite name="inner"><testcase classname="c" name="two"/></testsuite></testsuite></testsuites>'
+    )
+
+    assert sorted(read_outcomes(text)) == ["c::one", "c::two"]
+
+
+def test_parse_junit_accepts_a_testsuite_as_the_root():
+    text = '<testsuite name="a"><testcase classname="c" name="one"/></testsuite>'
+
+    assert list(read_outcomes(text)) == ["c::one"]
+
+
+def test_parse_junit_an_empty_report_has_no_outcomes():
+    assert evidence.parse_junit("<testsuites><testsuite/></testsuites>") == ()
+
+
+@pytest.mark.parametrize("text", ["<testsuites><testsuite>", "", "not xml", "<html><testcase name='x'/></html>"])
+def test_parse_junit_returns_none_for_broken_or_odd_data(text):
+    assert evidence.parse_junit(text) is None
+
+
+def test_parse_junit_returns_none_when_the_report_is_too_big(monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", len(JUNIT_GREEN) - 1)
+
+    assert evidence.parse_junit(JUNIT_GREEN) is None
+
+
+def test_parse_junit_accepts_exactly_the_limit(monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", len(JUNIT_GREEN))
+
+    assert evidence.parse_junit(JUNIT_GREEN) is not None
+
+
+def test_parse_junit_trims_a_long_message_to_the_limit():
+    text = single_case(f'<failure message="{"x" * LONG_MESSAGE_LENGTH}">tests/t.py:1: AssertionError</failure>')
+
+    item = read_outcomes(text)["tests.t::test_x"]
+
+    assert len(item.message) <= evidence.MESSAGE_LIMIT
+    assert evidence.MESSAGE_LIMIT == 300
+
+
+def test_parse_junit_masks_a_secret_in_the_message():
+    text = single_case(f'<failure message="AssertionError: {FAKE_TOKEN}">tests/t.py:1: AssertionError</failure>')
+
+    item = read_outcomes(text)["tests.t::test_x"]
+
+    assert FAKE_TOKEN not in item.message
+
+
+def test_parse_junit_takes_the_last_exception_line_of_the_text():
+    body = "E   KeyError: 'a'\nE   During handling\nE   ValueError: bad\n\ntests/t.py:3: ValueError"
+    text = single_case(f'<failure message="boom">{body}</failure>')
+
+    assert read_outcomes(text)["tests.t::test_x"].exception == "ValueError"
+
+
+def test_parse_junit_falls_back_to_the_location_line_then_to_the_message():
+    by_location = single_case('<failure message="boom">x\ntests/t.py:7: ZeroDivisionError</failure>')
+    by_message = single_case('<failure message="NameError: name q">no useful line</failure>')
+    nothing = single_case('<failure message="boom">no useful line</failure>')
+
+    assert read_outcomes(by_location)["tests.t::test_x"].exception == "ZeroDivisionError"
+    assert read_outcomes(by_message)["tests.t::test_x"].exception == "NameError"
+    assert read_outcomes(nothing)["tests.t::test_x"].exception is None
+
+
+def test_parse_junit_a_test_id_without_classname_is_the_name():
+    text = single_case('<error message="collection failure">E   SyntaxError: x</error>', 'classname="" name="tests.m"')
+
+    assert list(read_outcomes(text)) == ["tests.m"]
+
+
+def test_parse_junit_a_collection_failure_without_exception_line_keeps_its_message():
+    text = single_case('<error message="collection failure">nothing</error>', 'classname="" name="tests.m"')
+
+    assert read_outcomes(text)["tests.m"].message == "collection failure"
+
+
+def test_parse_junit_a_failure_without_message_has_an_empty_message():
+    text = single_case("<failure>tests/t.py:1: AssertionError</failure>")
+
+    item = read_outcomes(text)["tests.t::test_x"]
+
+    assert (item.exception, item.message) == ("AssertionError", "")
+
+
+# ---------------------------------------------------------------- classify_red
+
+
+def red_outcome(outcome="failed", exception=None, message=""):
+    return evidence.TestOutcome("t::x", outcome, exception, message)
+
+
+def test_classify_red_assertion_error_is_valid():
+    assert evidence.classify_red(red_outcome(exception="AssertionError")) == "valid"
+
+
+@pytest.mark.parametrize(
+    "exception",
+    ["ImportError", "ModuleNotFoundError", "AttributeError", "NameError", "TypeError", "KeyError", "ZeroDivisionError", None],
+)
+def test_classify_red_other_errors_are_to_confirm(exception):
+    assert evidence.classify_red(red_outcome(outcome="error", exception=exception)) == "to_confirm"
+
+
+@pytest.mark.parametrize("exception", ["SyntaxError", "IndentationError", "TabError"])
+def test_classify_red_syntax_errors_are_invalid(exception):
+    assert evidence.classify_red(red_outcome(outcome="error", exception=exception)) == "invalid"
+
+
+def test_classify_red_a_missing_fixture_is_invalid():
+    item = red_outcome(outcome="error", message="fixture 'xyz' not found")
+
+    assert evidence.classify_red(item) == "invalid"
+
+
+def test_classify_red_skipped_is_invalid_and_passed_is_passed():
+    assert evidence.classify_red(red_outcome(outcome="skipped")) == "invalid"
+    assert evidence.classify_red(red_outcome(outcome="passed")) == "passed"
+
+
+def test_classify_red_a_passed_test_is_passed_even_with_an_odd_exception():
+    assert evidence.classify_red(red_outcome(outcome="passed", exception="SyntaxError")) == "passed"
+
+
+# ---------------------------------------------------------------- red_test_files and documentation
+
+
+def commit_with(files):
+    return git_client.Commit("c" * 40, "test(x): 🔴 y", tuple(files))
+
+
+def test_red_test_files_keeps_only_pytest_modules():
+    files = ["tests/test_x.py", "tests/conftest.py", "tests/fixtures/a.json", "pytest.ini", "src/m.py"]
+
+    assert evidence.red_test_files(commit_with(files)) == ("tests/test_x.py",)
+
+
+def test_red_test_files_accepts_the_suffix_form_and_nothing():
+    assert evidence.red_test_files(commit_with(["pkg/x_test.py"])) == ("pkg/x_test.py",)
+    assert evidence.red_test_files(commit_with([])) == ()
+
+
+def test_red_test_files_ignores_a_module_name_outside_the_test_rules():
+    assert evidence.red_test_files(commit_with(["src/test_helper.py", "tests/helper.py"])) == ()
+
+
+@pytest.mark.parametrize("path", ["README.md", "agents/x.md", "docs/a.txt", "docs/deep/b.png"])
+def test_is_documentation_path_true(path):
+    assert evidence.is_documentation_path(path) is True
+
+
+@pytest.mark.parametrize("path", ["pyproject.toml", "src/docs.py", "mydocs/a.txt", "src/docs/a.txt", "a.mdx"])
+def test_is_documentation_path_false(path):
+    assert evidence.is_documentation_path(path) is False
+
+
+# ---------------------------------------------------------------- run_tests
+
+
+class JunitRunner:
+    """Answers every pytest command writing the given JUnit text where ``--junitxml`` points."""
+
+    def __init__(self, returncode=1, junit=JUNIT_RED, timed_out=False, stdout="", write=True, tools=0):
+        self.returncode = returncode
+        self.junit = junit
+        self.timed_out = timed_out
+        self.stdout = stdout
+        self.write = write
+        self.tools = tools
+        self.calls = []
+
+    def __call__(self, args, *, cwd, timeout_s, stdin=None, env=None, on_start=None, kill_grace_s=0):
+        self.calls.append({"args": list(args), "cwd": cwd, "env": env, "timeout_s": timeout_s})
+        if "-c" in args:
+            return outcome(self.tools)
+        for argument in args:
+            if argument.startswith("--junitxml=") and self.write:
+                Path(argument.split("=", 1)[1]).write_text(self.junit, encoding="utf-8")
+        return outcome(self.returncode, stdout=self.stdout, timed_out=self.timed_out)
+
+    def pytest_calls(self):
+        return [call for call in self.calls if "-c" not in call["args"]]
+
+
+@pytest.fixture
+def worktree_files(monkeypatch, tmp_path):
+    """Fake worktree that contains the given files; yields the list of ``(sha, path)`` it created."""
+    state = {"files": [], "created": []}
+
+    @contextlib.contextmanager
+    def worktree(root, sha):
+        path = tmp_path / f"w{len(state['created'])}" / "wt"
+        path.mkdir(parents=True)
+        for name in state["files"]:
+            target = path / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("", encoding="utf-8")
+        state["created"].append((sha, str(path)))
+        yield str(path)
+
+    monkeypatch.setattr(git_client, "temporary_worktree", worktree)
+    return state
+
+
+def run(root, runner, files=("tests/test_a.py",)):
+    return evidence.run_tests(str(root), HEAD_SHA, tuple(files), TIMEOUT_S, runner)
+
+
+def test_run_tests_builds_the_isolated_command(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py", "tests/test_b.py"]
+    runner = JunitRunner()
+
+    run(python_root, runner, ["tests/test_a.py", "tests/test_b.py"])
+
+    call = runner.pytest_calls()[0]
+    args = call["args"]
+    sha, worktree = worktree_files["created"][0]
+    assert sha == HEAD_SHA
+    assert args[1:3] == ["-m", "pytest"]
+    assert "-p" in args and "no:cacheprovider" in args
+    assert "--continue-on-collection-errors" in args
+    junit = [argument for argument in args if argument.startswith("--junitxml=")][0].split("=", 1)[1]
+    assert not junit.startswith(worktree + os.sep)
+    assert os.path.dirname(junit) == os.path.dirname(worktree)
+    assert args[args.index("--") + 1:] == ["tests/test_a.py", "tests/test_b.py"]
+    assert call["cwd"] == worktree
+    assert call["timeout_s"] == TIMEOUT_S
+    assert not set(call["env"]) & set(protect_secrets.SENSITIVE_VARIABLE_NAMES)
+    assert worktree in call["env"]["PYTHONPATH"]
+
+
+def test_run_tests_uses_the_project_interpreter(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+    runner = JunitRunner()
+
+    run(python_root, runner)
+
+    assert runner.pytest_calls()[0]["args"][0] == evidence.python_interpreter(str(python_root))
+
+
+def test_run_tests_leaves_out_a_file_that_does_not_exist_in_the_worktree(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+    runner = JunitRunner()
+
+    run(python_root, runner, ["tests/test_a.py", "tests/test_gone.py"])
+
+    args = runner.pytest_calls()[0]["args"]
+    assert args[args.index("--") + 1:] == ["tests/test_a.py"]
+
+
+def test_run_tests_leaves_out_a_directory_with_a_test_name(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_dir/x.txt", "tests/test_a.py"]
+    runner = JunitRunner()
+
+    run(python_root, runner, ["tests/test_dir", "tests/test_a.py"])
+
+    args = runner.pytest_calls()[0]["args"]
+    assert args[args.index("--") + 1:] == ["tests/test_a.py"]
+
+
+def test_run_tests_without_existing_files_is_no_tests_and_never_launches_pytest(python_root, worktree_files):
+    runner = JunitRunner()
+
+    result = run(python_root, runner, ["tests/test_gone.py"])
+
+    assert result == evidence.TestRun("no_tests", None, ())
+    assert runner.calls == []
+
+
+def test_run_tests_without_files_is_no_tests_without_a_worktree(python_root, worktree_files):
+    runner = JunitRunner()
+
+    result = run(python_root, runner, [])
+
+    assert result.status == "no_tests"
+    assert worktree_files["created"] == []
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_run_tests_exit_zero_or_one_with_a_readable_report_is_measured(python_root, worktree_files, returncode):
+    worktree_files["files"] = ["tests/test_a.py"]
+    runner = JunitRunner(returncode=returncode, junit=JUNIT_GREEN)
+
+    result = run(python_root, runner)
+
+    assert result.status == "measured"
+    assert result.reason is None
+    assert [item.test_id for item in result.outcomes] == ["tests.test_g::test_one", "tests.test_g::test_two"]
+
+
+def test_run_tests_exit_five_is_no_tests(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+
+    result = run(python_root, JunitRunner(returncode=5, write=False))
+
+    assert result == evidence.TestRun("no_tests", None, ())
+
+
+def test_run_tests_another_exit_code_is_not_measured_with_an_excerpt(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+
+    result = run(python_root, JunitRunner(returncode=4, stdout="usage error " + FAKE_TOKEN, write=False))
+
+    assert result.status == "not_measured"
+    assert result.reason.startswith("pytest terminó con el código 4: usage error")
+    assert FAKE_TOKEN not in result.reason
+    assert result.outcomes == ()
+
+
+def test_run_tests_a_timeout_is_not_measured(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+
+    result = run(python_root, JunitRunner(returncode=-9, timed_out=True, write=False))
+
+    assert result == evidence.TestRun("not_measured", evidence.TIMEOUT_REASON, ())
+
+
+@pytest.mark.parametrize("junit,write", [("<testsuites>", True), ("", False)])
+def test_run_tests_a_missing_or_broken_report_is_not_measured(python_root, worktree_files, junit, write):
+    worktree_files["files"] = ["tests/test_a.py"]
+
+    result = run(python_root, JunitRunner(junit=junit, write=write))
+
+    assert result.status == "not_measured"
+    assert result.reason == evidence.JUNIT_UNREADABLE_REASON
+
+
+# ---------------------------------------------------------------- red_green_evidence
+
+
+def commit_of(sha_char, files=()):
+    return git_client.Commit(sha_char * 40, "x", tuple(files))
+
+
+def pair(green_mode="with_green", later=(), red_files=("tests/test_a.py",)):
+    green_commit = None if green_mode == "no_green" else commit_of("2", ["src/a.py"])
+    return evidence.PhasePair(commit_of("1", red_files), green_commit, tuple(later))
+
+
+def evidence_for(root, runner, pairs):
+    return evidence.red_green_evidence(str(root), pairs, TIMEOUT_S, runner)
+
+
+def test_red_green_evidence_without_pairs_is_measured_and_runs_nothing(python_root, worktree_files):
+    runner = JunitRunner()
+
+    report = evidence_for(python_root, runner, [])
+
+    assert report == evidence.RedGreenReport("measured", None, ())
+    assert runner.calls == []
+
+
+def test_red_green_evidence_not_python_is_not_measured_and_runs_nothing(tmp_path, worktree_files):
+    runner = JunitRunner()
+
+    report = evidence_for(tmp_path, runner, [pair()])
+
+    assert (report.status, report.reason, report.phases) == ("not_measured", evidence.NOT_PYTHON_REASON, ())
+    assert runner.calls == []
+    assert worktree_files["created"] == []
+
+
+def test_red_green_evidence_without_tools_does_not_run_pytest(python_root, worktree_files):
+    runner = JunitRunner(tools=1)
+
+    report = evidence_for(python_root, runner, [pair()])
+
+    assert (report.status, report.reason) == ("not_measured", evidence.TOOLS_MISSING_REASON)
+    assert runner.pytest_calls() == []
+
+
+def test_red_green_evidence_green_followed_only_by_documentation_is_covered_by_head(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+    runner = JunitRunner()
+
+    report = evidence_for(python_root, runner, [pair(later=["README.md", "docs/x.md"])])
+
+    phase = report.phases[0]
+    assert report.status == "measured"
+    assert (phase.red_sha, phase.green_sha) == ("1" * 40, "2" * 40)
+    assert phase.files == ("tests/test_a.py",)
+    assert phase.green_mode == "covered_by_head"
+    assert phase.green_run is None
+    assert phase.red_run.status == "measured"
+    assert len(runner.pytest_calls()) == 1
+
+
+def test_red_green_evidence_green_without_later_files_is_covered_by_head(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+    runner = JunitRunner()
+
+    report = evidence_for(python_root, runner, [pair()])
+
+    assert report.phases[0].green_mode == "covered_by_head"
+    assert len(runner.pytest_calls()) == 1
+
+
+def test_red_green_evidence_a_code_change_after_the_green_runs_the_green(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+    runner = JunitRunner()
+
+    report = evidence_for(python_root, runner, [pair(later=["README.md", "pyproject.toml"])])
+
+    phase = report.phases[0]
+    assert phase.green_mode == "ran"
+    assert phase.green_run.status == "measured"
+    assert [sha for sha, _ in worktree_files["created"]] == ["1" * 40, "2" * 40]
+    first, second = runner.pytest_calls()
+    assert first["args"][first["args"].index("--") + 1:] == second["args"][second["args"].index("--") + 1:]
+
+
+def test_red_green_evidence_without_green_is_no_green(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+    runner = JunitRunner()
+
+    report = evidence_for(python_root, runner, [pair("no_green")])
+
+    phase = report.phases[0]
+    assert (phase.green_mode, phase.green_sha, phase.green_run) == ("no_green", None, None)
+    assert len(runner.pytest_calls()) == 1
+
+
+def test_red_green_evidence_a_red_with_no_test_modules_never_launches_pytest(python_root, worktree_files):
+    runner = JunitRunner()
+
+    report = evidence_for(python_root, runner, [pair(red_files=["tests/conftest.py"])])
+
+    phase = report.phases[0]
+    assert phase.files == ()
+    assert phase.red_run.status == "no_tests"
+    assert runner.pytest_calls() == []
+
+
+def test_red_green_evidence_reports_one_phase_per_pair(python_root, worktree_files):
+    worktree_files["files"] = ["tests/test_a.py"]
+
+    report = evidence_for(python_root, JunitRunner(), [pair(), pair("no_green")])
+
+    assert [phase.green_mode for phase in report.phases] == ["covered_by_head", "no_green"]
