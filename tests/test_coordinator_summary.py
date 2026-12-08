@@ -592,14 +592,21 @@ def test_a_document_of_exactly_the_limit_is_not_cut(monkeypatch):
     assert lines(render())[-1] == summary.CUT_MESSAGE
 
 
-def test_the_cut_keeps_whole_lines_up_to_the_limit_and_stops_at_the_first_that_does_not_fit(monkeypatch):
+@pytest.mark.parametrize("marker", ["- SHA base:", "## Qué se pidió"])
+def test_the_cut_keeps_whole_lines_up_to_the_limit_and_stops_at_the_first_that_does_not_fit(monkeypatch, marker):
     full = lines(render())
-    count = next(index for index, line in enumerate(full) if line.startswith("- SHA base:"))
+    count = next(index for index, line in enumerate(full) if line.startswith(marker)) - (marker == "## Qué se pidió")
     tight = len("\n".join(full[:count] + [summary.CUT_MESSAGE]))
 
-    for slack in (0, 5):
+    for slack in (0, 5) if marker.startswith("-") else (0,):
         monkeypatch.setattr(summary, "SUMMARY_LIMIT", tight + slack)
         assert lines(render()) == full[:count] + [summary.CUT_MESSAGE]
+
+
+def test_the_messages_for_a_person_are_in_spanish():
+    assert summary.CUT_MESSAGE == "(Resumen recortado: superó el tamaño máximo.)"
+    assert summary.OUTSIDE_FOLDER_MESSAGE.format(path="p") == "No se escribió p: la carpeta no es la esperada (¿hay un enlace simbólico?)."
+    assert summary.WRITE_FAILED_MESSAGE.format(path="p") == "No se pudo escribir p."
 
 
 @pytest.mark.parametrize("value", [ending(), summary.SummaryFiles(None, None, ())])
