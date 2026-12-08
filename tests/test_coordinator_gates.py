@@ -1262,3 +1262,11 @@ def test_plan_gate_is_recorded_as_not_passed_when_it_returns_or_fails(outcome):
 
     assert trace.calls[0]["passed"] is False
     assert trace.calls[0]["name"] == gates.GATE_PLAN
+
+
+def test_plan_gate_literal_contract():
+    assert gates.GATE_PLAN == "plan"
+    assert gates.PLAN_CHECKED == "forma, esquema, id, rama y bloqueos del plan"
+    assert gates.PLAN_BLOCKED_MESSAGE == "El plan declara bloqueos: {blockers}"
+    assert plan_gate(errors=("mal",)).checked == "forma, esquema, id, rama y bloqueos del plan"
+    assert plan_gate(blockers=("falta",)).reasons == ("El plan declara bloqueos: falta",)

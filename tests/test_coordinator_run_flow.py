@@ -541,3 +541,56 @@ def ending_of(result, reason=None):
 )
 def test_exit_code(result, reason, problems, expected):
     assert run_flow.exit_code(make_outcome(ending_of(result, reason), problems)) == expected
+
+
+# ---------------------------------------------------------------- literal contract and details
+
+
+def test_the_messages_a_person_reads_are_in_spanish():
+    assert run_flow.JOB_START_FAILED_MESSAGE == "No se pudo crear el trabajo con board.py."
+    assert run_flow.SETUP_FAILED_MESSAGE == "No se pudo preparar el control de la corrida: {detail}"
+    assert run_flow.FLOW_ERROR_MESSAGE == "{kind}: {detail}"
+
+
+def test_the_date_of_the_plan_name_has_the_form_year_month_day():
+    assert run_flow.DATE_FORMAT == "%Y%m%d"
+    assert run_flow.FlowTools(None, None, None, None, None, None).today is run_flow.default_today
+
+
+def test_a_long_error_is_cut_to_the_limit_in_the_detail(tmp_path):
+    flow = Flow(tmp_path)
+    flow.cycle_error = RuntimeError("x" * 1000)
+
+    flow.run()
+
+    detail = flow.close_ending().detail[0]
+    assert "x" * run_flow.ERROR_LIMIT in detail
+    assert "x" * (run_flow.ERROR_LIMIT + 1) not in detail
+
+
+def test_a_long_begin_error_is_cut_to_the_limit_in_the_detail(tmp_path):
+    flow = Flow(tmp_path)
+    flow.control.begin_error = run_control.RunControlError("y" * 1000)
+
+    flow.run()
+
+    detail = flow.close_ending().detail[0]
+    assert detail.startswith("No se pudo preparar el control de la corrida: ")
+    assert "y" * run_flow.ERROR_LIMIT in detail
+    assert "y" * (run_flow.ERROR_LIMIT + 1) not in detail
+
+
+def test_a_failing_job_start_says_what_failed(tmp_path):
+    flow = Flow(tmp_path)
+    flow.board.errors["job_start"] = board_error("job-start")
+
+    flow.run()
+
+    assert flow.close_ending().detail == (run_flow.JOB_START_FAILED_MESSAGE,)
+
+
+def test_the_conducted_result_is_frozen():
+    conducted = run_flow._Conducted(ending_of(summary.RESULT_NOT_ACCEPTED), ())
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        conducted.verification = ("x",)

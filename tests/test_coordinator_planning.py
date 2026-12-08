@@ -1,5 +1,6 @@
 """Unit tests for ``coordinator/planning.py``: reading the plan, its digest and the planning phase."""
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -705,3 +706,112 @@ def test_planning_a_spending_stop_in_the_planner_is_not_accepted_with_that_reaso
     assert outcome.ending.reason == spending.STOP_BUDGET
     assert outcome.ending.head_sha == BASE_SHA
     assert phase.board.named("job_start") == []
+
+
+# ---------------------------------------------------------------- literal contract and details
+
+
+def test_the_messages_a_person_reads_are_in_spanish():
+    assert planning.MISSING_PLAN_MESSAGE == "El plan {path} no existe: el planner no lo escribió."
+    assert planning.NOT_REGULAR_PLAN_MESSAGE == (
+        "El plan {path} no es un archivo regular (puede ser un enlace o una carpeta)."
+    )
+    assert planning.PLAN_TOO_BIG_MESSAGE == "El plan {path} pesa más de {limit} bytes."
+    assert planning.NOT_REWRITTEN_MESSAGE == (
+        "El planner no escribió el plan: {path} es el mismo archivo que había antes."
+    )
+    assert planning.SCHEMA_UNAVAILABLE_MESSAGE == (
+        "No se pudo validar el plan: esquema no disponible ({detail})."
+    )
+    assert planning.ID_MISMATCH_MESSAGE == "El id del plan es '{found}' y el del pedido es '{expected}'."
+    assert planning.BRANCH_MISMATCH_MESSAGE == "La rama del plan es '{found}' y la del pedido es '{expected}'."
+    assert planning.PLAN_PATH_FAILED_MESSAGE == "No se pudo pedir a board.py la ruta del plan."
+    assert planning.JOB_START_FAILED_MESSAGE == "No se pudo registrar el plan y la etapa con board.py."
+    assert planning.PLANNER_UNUSABLE_MESSAGE == "El planner no entregó una respuesta usable: {detail}"
+    assert planning.EXPLORER_UNUSABLE_MESSAGE == "El explorer no entregó una respuesta usable: {detail}"
+    assert planning.STAGE_SPEC_FORMAT == "{number}|{name}"
+
+
+def test_the_agents_are_the_explorer_and_the_planner():
+    assert (planning.EXPLORER_AGENT, planning.PLANNER_AGENT) == ("explorer", "planner")
+
+
+def test_read_plan_cuts_the_value_of_the_id_it_quotes(tmp_path):
+    reading = read(write_plan(tmp_path, plan_data(id="a" * 500)))
+
+    joined = " | ".join(reading.errors)
+    assert "a" * planning.VALUE_LIMIT in joined
+    assert "a" * (planning.VALUE_LIMIT + 1) not in joined
+
+
+def test_the_plan_dataclasses_are_frozen(tmp_path):
+    reading = read(write_plan(tmp_path))
+    outcome = planning.PlanningOutcome(reading.plan, "/p", None)
+    phase = planning._Phase(make_request(), BASE_SHA, None)
+
+    for item, field in ((reading.plan, "tdd"), (reading, "errors"), (outcome, "plan"), (phase, "base_sha")):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(item, field, None)
+
+
+def test_the_planning_gate_of_an_invalid_plan_counts_the_errors_and_traces_them(tmp_path):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, None), ("plan", writes_plan(id="x")), ("plan", writes_plan(id="x"))])
+
+    phase.run()
+
+    plan_gates = [item for item in phase.trace.gates if item["name"] == "plan"]
+    assert [item["passed"] for item in plan_gates] == [False, False]
+    assert plan_gates[0]["data"]["errors"] == 1
+    assert plan_gates[0]["data"]["files"] == 0
+
+
+def test_the_planning_gate_of_a_valid_plan_carries_its_figures(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+
+    phase.run()
+
+    assert [item["data"] for item in phase.trace.gates if item["name"] == "plan"] == [
+        {"errors": 0, "blockers": 0, "tdd": True, "critical": False, "files": 2}
+    ]
+
+
+def test_the_board_failure_details_say_what_failed(tmp_path):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, None)])
+    phase.board.errors["plan_path"] = board_error("plan-path")
+
+    ending = phase.run().ending
+
+    assert ending.detail == (planning.PLAN_PATH_FAILED_MESSAGE,)
+    again = Phase(tmp_path / "otro", happy_steps())
+    again.board.errors["job_start"] = board_error("job-start")
+    assert again.run().ending.detail == (planning.JOB_START_FAILED_MESSAGE,)
+
+
+def test_the_planner_that_gives_nothing_says_why_in_the_detail(tmp_path):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, None), (process_outcome(returncode=127), None)])
+
+    ending = phase.run().ending
+
+    assert ending.detail == (planning.PLANNER_UNUSABLE_MESSAGE.format(detail="binary_missing"),)
+
+
+def test_the_explorer_that_gives_nothing_leaves_a_friction_gate_that_says_why(tmp_path):
+    phase = Phase(tmp_path, [(process_outcome(returncode=127), None), ("plan", writes_plan())])
+
+    phase.run()
+
+    explorer_gate = [item for item in phase.trace.gates if item["name"] == "explorer"][0]
+    assert explorer_gate["passed"] is True
+    assert planning.EXPLORER_UNUSABLE_MESSAGE.format(detail="binary_missing") in explorer_gate["reason"]
+
+
+def test_the_plan_path_is_the_one_in_the_planner_brief_and_the_retry_brief(tmp_path):
+    steps = [(EXPLORER_REPORT, None), ("plan", writes_plan(id="x")), ("plan", writes_plan())]
+    phase = Phase(tmp_path, steps)
+
+    phase.run()
+
+    for index in (1, 2):
+        assert "- Ruta del plan: " + phase.board.plan_file in phase.prompt(index)
+        assert planning.PLAN_SCHEMA_PATH in phase.prompt(index)
+        assert planning.SCHEMA_CHECK_PATH in phase.prompt(index)
