@@ -270,6 +270,31 @@ def test_push_args_rejects_protected_or_malformed_branches(branch):
         git_client.push_args(PUSH_ROOT, branch)
 
 
+@pytest.mark.parametrize("branch", ["feature/x", "fix/x", "feature/campo-telefono", "fix/LLT-101-arreglo"])
+def test_push_args_accepts_a_working_branch_prefix(branch):
+    args = git_client.push_args(PUSH_ROOT, branch)
+
+    assert args[-1] == f"refs/heads/{branch}:refs/heads/{branch}"
+
+
+@pytest.mark.parametrize("branch", ["campo-telefono", "hotfix/x", "release/x", "features/x", "feature", "fix", "Feature/x"])
+def test_push_args_rejects_a_branch_without_a_working_prefix(branch):
+    with pytest.raises(git_client.GitError) as error:
+        git_client.push_args(PUSH_ROOT, branch)
+
+    assert str(error.value) == git_client.PROTECTED_BRANCH_MESSAGE.format(branch=branch)
+
+
+@pytest.mark.parametrize("branch", ["campo-telefono", "hotfix/x", "release/x"])
+def test_push_branch_does_not_launch_anything_for_a_branch_without_a_working_prefix(branch):
+    runner = review_support.FakeRunner(push_outcome())
+
+    with pytest.raises(git_client.GitError):
+        git_client.push_branch(PUSH_ROOT, branch, 120, runner=runner)
+
+    assert runner.calls == []
+
+
 def test_check_branch_name_accepts_a_protected_name_because_only_its_shape_is_checked():
     git_client.check_branch_name("main")
     git_client.check_branch_name("feature/merge-x")

@@ -125,6 +125,10 @@ class FakeTrace:
         self.phases: List[Tuple[str, Optional[int], Optional[int]]] = []
         self.gates: List[Dict[str, Any]] = []
         self.board_errors: List[board_client.BoardCallError] = []
+        self.totals_calls: List[spending.RunMeter] = []
+
+    def totals(self, meter: spending.RunMeter) -> None:
+        self.totals_calls.append(meter)
 
     def phase(self, name: str, stage: Optional[int] = None, iteration: Optional[int] = None) -> None:
         self.phases.append((name, stage, iteration))
@@ -204,6 +208,9 @@ class FakeBoard:
         self._record("verdict", job_id=job_id, reviewer=reviewer, result=result, confidence=confidence,
                      file=file, reviewed_sha=reviewed_sha, stage=stage)
 
+    def close(self, job_id, result) -> None:
+        self._record("close", job_id=job_id, result=result)
+
     def combine(self, job_id) -> Dict[str, Any]:
         self._record("combine", job_id=job_id)
         if self.combine_queue:
@@ -226,8 +233,11 @@ class FakeGit:
         commit_list: What ``commits`` returns.
         changes: What ``changed_paths`` returns.
         ancestry_result: What ``ancestry`` returns.
-        errors: ``GitError`` to raise by method name (``commits``, ``ancestry``, ``changed_paths`` or ``merges``).
-        calls: ``(method, arguments)`` of ``commits``, ``ancestry``, ``changed_paths`` and ``merges``, in order.
+        commit_sha: What ``commit_file`` returns; the photo moves to it, as a real commit would.
+        errors: ``GitError`` to raise by method name (``commits``, ``ancestry``, ``changed_paths``, ``merges``
+            or ``commit_file``).
+        calls: ``(method, arguments)`` of ``commits``, ``ancestry``, ``changed_paths``, ``merges`` and
+            ``commit_file``, in order.
     """
 
     def __init__(self, current: git_client.RepoSnapshot) -> None:
@@ -238,6 +248,7 @@ class FakeGit:
         self.commit_list: List[git_client.Commit] = []
         self.changes: List[git_client.ChangedPath] = []
         self.ancestry_result = git_client.Ancestry(rewritten=(), merges=())
+        self.commit_sha = "d" * 40
         self.errors: Dict[str, git_client.GitError] = {}
         self.calls: List[Tuple[str, Tuple[Any, ...]]] = []
 
@@ -278,6 +289,53 @@ class FakeGit:
     def merges(self, root: str, before: str, after: str) -> List[str]:
         self._record("merges", root, before, after)
         return list(self.ancestry_result.merges)
+
+    def commit_file(self, root: str, relative_path: str, message: str) -> str:
+        self._record("commit_file", root, relative_path, message)
+        self.move_head(self.commit_sha)
+        return self.commit_sha
+
+
+class PublishRunner:
+    """Process runner double for the closing: ``gh`` calls and every other call (the push) are told apart.
+
+    Attributes:
+        push: Outcome of the push.
+        gh: Outcome of ``gh pr create``.
+        errors: Exception to raise by kind (``push`` or ``gh``).
+        journal: Shared list where ``push`` and ``gh`` are appended in call order, if given.
+        calls: Every call, as ``{"args": [...], **kwargs}``.
+    """
+
+    def __init__(
+        self,
+        push: Optional[process_runner.ProcessOutcome] = None,
+        gh: Optional[process_runner.ProcessOutcome] = None,
+        errors: Optional[Dict[str, BaseException]] = None,
+        journal: Optional[List[str]] = None,
+    ) -> None:
+        self.push = push or process_outcome()
+        self.gh = gh or process_outcome(stdout="https://github.com/owner/repo/pull/12\n")
+        self.errors = errors or {}
+        self.journal = journal
+        self.calls: List[Dict[str, Any]] = []
+
+    def kind(self, args: Sequence[str]) -> str:
+        """Return ``gh`` for a ``gh`` command and ``push`` for anything else."""
+        return "gh" if args and args[0] == "gh" else "push"
+
+    def named(self, kind: str) -> List[Dict[str, Any]]:
+        """Return the calls of one kind."""
+        return [call for call in self.calls if self.kind(call["args"]) == kind]
+
+    def __call__(self, args, **kwargs) -> process_runner.ProcessOutcome:
+        self.calls.append({"args": list(args), **kwargs})
+        kind = self.kind(args)
+        if self.journal is not None:
+            self.journal.append(kind)
+        if kind in self.errors:
+            raise self.errors[kind]
+        return self.gh if kind == "gh" else self.push
 
 
 def green_suite(lines_percent: float = 95.0, diff_percent: Optional[float] = 100.0) -> evidence.SuiteReport:
