@@ -41,6 +41,7 @@ QUERY_MARK = "?"
 EXPECTED_FORMATS = (
     ("seconds", "FORMAT_SECONDS"), ("percent", "FORMAT_PERCENT"), ("error_rate", "FORMAT_FRACTION"),
     ("avg_rejections_per_stage", "FORMAT_DECIMAL"), ("stage", "FORMAT_DECIMAL"),
+    ("usd", "FORMAT_USD"), ("iteration", "FORMAT_DECIMAL"),
 )
 FORMAT_ENTRY = re.compile(r'"([a-z0-9_]+)": (FORMAT_[A-Z]+)')
 NO_DATA_CONSTANT = re.compile(r'const TEXT_NO_DATA = "Sin datos";')
@@ -80,6 +81,15 @@ def seeded_payloads(tmp_path):
     add_event(conn, "resume", 90, JOB, actor="human", detail={"decision": "approve"})
     add_event(conn, "turn_end", 100, JOB)
     add_event(conn, "prompt", 120, JOB, detail={"prompt": "go"})
+    add_event(
+        conn, "agent_run", 130, JOB, stage=1, iteration=1,
+        detail={
+            "agent": "harness:implementer", "model": "m", "error": None, "cost_source": "reported",
+            "usage": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4},
+            "cost_usd": 0.25, "duration_s": 5.0,
+        },
+    )
+    add_event(conn, "run_totals", 140, JOB, detail={"spent_usd": 0.25, "remaining_usd": 4.75, "elapsed_s": 9})
     payloads = (traces_stats.job_stats(conn, JOB, now=at(200)), traces_stats.overall_stats(conn, now=at(200)))
     conn.close()
     return payloads
@@ -327,3 +337,38 @@ def test_the_api_payloads_expose_no_person_wait_or_person_approvals(seeded_paylo
 
     assert keys.isdisjoint({"human_wait_seconds", "human_wait_percent", "human", "harness_seconds"})
     assert all(payload["approvals"] == {"reviewers": 0} for payload in seeded_payloads)
+
+
+COST_SOURCES = ("reported", "estimated", "assumed", "not_started")
+
+
+def test_stats_script_labels_every_cost_source():
+    text = read_stats()
+
+    assert [source for source in COST_SOURCES if f'"{source}":' not in map_block(text, "COST_SOURCE_LABELS")] == []
+
+
+def test_stats_script_reuses_the_shared_usd_formatter_instead_of_redefining_it():
+    text = read_stats()
+    destructured = re.search(r"const \{(.*?)\} = window\.harnessShared;", text, re.DOTALL).group(1)
+
+    assert re.search(r"\bformatUsd\b", destructured) is not None
+    assert re.search(r"function formatUsd\(", text) is None
+    assert 'const FORMAT_USD = "usd";' in text
+    assert "[FORMAT_USD]: formatUsd" in text
+
+
+def test_cost_block_reads_the_agents_of_the_costs_and_the_partial_note_depends_on_final():
+    text = read_stats()
+    body = function_body(text, "paintJob")
+
+    assert "stats.costs.agents" in body
+    assert "TEXT_COST_CHART" in body
+    assert "final" in text and "TEXT_COST_PARTIAL" in text
+    assert re.search(r"\.final\b", text) is not None
+
+
+def test_overall_block_shows_the_accumulated_cost_figures():
+    body = function_body(read_stats(), "paintOverall")
+
+    assert "cost_usd" in body and "avg_job_cost_usd" in body

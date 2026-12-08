@@ -1,0 +1,254 @@
+"""Tests for the cost readers of ``traces_query`` and the cost statistics of ``traces_stats``.
+
+The database is built with ``traces_store`` (local SQLite) and read back through the readers;
+the events mirror what ``coordinator/run_trace.py`` writes (``agent_run`` and ``run_totals``).
+"""
+
+import board
+import pytest
+import traces_query
+import traces_stats
+import traces_store
+from traces_support import add_agent, add_event
+
+JOB = "web"
+OTHER_JOB = "other"
+THIRD_JOB = "third"
+PLANNER = "harness:planner"
+IMPLEMENTER = "harness:implementer"
+SOURCE_REPORTED = "reported"
+SOURCE_ESTIMATED = "estimated"
+USAGE_A = {"input": 10, "output": 20, "cache_read": 30, "cache_write": 40}
+USAGE_B = {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4}
+ROW_KEYS = {
+    "agent", "model", "stage", "iteration", "input_tokens", "output_tokens", "cache_read_tokens",
+    "cache_write_tokens", "cost_usd", "cost_source", "duration_seconds", "error",
+}
+TOTAL_KEYS = {
+    "cost_usd", "remaining_usd", "elapsed_seconds", "agents", "input_tokens", "output_tokens",
+    "cache_read_tokens", "cache_write_tokens", "final",
+}
+
+
+@pytest.fixture
+def conn(tmp_path):
+    (tmp_path / ".harness").mkdir()
+    connection = traces_store.open_store(str(tmp_path))
+    yield connection
+    connection.close()
+
+
+def agent_run(conn, seconds, job=JOB, stage=None, iteration=None, **detail):
+    base = {
+        "agent": IMPLEMENTER, "model": "claude-x", "error": None, "usage": dict(USAGE_A),
+        "cost_usd": 0.25, "cost_source": SOURCE_REPORTED, "duration_s": 12.5,
+    }
+    base.update(detail)
+    add_event(conn, "agent_run", seconds, job, stage=stage, iteration=iteration, detail=base)
+
+
+def run_totals(conn, seconds, job=JOB, **detail):
+    base = {"spent_usd": 0.5, "remaining_usd": 4.5, "elapsed_s": 120, "agents": 2}
+    base.update(detail)
+    add_event(conn, "run_totals", seconds, job, detail=base)
+
+
+def events_of(conn, job=JOB):
+    return traces_query.fetch_job_events(conn, job)
+
+
+def costs_of(conn, job=JOB):
+    events = events_of(conn, job)
+    rows = traces_query.agent_costs(events)
+    return rows, traces_query.run_cost(events, rows)
+
+
+def test_kind_constants_live_in_board():
+    assert board.TRACE_KIND_AGENT_RUN == "agent_run"
+    assert board.TRACE_KIND_RUN_TOTALS == "run_totals"
+
+
+def test_agent_costs_returns_one_row_per_agent_run_in_order(conn):
+    agent_run(conn, 1, stage=0, agent=PLANNER, cost_usd=0.1, duration_s=3.0, usage=USAGE_B)
+    agent_run(conn, 2, stage=1, iteration=2, error="timeout", cost_source=SOURCE_ESTIMATED)
+
+    rows = traces_query.agent_costs(events_of(conn))
+
+    assert [row["agent"] for row in rows] == ["planner", "implementer"]
+    assert set(rows[0]) == ROW_KEYS
+    assert rows[0]["cost_usd"] == 0.1
+    assert rows[0]["duration_seconds"] == 3.0
+    assert rows[0]["input_tokens"] == 1 and rows[0]["cache_write_tokens"] == 4
+    assert rows[0]["stage"] == 0 and rows[0]["iteration"] is None
+    assert rows[1]["stage"] == 1 and rows[1]["iteration"] == 2
+    assert rows[1]["model"] == "claude-x"
+    assert rows[1]["cost_source"] == SOURCE_ESTIMATED
+    assert rows[1]["error"] == "timeout"
+    assert rows[1]["output_tokens"] == 20 and rows[1]["cache_read_tokens"] == 30
+
+
+@pytest.mark.parametrize("bad", [None, -1, True, "0.3", [1]])
+def test_agent_costs_turns_an_invalid_number_into_none(conn, bad):
+    agent_run(conn, 1, cost_usd=bad, duration_s=bad, usage={"input": bad, "output": 2})
+
+    [row] = traces_query.agent_costs(events_of(conn))
+
+    assert row["cost_usd"] is None
+    assert row["duration_seconds"] is None
+    assert row["input_tokens"] is None
+    assert row["output_tokens"] == 2
+    assert row["cache_read_tokens"] is None
+
+
+def test_agent_costs_with_a_usage_that_is_not_an_object_leaves_the_counters_none(conn):
+    agent_run(conn, 1, usage=["x"])
+
+    [row] = traces_query.agent_costs(events_of(conn))
+
+    assert [row[key] for key in ROW_KEYS if key.endswith("_tokens")] == [None] * 4
+
+
+def test_agent_costs_turns_wrong_text_types_into_none(conn):
+    agent_run(conn, 1, agent=7, model=["m"], cost_source=3, error=9)
+
+    [row] = traces_query.agent_costs(events_of(conn))
+
+    assert row["agent"] is None
+    assert row["model"] is None
+    assert row["cost_source"] is None
+    assert row["error"] is None
+
+
+def test_agent_costs_ignores_other_kinds_and_other_jobs(conn):
+    agent_run(conn, 1, job=OTHER_JOB)
+    add_event(conn, "phase", 2, JOB, detail={"phase": "x"})
+    agent_run(conn, 3, agent=PLANNER)
+
+    rows, _ = costs_of(conn)
+
+    assert [row["agent"] for row in rows] == ["planner"]
+
+
+def test_without_cost_events_there_are_no_rows_and_no_cost(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+
+    rows, total = costs_of(conn)
+
+    assert rows == []
+    assert set(total) == TOTAL_KEYS
+    assert total["cost_usd"] is None
+    assert total["final"] is False
+    assert total["agents"] == 0
+
+
+def test_run_totals_gives_the_final_cost_and_the_tokens_are_the_row_sums(conn):
+    agent_run(conn, 1, cost_usd=0.2, usage=USAGE_A)
+    agent_run(conn, 2, cost_usd=0.28, usage=USAGE_B)
+    run_totals(conn, 3)
+
+    _, total = costs_of(conn)
+
+    assert total["cost_usd"] == 0.5
+    assert total["remaining_usd"] == 4.5
+    assert total["elapsed_seconds"] == 120
+    assert total["final"] is True
+    assert total["agents"] == 2
+    assert total["input_tokens"] == 11 and total["output_tokens"] == 22
+    assert total["cache_read_tokens"] == 33 and total["cache_write_tokens"] == 44
+
+
+def test_the_last_run_totals_wins(conn):
+    agent_run(conn, 1)
+    run_totals(conn, 2, spent_usd=0.5)
+    run_totals(conn, 3, spent_usd=0.75)
+
+    _, total = costs_of(conn)
+
+    assert total["cost_usd"] == 0.75
+
+
+def test_an_invalid_run_totals_falls_back_to_the_sum_of_the_rows(conn):
+    agent_run(conn, 1, cost_usd=0.2)
+    agent_run(conn, 2, cost_usd=0.3)
+    run_totals(conn, 3, spent_usd=-1, remaining_usd="x", elapsed_s=None)
+
+    _, total = costs_of(conn)
+
+    assert total["cost_usd"] == pytest.approx(0.5)
+    assert total["final"] is False
+    assert total["remaining_usd"] is None
+    assert total["elapsed_seconds"] is None
+
+
+def test_without_run_totals_the_cost_is_the_partial_sum(conn):
+    agent_run(conn, 1, cost_usd=0.2)
+    agent_run(conn, 2, cost_usd=None)
+
+    _, total = costs_of(conn)
+
+    assert total["cost_usd"] == 0.2
+    assert total["final"] is False
+    assert total["agents"] == 2
+
+
+def test_only_run_totals_without_rows_still_reports_the_final_cost(conn):
+    run_totals(conn, 1, spent_usd=0.4)
+
+    _, total = costs_of(conn)
+
+    assert total["cost_usd"] == 0.4
+    assert total["final"] is True
+    assert total["input_tokens"] == 0
+
+
+def test_list_jobs_carries_the_cost_of_each_job(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+    add_event(conn, "job_start", 0, OTHER_JOB, detail={"title": "T"})
+    agent_run(conn, 1, cost_usd=0.3)
+    add_agent(conn, "x", "implementer", 1, 2, OTHER_JOB)
+
+    jobs = {job["job_id"]: job for job in traces_query.list_jobs(conn)}
+
+    assert jobs[JOB]["cost_usd"] == 0.3
+    assert jobs[OTHER_JOB]["cost_usd"] is None
+
+
+def test_job_stats_carries_the_cost_rows_and_the_total(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+    agent_run(conn, 1, stage=1, cost_usd=0.2)
+    run_totals(conn, 2, spent_usd=0.25)
+
+    stats = traces_stats.job_stats(conn, JOB)
+
+    assert [row["cost_usd"] for row in stats["costs"]["agents"]] == [0.2]
+    assert stats["costs"]["total"]["cost_usd"] == 0.25
+    assert stats["costs"]["total"]["final"] is True
+
+
+def test_job_stats_without_cost_events_has_empty_costs(conn):
+    stats = traces_stats.job_stats(conn, JOB)
+
+    assert stats["costs"]["agents"] == []
+    assert stats["costs"]["total"]["cost_usd"] is None
+
+
+def test_overall_stats_sums_the_cost_of_the_jobs_that_have_one(conn):
+    for job, spent in ((JOB, 0.5), (OTHER_JOB, 1.0)):
+        add_event(conn, "job_start", 0, job, detail={"title": "T"})
+        agent_run(conn, 1, job=job, cost_usd=spent)
+        run_totals(conn, 2, job=job, spent_usd=spent)
+    add_event(conn, "job_start", 0, THIRD_JOB, detail={"title": "T"})
+
+    stats = traces_stats.overall_stats(conn)
+
+    assert stats["cost_usd"] == 1.5
+    assert stats["avg_job_cost_usd"] == 0.75
+
+
+def test_overall_stats_without_costs_has_none(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+
+    stats = traces_stats.overall_stats(conn)
+
+    assert stats["cost_usd"] is None
+    assert stats["avg_job_cost_usd"] is None

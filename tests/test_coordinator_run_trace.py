@@ -9,6 +9,7 @@ import time
 import pytest
 
 import agent_runner
+import board
 import board_client
 import pricing
 import request
@@ -348,3 +349,8 @@ def test_coordinator_events_do_not_change_the_timeline_or_the_stats(root):
         assert traces_stats.job_stats(conn, JOB, now) == stats_before
     finally:
         conn.close()
+
+
+def test_event_kinds_reuse_the_constants_of_board():
+    assert run_trace.KIND_AGENT_RUN is board.TRACE_KIND_AGENT_RUN
+    assert run_trace.KIND_RUN_TOTALS is board.TRACE_KIND_RUN_TOTALS
