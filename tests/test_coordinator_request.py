@@ -414,3 +414,63 @@ def test_missing_schema_is_an_installation_error(tmp_path, data, monkeypatch):
         request.load_request(file)
 
     assert "ausente.json" in joined(caught.value.errors)
+
+
+# load_request with limits_override (CLI caps, D126)
+
+
+def test_limits_override_replaces_the_given_limit_and_keeps_the_rest(tmp_path, data):
+    file = write(tmp_path / "pedido.json", data)
+
+    loaded = request.load_request(file, limits_override={"budget_usd": 2})
+
+    assert loaded.limits.budget_usd == 2
+    assert loaded.limits.agent_timeout_s == request.DEFAULT_AGENT_TIMEOUT_S
+    assert loaded.limits.total_timeout_s == request.DEFAULT_TOTAL_TIMEOUT_S
+    assert loaded.id == request.parse_request(data).id
+    assert loaded.title == data["title"]
+
+
+def test_limits_override_wins_over_the_limits_of_the_file(tmp_path, data):
+    data["limits"] = {"budget_usd": 9, "agent_timeout_s": 100}
+    file = write(tmp_path / "pedido.json", data)
+
+    loaded = request.load_request(file, limits_override={"budget_usd": 1.5, "total_timeout_s": 500})
+
+    assert (loaded.limits.budget_usd, loaded.limits.agent_timeout_s, loaded.limits.total_timeout_s) == (1.5, 100, 500)
+
+
+def test_limits_override_that_makes_the_agent_timeout_longer_than_the_total_is_rejected(tmp_path, data):
+    file = write(tmp_path / "pedido.json", data)
+
+    with pytest.raises(request.RequestError) as caught:
+        request.load_request(file, limits_override={"agent_timeout_s": 5000, "total_timeout_s": 100})
+
+    assert "agent_timeout_s" in joined(caught.value.errors)
+
+
+@pytest.mark.parametrize("value", [0, float("nan"), -1, float("inf")])
+def test_limits_override_with_an_invalid_number_is_rejected(tmp_path, data, value):
+    file = write(tmp_path / "pedido.json", data)
+
+    with pytest.raises(request.RequestError) as caught:
+        request.load_request(file, limits_override={"budget_usd": value})
+
+    assert "budget_usd" in joined(caught.value.errors)
+
+
+@pytest.mark.parametrize("override", [None, {}])
+def test_no_limits_override_loads_the_request_as_before(tmp_path, data, override):
+    file = write(tmp_path / "pedido.json", data)
+
+    assert request.load_request(file, limits_override=override) == request.parse_request(data)
+
+
+def test_limits_override_does_not_hide_the_errors_of_the_file(tmp_path, data):
+    del data["title"]
+    file = write(tmp_path / "pedido.json", data)
+
+    with pytest.raises(request.RequestError) as caught:
+        request.load_request(file, limits_override={"budget_usd": 2})
+
+    assert "title" in joined(caught.value.errors)
