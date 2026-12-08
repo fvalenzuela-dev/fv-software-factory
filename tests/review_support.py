@@ -226,8 +226,8 @@ class FakeGit:
         commit_list: What ``commits`` returns.
         changes: What ``changed_paths`` returns.
         ancestry_result: What ``ancestry`` returns.
-        errors: ``GitError`` to raise by method name (``commits``, ``ancestry`` or ``changed_paths``).
-        calls: ``(method, arguments)`` of ``commits``, ``ancestry`` and ``changed_paths``, in order.
+        errors: ``GitError`` to raise by method name (``commits``, ``ancestry``, ``changed_paths`` or ``merges``).
+        calls: ``(method, arguments)`` of ``commits``, ``ancestry``, ``changed_paths`` and ``merges``, in order.
     """
 
     def __init__(self, current: git_client.RepoSnapshot) -> None:
@@ -274,6 +274,10 @@ class FakeGit:
     def changed_paths(self, root: str, base: str) -> List[git_client.ChangedPath]:
         self._record("changed_paths", root, base)
         return list(self.changes)
+
+    def merges(self, root: str, before: str, after: str) -> List[str]:
+        self._record("merges", root, before, after)
+        return list(self.ancestry_result.merges)
 
 
 def green_suite(lines_percent: float = 95.0, diff_percent: Optional[float] = 100.0) -> evidence.SuiteReport:
