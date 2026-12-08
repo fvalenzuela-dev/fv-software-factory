@@ -23,6 +23,7 @@ and the main agent has no ``ended_at`` (the orchestrator lane ends with its sess
 """
 
 import json
+import math
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -37,6 +38,14 @@ KIND_REVIEW_START = board.TRACE_KIND_REVIEW_START
 KIND_CLOSE = board.TRACE_KIND_CLOSE
 KIND_JOB_START = board.TRACE_KIND_JOB_START
 KIND_PLAN_PATH = board.TRACE_KIND_PLAN_PATH
+KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
+KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
+USAGE_COLUMNS = (
+    ("input", "input_tokens"),
+    ("output", "output_tokens"),
+    ("cache_read", "cache_read_tokens"),
+    ("cache_write", "cache_write_tokens"),
+)
 IMPLEMENTING_STATUSES = frozenset((board.STATUS_IMPLEMENTING, board.STATUS_RETURNED))
 STATE_RUNNING = "running"
 LANE_AGENT = "agent"
@@ -155,6 +164,100 @@ def bare_agent_type(agent_type: Optional[str]) -> Optional[str]:
     if agent_type is None:
         return None
     return agent_type.rpartition(AGENT_TYPE_SEPARATOR)[2]
+
+
+def _amount(value: Any) -> Optional[float]:
+    """Return ``value`` if it is a finite, non-negative number, else ``None``.
+
+    Cost events are written by another process, so a value of any type may show up. A boolean,
+    a text, a negative, ``NaN`` and an enormous integer are all treated as "not measured".
+    This reader is independent of ``coordinator/spending.py`` on purpose: ``board/`` cannot
+    import ``coordinator/``.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return value if math.isfinite(value) and value >= 0 else None
+    except OverflowError:
+        return None
+
+
+def _text(value: Any) -> Optional[str]:
+    """Return ``value`` when it is a text, else ``None``."""
+    return value if isinstance(value, str) else None
+
+
+def agent_costs(events: Sequence[Row]) -> List[Row]:
+    """Return one cost row per ``agent_run`` event, in event order.
+
+    Args:
+        events: Events of one job (``fetch_job_events``).
+
+    Returns:
+        Rows with ``agent`` (without plugin prefix), ``model``, ``stage``, ``iteration``, the four
+        token counters (``input_tokens``, ``output_tokens``, ``cache_read_tokens``,
+        ``cache_write_tokens``), ``cost_usd``, ``cost_source``, ``duration_seconds`` and ``error``;
+        anything missing or malformed is ``None``.
+    """
+    rows = []
+    for event in events:
+        if event["kind"] != KIND_AGENT_RUN:
+            continue
+        detail = event["detail"]
+        usage = detail.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        agent = _text(detail.get("agent"))
+        row = {
+            "agent": bare_agent_type(agent),
+            "model": _text(detail.get("model")),
+            "stage": event["stage"],
+            "iteration": event["iteration"],
+            "cost_usd": _amount(detail.get("cost_usd")),
+            "cost_source": _text(detail.get("cost_source")),
+            "duration_seconds": _amount(detail.get("duration_s")),
+            "error": _text(detail.get("error")),
+        }
+        for key, column in USAGE_COLUMNS:
+            row[column] = _amount(usage.get(key))
+        rows.append(row)
+    return rows
+
+
+def run_cost(events: Sequence[Row], rows: Sequence[Row]) -> Row:
+    """Return the cost of the whole run.
+
+    The cost is ``spent_usd`` of the last valid ``run_totals`` (``final`` true: the figure of
+    the spending meter); without one, the sum of the rows (``final`` false: the run may still be
+    going). Tokens are always the sum of the rows. With neither rows nor totals ``cost_usd`` is
+    ``None``, never 0.
+
+    Args:
+        events: Events of one job.
+        rows: Result of ``agent_costs`` for the same events.
+
+    Returns:
+        ``cost_usd``, ``remaining_usd``, ``elapsed_seconds``, ``agents``, the four token sums and
+        ``final``.
+    """
+    totals = [event["detail"] for event in events if event["kind"] == KIND_RUN_TOTALS]
+    last = totals[-1] if totals else {}
+    spent = _amount(last.get("spent_usd"))
+    if spent is not None:
+        cost = spent
+    elif rows:
+        cost = sum(row["cost_usd"] or 0 for row in rows)
+    else:
+        cost = None
+    summary = {
+        "cost_usd": cost,
+        "remaining_usd": _amount(last.get("remaining_usd")),
+        "elapsed_seconds": _amount(last.get("elapsed_s")),
+        "agents": len(rows),
+        "final": spent is not None,
+    }
+    for _, column in USAGE_COLUMNS:
+        summary[column] = sum(row[column] or 0 for row in rows)
+    return summary
 
 
 def _is_phantom(agent: Row) -> bool:
@@ -362,6 +465,7 @@ def job_summary(conn: sqlite3.Connection, job_id: str, now: str) -> Row:
         "duration_seconds": span["duration_seconds"],
         "tokens": sum(consumed_tokens(agent_tokens(agent)) for agent in agents),
         "agent_count": len(agents),
+        "cost_usd": run_cost(events, agent_costs(events))["cost_usd"],
     }
 
 
@@ -375,7 +479,8 @@ def list_jobs(conn: sqlite3.Connection, now: Optional[str] = None) -> List[Row]:
     Returns:
         One dictionary per job with ``job_id``, ``title``, ``branch``, ``status``
         (``running`` or the closing result), ``started_at``, ``ended_at``,
-        ``duration_seconds``, ``tokens`` (consumed, ``None`` counted as 0) and ``agent_count``.
+        ``duration_seconds``, ``tokens`` (consumed, ``None`` counted as 0), ``agent_count`` and
+        ``cost_usd`` (``None`` when the job has no cost events).
     """
     current = now or traces_store.utc_now_iso()
     jobs = [job_summary(conn, row["job_id"], current) for row in query_rows(conn, JOB_IDS_SQL)]

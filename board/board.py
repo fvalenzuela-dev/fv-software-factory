@@ -136,6 +136,8 @@ TRACE_KIND_REVIEW_START = "review_start"
 TRACE_KIND_VERDICT = "verdict"
 TRACE_KIND_CLOSE = "close"
 TRACE_KIND_PLAN_PATH = "plan_path"
+TRACE_KIND_AGENT_RUN = "agent_run"
+TRACE_KIND_RUN_TOTALS = "run_totals"
 
 REASON_MANUAL_REVIEW = "manual_review"
 REASON_LOW_CONFIDENCE = "low_confidence"

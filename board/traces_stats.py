@@ -144,6 +144,7 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
         if event["kind"] == KIND_REVIEW_START:
             rounds[traces_query.round_stage(event)] += 1
     tools, error_rate = _tool_stats(conn, job_id)
+    cost_rows = traces_query.agent_costs(events)
     stats = {
         "job_id": job_id,
         "total_seconds": total,
@@ -159,6 +160,7 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
         "tools": tools,
         "tool_error_rate": error_rate,
         "approvals": {"reviewers": approved},
+        "costs": {"agents": cost_rows, "total": traces_query.run_cost(events, cost_rows)},
     }
     return timeline, stats
 
@@ -177,7 +179,8 @@ def job_stats(conn: sqlite3.Connection, job_id: str, now: Optional[str] = None) 
         ``rejections_by_stage`` (``RECHAZADA`` verdicts),
         ``tools`` (calls, errors, error rate), ``tool_error_rate`` (errors / closed calls;
         running calls do not count) and ``approvals`` (``reviewers`` counts the ``APROBADA`` verdicts of every round, and the old ones keep their
-        batch in the key, so a stage re-reviewed and approved in another batch adds 2).
+        batch in the key, so a stage re-reviewed and approved in another batch adds 2) and
+        ``costs`` (``agents``: one row per coordinator launch; ``total``: the cost of the run).
     """
     return _job_data(conn, job_id, now or traces_store.utc_now_iso())[1]
 
@@ -226,7 +229,8 @@ def overall_stats(conn: sqlite3.Connection, now: Optional[str] = None) -> Row:
         now: ISO 8601 UTC "current time" for what is still running.
 
     Returns:
-        ``job_count``, ``agent_durations`` (count, median and p95 seconds per agent type),
+        ``job_count``, ``cost_usd`` and ``avg_job_cost_usd`` (over the jobs that have a cost;
+        ``None`` if none does), ``agent_durations`` (count, median and p95 seconds per agent type),
         ``avg_tokens_per_job`` (tokens of every agent counted once, over the number of
         jobs), ``avg_rejections_per_stage`` (rejections over the (job, stage) pairs that
         got a verdict) and ``approvals`` (reviewer approvals, counted per old batch, see
@@ -239,8 +243,11 @@ def overall_stats(conn: sqlite3.Connection, now: Optional[str] = None) -> Row:
     lanes = _unique_agent_lanes([timeline for timeline, _ in data])
     all_stats = [stats for _, stats in data]
     stage_entries = [entry for stats in all_stats for entry in stats["rejections_by_stage"]]
+    job_costs = [job["cost_usd"] for job in jobs if job["cost_usd"] is not None]
     return {
         "job_count": len(all_stats),
+        "cost_usd": sum(job_costs) if job_costs else None,
+        "avg_job_cost_usd": sum(job_costs) / len(job_costs) if job_costs else None,
         "agent_durations": _durations_by_type(lanes),
         "avg_tokens_per_job": (
             sum(traces_query.consumed_tokens(lane["tokens"]) for lane in lanes) / len(all_stats)

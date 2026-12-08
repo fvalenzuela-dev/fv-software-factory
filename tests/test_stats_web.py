@@ -41,7 +41,8 @@ QUERY_MARK = "?"
 EXPECTED_FORMATS = (
     ("seconds", "FORMAT_SECONDS"), ("percent", "FORMAT_PERCENT"), ("error_rate", "FORMAT_FRACTION"),
     ("avg_rejections_per_stage", "FORMAT_DECIMAL"), ("stage", "FORMAT_DECIMAL"),
-    ("usd", "FORMAT_USD"), ("iteration", "FORMAT_DECIMAL"),
+    ("usd", "FORMAT_USD"), ("iteration", "FORMAT_DECIMAL"), ("model", "FORMAT_TEXT"),
+    ("cost_source", "FORMAT_TEXT"), ("error", "FORMAT_TEXT"),
 )
 FORMAT_ENTRY = re.compile(r'"([a-z0-9_]+)": (FORMAT_[A-Z]+)')
 NO_DATA_CONSTANT = re.compile(r'const TEXT_NO_DATA = "Sin datos";')

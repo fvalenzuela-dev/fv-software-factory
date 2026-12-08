@@ -100,6 +100,14 @@ def test_agent_costs_turns_an_invalid_number_into_none(conn, bad):
     assert row["cache_read_tokens"] is None
 
 
+def test_agent_costs_turns_an_enormous_integer_into_none(conn):
+    agent_run(conn, 1, cost_usd=10**400)
+
+    [row] = traces_query.agent_costs(events_of(conn))
+
+    assert row["cost_usd"] is None
+
+
 def test_agent_costs_with_a_usage_that_is_not_an_object_leaves_the_counters_none(conn):
     agent_run(conn, 1, usage=["x"])
 

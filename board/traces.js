@@ -78,7 +78,9 @@ const KIND_LABELS = {
   "review_start": "Ronda de revisión iniciada",
   "verdict": "Veredicto",
   "close": "Trabajo cerrado",
-  "plan_path": "Plan registrado"
+  "plan_path": "Plan registrado",
+  "agent_run": "Agente del coordinador terminó",
+  "run_totals": "Totales de la corrida"
 };
 const AGENT_TYPE_LABELS = {
   "orchestrator": "Orquestador",
@@ -112,7 +114,7 @@ const TEXT_RENDER_FAILED = "No se pudo dibujar la cascada con los datos recibido
 const TEXT_NO_JOBS = "Todavía no hay trabajos con trazas.";
 const TEXT_PICK_JOB = "Elija un trabajo de la lista para ver su cascada.";
 const TEXT_NO_LANES = "Este trabajo todavía no tiene agentes registrados.";
-const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes";
+const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes · {cost}";
 const TEXT_JOB_TITLE = "Cascada de {title}";
 const TEXT_GROUP_SESSION = "Sesión principal";
 const TEXT_GROUP_UNASSIGNED = "Sin etapa asignada";
@@ -131,6 +133,9 @@ const TEXT_TOOL_SUMMARY = "{name} · {status} · {duration}";
 const TEXT_TOOL_INPUT = "Entrada";
 const TEXT_TOOL_RESULT = "Resultado";
 const TEXT_NO_VALUE = "—";
+const TEXT_USD = "{value} USD";
+const USD_MIN_DECIMALS = 2;
+const USD_MAX_DECIMALS = 4;
 const TEXT_EVENTS_TITLE = "Últimos eventos";
 const TEXT_EVENT_LINE = "{time} · {kind}{actor}{stage}";
 const TEXT_EVENT_ACTOR = " · {actor}";
@@ -194,6 +199,17 @@ function formatDuration(seconds) {
 /** Formats a token count; the dash stands for a count that was never measured. */
 function formatCount(value) {
   return value === null || value === undefined ? TEXT_NO_VALUE : Number(value).toLocaleString("es");
+}
+
+/** Formats an amount in dollars (2 to 4 decimals, Spanish); the dash stands for an unmeasured cost. */
+function formatUsd(value) {
+  if (value === null || value === undefined) {
+    return TEXT_NO_VALUE;
+  }
+  const amount = Number(value).toLocaleString("es", {
+    minimumFractionDigits: USD_MIN_DECIMALS, maximumFractionDigits: USD_MAX_DECIMALS
+  });
+  return fill(TEXT_USD, { value: amount });
 }
 
 /** Fetches a local API route and returns its JSON, or null when the answer is not usable. */
@@ -410,7 +426,8 @@ function renderSummary(summary) {
     status: label(JOB_STATUS_LABELS, summary.status),
     duration: formatDuration(summary.duration_seconds),
     tokens: formatCount(summary.tokens),
-    agents: summary.agent_count
+    agents: summary.agent_count,
+    cost: formatUsd(summary.cost_usd)
   })));
   tracesElements.summary.appendChild(el("p", "meta", fill(TEXT_SHARED_NOTE, { shared: TEXT_SHARED })));
 }
@@ -532,7 +549,8 @@ function paintJobs(jobs) {
       status: label(JOB_STATUS_LABELS, job.status),
       duration: formatDuration(job.duration_seconds),
       tokens: formatCount(job.tokens),
-      agents: job.agent_count
+      agents: job.agent_count,
+      cost: formatUsd(job.cost_usd)
     })));
     card.addEventListener("click", () => selectJob(job));
     tracesElements.jobs.appendChild(card);
@@ -715,7 +733,7 @@ function initTabs() {
 }
 
 window.harnessShared = {
-  svg, getJson, formatDuration, formatCount, AGENT_TYPE_LABELS, JOB_STATUS_LABELS, TEXT_SHARED,
+  svg, getJson, formatDuration, formatCount, formatUsd, AGENT_TYPE_LABELS, JOB_STATUS_LABELS, TEXT_SHARED,
   EVENT_TAB_SHOWN, API_JOBS, API_JOB_PREFIX, TEXT_NO_TRACES, TEXT_NO_JOBS, TEXT_SHARED_NOTE
 };
 initTabs();
