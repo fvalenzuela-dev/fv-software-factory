@@ -9,7 +9,8 @@ backticks the text has, and it is inserted as a value, never used as a ``str.for
 
 The messages a person reads are in Spanish; identifiers and docstrings are in English.
 
-Briefs: ``explorer_brief``, ``planner_brief``, ``implementer_brief`` (complete and direct path),
+Briefs: ``explorer_brief`` and ``explorer_retry_brief``, ``planner_brief`` and ``planner_fix_brief`` (the
+messages that resume those agents when their report or plan was not readable), ``implementer_brief`` (complete and direct path),
 ``implementer_fix_brief`` (the message that resumes the ``implementer`` after a rejection),
 ``reviewer_brief`` and ``test_reviewer_brief`` (first round, or re-review with a ``ReviewRound``).
 """
@@ -60,6 +61,8 @@ LABEL_UNCOVERED = "Líneas sin cubrir sobre el diff"
 LABEL_SUITE_REASON = "Motivo de la suite no medida"
 LABEL_RED_GREEN = "Evidencia del rojo y del verde"
 LABEL_RED_GREEN_REASON = "Motivo de la evidencia no medida"
+LABEL_EXPLORER_PROBLEMS = "Problemas del informe"
+LABEL_PLAN_ERRORS = "Errores del plan"
 
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 FENCE_CHAR = "`"
@@ -163,7 +166,9 @@ EXPLORER_CLOSING = (
     "Investiga el pedido y responde con las secciones obligatorias {sections}; "
     "si no encontraste nada, dilo en {findings}."
 )
+EXPLORER_RETRY_TITLE = "Reintento del explorer"
 PLANNER_TITLE = "Encargo para el planner"
+PLANNER_FIX_TITLE = "Corrección del plan"
 PLANNER_CLOSING = "Escribe el plan en la ruta indicada y responde solo con una línea: esa ruta."
 IMPLEMENTER_TITLE = "Encargo para el implementer"
 IMPLEMENTER_CLOSING = "Implementa lo pedido y responde con tu reporte de trabajo."
@@ -221,10 +226,9 @@ def data_block(label: str, text: Any, limit: int) -> str:
 
 def _render(title: str, facts: Sequence[Tuple[str, str]], blocks: Sequence[str], closing: str) -> str:
     """Return the brief: title, facts, the data notice (only if there are blocks), blocks and closing."""
-    sections = [
-        TITLE_FORMAT.format(title=title),
-        LINE_BREAK.join(FACT_FORMAT.format(key=key, value=value) for key, value in facts),
-    ]
+    sections = [TITLE_FORMAT.format(title=title)]
+    if facts:
+        sections.append(LINE_BREAK.join(FACT_FORMAT.format(key=key, value=value) for key, value in facts))
     if blocks:
         sections.append(DATA_NOTICE)
         sections.extend(blocks)
@@ -303,6 +307,14 @@ def _observations_block(label: str, items: Sequence[Tuple[str, verdicts.Observat
     return [data_block(label, LINE_BREAK.join(lines), OBSERVATIONS_LIMIT)] if lines else []
 
 
+def _list_block(label: str, items: Sequence[str]) -> str:
+    """Return a data block with one bullet per item, each cleaned and trimmed to ``GATE_REASONS_LIMIT``."""
+    lines = LINE_BREAK.join(
+        ITEM_FORMAT.format(text=run_log.clean_text(item, GATE_REASONS_LIMIT)) for item in items
+    )
+    return data_block(label, lines, GATE_REASONS_LIMIT)
+
+
 def _flag(value: bool) -> str:
     """Return ``sí`` or ``no``."""
     return YES if value else NO
@@ -319,6 +331,17 @@ def _diff_check_facts(diff: Dict[str, Any]) -> List[Tuple[str, str]]:
     ]
 
 
+def _explorer_closing() -> str:
+    """Return the closing line of every explorer brief: the sections it must answer with."""
+    references = {
+        heading: SECTION_REFERENCE_FORMAT.format(title=title)
+        for heading, title in verdicts.EXPLORER_SECTION_TITLES.items()
+    }
+    return EXPLORER_CLOSING.format(
+        sections=SECTION_JOINER.join(references.values()), findings=references[verdicts.HEADING_FINDINGS],
+    )
+
+
 def explorer_brief(request: request_module.Request, depth: str = DEPTH_MEDIUM) -> str:
     """Return the brief of the ``explorer``: depth, the request and the sections it must answer with.
 
@@ -329,18 +352,30 @@ def explorer_brief(request: request_module.Request, depth: str = DEPTH_MEDIUM) -
     Returns:
         The brief; the explorer is the first agent, so it has no log.
     """
-    references = {
-        heading: SECTION_REFERENCE_FORMAT.format(title=title)
-        for heading, title in verdicts.EXPLORER_SECTION_TITLES.items()
-    }
+    return _render(EXPLORER_TITLE, [(FACT_DEPTH, depth)], _request_blocks(request), _explorer_closing())
+
+
+def explorer_retry_brief(problems: Sequence[str]) -> str:
+    """Return the message that resumes the ``explorer`` when its report was not readable.
+
+    Args:
+        problems: What was wrong with the report (written by the coordinator), in Spanish.
+
+    Returns:
+        The brief: the problems in a data block and the same closing as ``explorer_brief``.
+    """
     return _render(
-        EXPLORER_TITLE,
-        [(FACT_DEPTH, depth)],
-        _request_blocks(request),
-        EXPLORER_CLOSING.format(
-            sections=SECTION_JOINER.join(references.values()), findings=references[verdicts.HEADING_FINDINGS],
-        ),
+        EXPLORER_RETRY_TITLE, [], [_list_block(LABEL_EXPLORER_PROBLEMS, problems)], _explorer_closing()
     )
+
+
+def _plan_path_facts(plan_path: str, schema_path: str, validator_path: str) -> List[Tuple[str, str]]:
+    """Return the facts with the three paths the ``planner`` needs."""
+    return [
+        (FACT_PLAN_PATH, plan_path),
+        (FACT_SCHEMA_PATH, schema_path),
+        (FACT_VALIDATOR_PATH, validator_path),
+    ]
 
 
 def planner_brief(
@@ -364,12 +399,7 @@ def planner_brief(
     Returns:
         The brief; without findings it says the planner must investigate by itself.
     """
-    facts = [
-        (FACT_BRANCH, request.branch),
-        (FACT_PLAN_PATH, plan_path),
-        (FACT_SCHEMA_PATH, schema_path),
-        (FACT_VALIDATOR_PATH, validator_path),
-    ]
+    facts = [(FACT_BRANCH, request.branch)] + _plan_path_facts(plan_path, schema_path, validator_path)
     blocks = _request_and_criteria_blocks(request)
     closing = PLANNER_CLOSING
     if explorer_text is None:
@@ -378,6 +408,22 @@ def planner_brief(
         blocks.append(data_block(LABEL_FINDINGS, explorer_text, EXPLORER_LIMIT))
     blocks.extend(_log_blocks(log))
     return _render(PLANNER_TITLE, facts, blocks, closing)
+
+
+def planner_fix_brief(plan_path: str, schema_path: str, validator_path: str, errors: Sequence[str]) -> str:
+    """Return the message that resumes the ``planner`` when its plan was not valid.
+
+    Args:
+        plan_path: Absolute path where the plan must be written.
+        schema_path: Absolute path of ``plan.schema.json``.
+        validator_path: Absolute path of ``schema_check.py``.
+        errors: What was wrong with the plan (Spanish; they may quote text of the plan).
+
+    Returns:
+        The brief: the three paths, the errors in a data block and the closing of ``planner_brief``.
+    """
+    facts = _plan_path_facts(plan_path, schema_path, validator_path)
+    return _render(PLANNER_FIX_TITLE, facts, [_list_block(LABEL_PLAN_ERRORS, errors)], PLANNER_CLOSING)
 
 
 def implementer_brief(
@@ -465,10 +511,7 @@ def implementer_fix_brief(
     ] + [(FACT_VERDICT_FILE, path) for path in verdict_paths]
     blocks = _observations_block(LABEL_BLOCKING, blocking) + _observations_block(LABEL_MINOR, minor)
     if gate_reasons:
-        reasons = LINE_BREAK.join(
-            ITEM_FORMAT.format(text=run_log.clean_text(reason, GATE_REASONS_LIMIT)) for reason in gate_reasons
-        )
-        blocks.append(data_block(LABEL_GATE_REASONS, reasons, GATE_REASONS_LIMIT))
+        blocks.append(_list_block(LABEL_GATE_REASONS, gate_reasons))
     blocks.extend(_log_blocks(log))
     return _render(IMPLEMENTER_FIX_TITLE, facts, blocks, IMPLEMENTER_FIX_CLOSING)
 

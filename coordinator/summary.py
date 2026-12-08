@@ -46,6 +46,13 @@ SUMMARY_FILE_TEMPLATE = "{job_id}.md"
 LOCAL_FILE_NAME = "resumen.md"
 PATH_TEMPLATE = SUMMARY_DIR + board.PATH_SEPARATOR + SUMMARY_FILE_TEMPLATE
 RESULT_NOT_ACCEPTED = review_cycle.RESULT_NOT_ACCEPTED
+REASON_PLANNER_FAILED = "planner_failed"
+REASON_PLAN_INVALID = "plan_invalid"
+REASON_PLAN_BLOCKED = "plan_blocked"
+REASON_BOARD_FAILED = "board_failed"
+REASON_SETUP_FAILED = "setup_failed"
+REASON_FLOW_ERROR = "flow_error"
+INTERRUPTED = "interrumpida"
 
 RESULT_ACCEPTED_TEXT = "aceptada"
 RESULT_NOT_ACCEPTED_TEXT = "no aceptada"
@@ -65,6 +72,13 @@ REASON_TEXTS = {
     spending.STOP_BUDGET: "Se superó el tope de gasto de la corrida.",
     spending.STOP_TIME: "Se superó el tope de tiempo de la corrida.",
     run_control.STOP_EXTERNAL: "Una persona cortó la corrida.",
+    REASON_PLANNER_FAILED: "El planner no entregó un resultado usable.",
+    REASON_PLAN_INVALID: "El plan sigue siendo inválido después del reintento.",
+    REASON_PLAN_BLOCKED: "El plan declara bloqueos: la corrida no puede empezar.",
+    REASON_BOARD_FAILED: "No se pudo registrar el trabajo con board.py.",
+    REASON_SETUP_FAILED: "No se pudo preparar el control de la corrida.",
+    REASON_FLOW_ERROR: "La corrida tuvo un error inesperado.",
+    INTERRUPTED: "La corrida se interrumpió desde la terminal.",
 }
 SPENDING_STOPS = (spending.STOP_BUDGET, spending.STOP_TIME)
 
