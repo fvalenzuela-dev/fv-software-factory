@@ -18,6 +18,7 @@ import traces_redact
 import verdicts
 
 CONTROL_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+LINE_BREAK_PATTERN = re.compile("\r\n|[\r\n\u2028\u2029\x0b\x0c\x85]")
 LINE_SEPARATOR_PATTERN = re.compile("[\u2028\u2029]")
 LINE_BREAK = verdicts.LINE_BREAK
 MAX_RENDERED_ENTRIES = 20
@@ -52,9 +53,21 @@ def clean_text(text: Any, limit: int) -> str:
     return traces_redact.redact_text(CONTROL_PATTERN.sub("", unified), limit)
 
 
-def _one_line(text: str) -> str:
-    """Return ``text`` cleaned, trimmed to the entry limit and on a single line."""
-    return WORD_SEPARATOR.join(clean_text(text, ENTRY_LIMIT).split())
+def one_line(text: Any, limit: int) -> str:
+    """Return ``text`` cleaned, trimmed to ``limit`` and on a single line.
+
+    Args:
+        text: Text copied from a person, an agent or git; ``None`` gives an empty string.
+        limit: Maximum number of characters kept (see ``clean_text``).
+
+    Returns:
+        The text with every line break (also ``\\x0b``, ``\\x0c`` and ``\\x85``) and every run of whitespace
+        turned into one space, so it cannot start a line of its own wherever it is written.
+    """
+    if text is None:
+        return ""
+    spaced = LINE_BREAK_PATTERN.sub(WORD_SEPARATOR, str(text))
+    return WORD_SEPARATOR.join(clean_text(spaced, limit).split())
 
 
 @dataclass(frozen=True)
@@ -79,7 +92,7 @@ class RunLog:
 
     def add(self, actor: str, text: str) -> None:
         """Add an entry; both parts are cleaned and kept on one line of at most 300 characters."""
-        self._entries.append(LogEntry(_one_line(actor), _one_line(text)))
+        self._entries.append(LogEntry(one_line(actor, ENTRY_LIMIT), one_line(text, ENTRY_LIMIT)))
 
     def add_gate(self, result: gates.GateResult) -> None:
         """Add the outcome of a gate and its reasons."""

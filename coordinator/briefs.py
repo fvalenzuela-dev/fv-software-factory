@@ -89,8 +89,7 @@ NOT_MEASURED_RUN_FORMAT = "no medida: {reason}"
 GREEN_COVERED_FORMAT = GREEN_PREFIX + FIELD_SEPARATOR + "{text}"
 GREEN_NONE_FORMAT = "🟢 {text}"
 FILES_SEPARATOR = ", "
-LINE_BREAK_PATTERN = re.compile("\r\n|[\r\n\u2028\u2029\x0b\x0c\x85]")
-SINGLE_LINE_JOINER = " "
+ONE_LINE_LIMIT = EVIDENCE_LIMIT
 COMMIT_FORM_FORMAT = (
     "test{scope}: 🔴 revisión {k}: …; feat{scope}: 🟢 revisión {k}: …; refactor{scope}: 🔵 revisión {k}: …"
 )
@@ -183,12 +182,25 @@ TEST_REVIEWER_DIRECT_ERROR = "The test-reviewer brief is only for the complete p
 NO_FINDINGS_MESSAGE = "Sin hallazgos del explorer: investiga lo justo en el código."
 
 
+def fence_length(text: str, minimum: int = MIN_FENCE_LENGTH) -> int:
+    """Return the length of a backtick fence that ``text`` cannot close.
+
+    Args:
+        text: Text to be placed between the fence.
+        minimum: Shortest fence allowed (three for a block, one for inline code).
+
+    Returns:
+        One more than the longest run of backticks in ``text``, and never less than ``minimum``.
+    """
+    longest = max((len(match.group()) for match in BACKTICK_RUN_PATTERN.finditer(text)), default=0)
+    return max(longest + 1, minimum)
+
+
 def _fenced(label: str, body: str) -> str:
     """Return ``body`` (already clean) between a fence longer than any backtick run it contains."""
     if not body.strip():
         return EMPTY_BLOCK_FORMAT.format(label=label, empty=NO_CONTENT)
-    longest = max((len(match.group()) for match in BACKTICK_RUN_PATTERN.finditer(body)), default=0)
-    fence = FENCE_CHAR * max(longest + 1, MIN_FENCE_LENGTH)
+    fence = FENCE_CHAR * fence_length(body)
     return BLOCK_FORMAT.format(label=label, fence=fence, body=body)
 
 
@@ -577,7 +589,7 @@ def _reason_block(label: str, reason: Optional[str]) -> str:
 
 def _one_line(text: Any) -> str:
     """Return ``text`` on a single line: every line break becomes a space, so it cannot forge a line of the block."""
-    return LINE_BREAK_PATTERN.sub(SINGLE_LINE_JOINER, str(text))
+    return run_log.one_line(text, ONE_LINE_LIMIT)
 
 
 def _run_text(run: evidence.TestRun) -> str:
