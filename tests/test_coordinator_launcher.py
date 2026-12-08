@@ -1,0 +1,238 @@
+"""Unit tests for ``coordinator/launcher.py``: fake runner, clock, control and trace."""
+
+import dataclasses
+from pathlib import Path
+
+import pytest
+
+import claude_command
+import launcher
+import pricing
+import request
+import run_control
+import run_log
+import spending
+from review_support import (
+    PID,
+    SESSION_ID,
+    FakeClock,
+    FakeControl,
+    FakeRunner,
+    FakeTrace,
+    claude_output,
+    process_outcome,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+PRICES = ROOT / "tests" / "fixtures" / "prices_valid.json"
+PLUGIN_DIR = "/factory"
+CWD = "/work/repo"
+PROMPT = "--review this\nplease"
+BUDGET = 5.0
+AGENT_TIMEOUT = 600
+TOTAL_TIMEOUT = 3600
+NAME = "reviewer"
+FULL_NAME = "harness:reviewer"
+
+
+class Setup:
+    """Real meter and log around the fake runner, control and trace."""
+
+    def __init__(self, outcome, budget=BUDGET, total=TOTAL_TIMEOUT, elapsed_s=0.0, before=None, error=None, stopped=False):
+        self.clock = FakeClock()
+        limits = request.Limits(budget_usd=budget, agent_timeout_s=AGENT_TIMEOUT, total_timeout_s=total)
+        self.meter = spending.RunMeter(limits, pricing.load_price_table(str(PRICES)), clock=self.clock)
+        self.control = FakeControl(stopped)
+        self.trace = FakeTrace()
+        self.log = run_log.RunLog()
+        self.runner = FakeRunner(outcome, self.clock, elapsed_s, before, error)
+        self.launcher = launcher.Launcher(
+            self.meter, self.control, self.trace, self.log, PLUGIN_DIR, CWD,
+            runner=self.runner, clock=self.clock,
+        )
+
+
+def ok_setup(**kwargs):
+    return Setup(process_outcome(claude_output()), **kwargs)
+
+
+def test_agent_id_prefixes_the_plugin_name():
+    assert launcher.agent_id(NAME) == FULL_NAME
+
+
+def test_launch_happy_path_runs_claude_with_the_allowance_and_registers_everything():
+    setup = ok_setup(elapsed_s=12.5)
+    setup.clock.now = 100.0
+
+    result = setup.launcher.launch(NAME, PROMPT, stage=1, iteration=2)
+
+    expected_args = claude_command.claude_args(FULL_NAME, PLUGIN_DIR, BUDGET, AGENT_TIMEOUT, None, None)
+    call = setup.runner.calls[0]
+    assert call["args"] == expected_args
+    assert call["stdin"] == PROMPT
+    assert call["cwd"] == CWD
+    assert PROMPT not in call["args"]
+    assert result.run.session_id == SESSION_ID
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.stop = "x"
+    assert result.allowance == spending.Allowance(BUDGET, AGENT_TIMEOUT)
+    assert result.stop is None
+    assert result.failure is None
+    assert setup.control.on_start_agents == [FULL_NAME]
+    assert setup.control.started == [(FULL_NAME, PID)]
+    assert setup.control.finished == 1
+    assert setup.meter.charges[-1].cost_usd == 0.1
+    assert setup.trace.agents == [
+        {"run": result.run, "charge": setup.meter.charges[-1], "allowance": result.allowance,
+         "duration_s": 12.5, "stage": 1, "iteration": 2}
+    ]
+    assert [(entry.actor, entry.text) for entry in setup.log.entries] == [(FULL_NAME, "terminó")]
+
+
+def test_launch_without_stage_and_iteration_traces_none():
+    setup = ok_setup()
+
+    setup.launcher.launch(NAME, PROMPT)
+
+    assert setup.trace.agents[0]["stage"] is None
+    assert setup.trace.agents[0]["iteration"] is None
+
+
+def test_launch_with_resume_ends_the_arguments_with_resume_and_the_session():
+    setup = ok_setup()
+
+    setup.launcher.launch(NAME, PROMPT, resume="abc")
+
+    assert setup.runner.calls[0]["args"][-2:] == ["--resume", "abc"]
+
+
+def test_launch_with_an_option_like_resume_fails_without_running_or_charging():
+    setup = ok_setup()
+
+    result = setup.launcher.launch(NAME, PROMPT, resume="-x")
+
+    assert result.run is None
+    assert result.stop is None
+    assert "resume" in result.failure
+    assert setup.runner.calls == []
+    assert setup.meter.charges == ()
+    assert setup.trace.agents == []
+    assert setup.control.finished == 1
+    assert [(entry.actor, entry.text) for entry in setup.log.entries] == [
+        (FULL_NAME, "no se lanzó, argumento inválido: " + result.failure)
+    ]
+
+
+def test_launch_failure_text_is_clean_and_bounded(monkeypatch):
+    hostile = "bad\x00 " * 400
+
+    def reject(*args):
+        raise ValueError(hostile)
+
+    monkeypatch.setattr(claude_command, "claude_args", reject)
+    setup = ok_setup()
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert "\x00" not in result.failure
+    assert result.failure == run_log.clean_text(hostile, 300)
+    assert len(result.failure) < len(hostile)
+
+
+def test_launch_with_a_stop_mark_does_not_run():
+    setup = ok_setup(stopped=True)
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result == launcher.Launch(run=None, allowance=None, stop=run_control.STOP_EXTERNAL, failure=None)
+    assert setup.runner.calls == []
+    assert setup.control.finished == 0
+    assert [(entry.actor, entry.text) for entry in setup.log.entries] == [
+        (FULL_NAME, "no se lanzó: cortada desde fuera")
+    ]
+
+
+def test_launch_with_a_stop_mark_raised_during_the_agent_returns_the_run_and_the_stop():
+    setup = ok_setup()
+    setup.runner.before = lambda: setattr(setup.control, "stopped", True)
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.run.session_id == SESSION_ID
+    assert result.stop == run_control.STOP_EXTERNAL
+    assert len(setup.trace.agents) == 1
+
+
+def test_launch_with_no_budget_left_does_not_run():
+    setup = ok_setup(budget=0.009)
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.run is None
+    assert result.allowance is None
+    assert result.stop == spending.STOP_BUDGET
+    assert setup.runner.calls == []
+    assert [(entry.actor, entry.text) for entry in setup.log.entries] == [
+        (FULL_NAME, "no se lanzó: tope de gasto")
+    ]
+
+
+def test_launch_with_no_time_left_does_not_run():
+    setup = ok_setup(total=10)
+    setup.clock.now = 10.0
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.stop == spending.STOP_TIME
+    assert result.run is None
+    assert setup.runner.calls == []
+
+
+def test_launch_over_the_budget_returns_the_run_and_the_budget_stop():
+    setup = Setup(process_outcome(claude_output(cost=BUDGET + 1)))
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.run is not None
+    assert result.stop == spending.STOP_BUDGET
+    assert len(setup.trace.agents) == 1
+
+
+def test_launch_spending_exactly_the_budget_is_not_a_stop():
+    setup = Setup(process_outcome(claude_output(cost=BUDGET)))
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.run is not None
+    assert result.stop is None
+
+
+def test_launch_budget_stop_wins_over_the_stop_mark():
+    setup = Setup(process_outcome(claude_output(cost=BUDGET + 1)))
+    setup.runner.before = lambda: setattr(setup.control, "stopped", True)
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.stop == spending.STOP_BUDGET
+
+
+def test_launch_calls_agent_finished_even_if_the_runner_raises():
+    setup = Setup(process_outcome(), error=RuntimeError("boom"))
+
+    with pytest.raises(RuntimeError):
+        setup.launcher.launch(NAME, PROMPT)
+
+    assert setup.control.finished == 1
+    assert setup.meter.charges == ()
+    assert setup.trace.agents == []
+
+
+def test_launch_with_a_process_timeout_charges_the_allowance_and_logs_the_error():
+    setup = Setup(process_outcome(stdout="", returncode=124, timed_out=True), elapsed_s=700)
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.run.error == "timeout"
+    assert setup.meter.charges[-1].source == spending.SOURCE_ASSUMED
+    assert setup.meter.charges[-1].cost_usd == BUDGET
+    assert [(entry.actor, entry.text) for entry in setup.log.entries] == [(FULL_NAME, "falló (timeout)")]
