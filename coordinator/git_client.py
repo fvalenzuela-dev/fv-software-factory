@@ -10,12 +10,14 @@ Spanish. A git error is never an approved gate: the caller ends the run as not a
 import contextlib
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import board
+import process_runner
 
 HEADS_PREFIX = "refs/heads/"
 DETACHED_HEAD = "HEAD"
@@ -37,7 +39,20 @@ BRANCH_EXISTS_MESSAGE = "La rama '{branch}' ya existe; una corrida nueva no reut
 MALFORMED_DIFF_MESSAGE = "La salida de git diff no tiene el formato esperado: {detail}."
 MALFORMED_REFS_MESSAGE = "La salida de git for-each-ref no tiene el formato esperado: {detail}."
 PATH_LIST_SEPARATOR = ", "
+LITERAL_PATHSPECS = "--literal-pathspecs"
 COMMIT_ARGUMENTS = ["-c", "commit.gpgsign=false", "commit", "--only"]
+BRANCH_FORBIDDEN_PATTERN = re.compile(r"\.\.|[:*^~?\[\\\s\x00-\x1f\x7f]|@\{")
+OPTION_PREFIX = "-"
+REMOTE_NAME = "origin"
+PUSH_OPTIONS = ("-c", "push.followTags=false", "-c", "protocol.ext.allow=never", "push", "--porcelain", "--no-verify")
+BRANCH_REFSPEC = "{prefix}{branch}:{prefix}{branch}"
+PUSH_ERROR_LIMIT = 300
+INVALID_BRANCH_MESSAGE = "La rama '{branch}' no es un nombre válido para publicar."
+PROTECTED_BRANCH_MESSAGE = "La rama '{branch}' es protegida o no es una rama de trabajo; no se publica."
+PUSH_UNAVAILABLE_MESSAGE = "git no está disponible."
+PUSH_TIMEOUT_MESSAGE = "Se agotó el tiempo del push."
+PUSH_FAILED_MESSAGE = "git push falló (código {code}): {detail}"
+PUSH_NOT_LAUNCHED_MESSAGE = "git push no pudo lanzarse: {detail}"
 WORKTREE_DIR_NAME = "wt"
 WORKTREE_TEMP_PREFIX = "factory-worktree-"
 
@@ -80,6 +95,14 @@ class ChangedPath:
     path: str
     mode: str
     deleted: bool
+
+
+@dataclass(frozen=True)
+class PushResult:
+    """What ``push_branch`` did: whether the branch was published and, if not, why (Spanish, one line)."""
+
+    pushed: bool
+    reason: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -289,10 +312,91 @@ def commit_file(root: str, relative_path: str, message: str) -> str:
 
     Raises:
         GitError: If git cannot add or commit the file (nothing to commit, no identity, an ignored path).
+            When ``commit`` fails after ``add``, the path stays in the index: it is the working branch and
+            the run ends, so it is not removed; a push only publishes commits.
+
+    The path is a literal one (``--literal-pathspecs``): ``[``, ``*`` or ``:(`` are never patterns.
     """
-    _git(root, ["add", "--", relative_path])
-    _git(root, [*COMMIT_ARGUMENTS, f"--message={message}", "--", relative_path])
+    _git(root, [LITERAL_PATHSPECS, "add", "--", relative_path])
+    _git(root, [LITERAL_PATHSPECS, *COMMIT_ARGUMENTS, f"--message={message}", "--", relative_path])
     return _git(root, ["rev-parse", DETACHED_HEAD]).strip()
+
+
+def check_branch_name(branch: str) -> None:
+    """Check the shape of a branch name that goes into a command: no option, no refspec or revision syntax.
+
+    Args:
+        branch: Branch name (a protected one is accepted here: only its shape is checked).
+
+    Raises:
+        GitError: If it is empty, starts with ``-``, or has ``..``, ``:``, ``*``, ``^``, ``~``, ``?``, ``[``,
+            ``\\``, ``@{``, whitespace or a control character.
+    """
+    if not branch or branch.startswith(OPTION_PREFIX) or BRANCH_FORBIDDEN_PATTERN.search(branch):
+        raise GitError(INVALID_BRANCH_MESSAGE.format(branch=branch))
+
+
+def push_args(root: str, branch: str) -> List[str]:
+    """Return the command that publishes ``branch`` to ``origin`` and nothing else (pure; launches nothing).
+
+    The refspec is explicit (``refs/heads/<branch>:refs/heads/<branch>``), so the command never carries
+    ``HEAD``, ``--force``, ``--mirror``, ``--all``, ``--tags`` or ``--delete``. ``protocol.ext.allow=never``
+    stops an ``ext::`` remote from running commands and ``--no-verify`` skips the ``pre-push`` hook.
+
+    Args:
+        root: Repository root.
+        branch: Working branch (``feature/<id>`` or ``fix/<id>``).
+
+    Returns:
+        The argument list for ``process_runner.run_process``.
+
+    Raises:
+        GitError: If the branch is protected, empty or malformed.
+    """
+    check_branch_name(branch)
+    try:
+        board.plan_job_id(branch)
+    except board.BoardError:
+        raise GitError(PROTECTED_BRANCH_MESSAGE.format(branch=branch))
+    refspec = BRANCH_REFSPEC.format(prefix=HEADS_PREFIX, branch=branch)
+    return ["git", "-C", root, *board.GIT_HARDENING_ARGS, *PUSH_OPTIONS, REMOTE_NAME, refspec]
+
+
+def push_branch(
+    root: str, branch: str, timeout_s: float, runner: process_runner.ProcessRunner = process_runner.run_process,
+) -> PushResult:
+    """Publish ``branch`` to ``origin``; the only function here that does not use ``board.run_git``.
+
+    It runs through ``process_runner.run_process`` (no shell, a new session without terminal, the group is
+    killed on timeout) and inherits the environment: nobody reads ``GH_TOKEN`` here.
+
+    Args:
+        root: Repository root.
+        branch: Working branch.
+        timeout_s: Seconds before the push is stopped.
+        runner: Process runner (replaced in tests).
+
+    Returns:
+        ``PushResult(True, None)``, or ``PushResult(False, reason)`` with a one-line masked reason.
+
+    Raises:
+        GitError: If the branch is protected or malformed (nothing is launched).
+    """
+    import run_log  # Imported here: run_log imports gates, which imports this module.
+
+    args = push_args(root, branch)
+    try:
+        outcome = runner(args, cwd=root, timeout_s=timeout_s, env=None)
+    except ValueError as error:
+        return PushResult(False, PUSH_NOT_LAUNCHED_MESSAGE.format(detail=run_log.one_line(error, PUSH_ERROR_LIMIT)))
+    if outcome.timed_out:
+        return PushResult(False, PUSH_TIMEOUT_MESSAGE)
+    if outcome.returncode == process_runner.COMMAND_NOT_FOUND_CODE:
+        return PushResult(False, PUSH_UNAVAILABLE_MESSAGE)
+    if outcome.returncode != 0:
+        detail = run_log.one_line(outcome.stderr, PUSH_ERROR_LIMIT)
+        return PushResult(False, PUSH_FAILED_MESSAGE.format(code=outcome.returncode, detail=detail))
+    return PushResult(True, None)
 
 
 def _discard_worktree(root: str, worktree: str, temp_dir: str) -> None:
