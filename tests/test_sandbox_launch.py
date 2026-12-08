@@ -8,7 +8,7 @@ import json
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -45,7 +45,8 @@ RUN_SCRIPT = "/factory/coordinator/run.py"
 REPORT = "Resultado: aceptada\nRama: feature/humo-directo"
 BUNDLE_BYTES = b"bundle-bytes"
 LATER_NOW = datetime(2026, 12, 5, 10, 30, 16)
-SHA_LENGTH = 40
+PLUGIN_SHA = "a" * 40
+OTHER_REQUEST_SLUG = "otro-pedido"
 
 
 def is_run_script(args: List[str]) -> bool:
@@ -88,6 +89,10 @@ def is_host_fetch(args: List[str]) -> bool:
     return args[:1] == ["git"] and "fetch" in args
 
 
+def is_plugin_sha(args: List[str]) -> bool:
+    return args[:2] == ["git", "-C"] and args[2] == str(experiments.FACTORY_ROOT) and "rev-parse" in args
+
+
 def is_cleanup(args: List[str]) -> bool:
     return is_exec(args) and "rm" in args and "-f" in args
 
@@ -109,6 +114,8 @@ class LaunchRunner(FakeRunner):
         run_stdout: str = REPORT,
         branch_exists: bool = True,
         interrupt: bool = False,
+        on_container_run: Optional[Callable[[], None]] = None,
+        raises: Optional[BaseException] = None,
         **overrides: Any,
     ) -> None:
         def seed(conn: Any) -> None:
@@ -120,6 +127,8 @@ class LaunchRunner(FakeRunner):
         self.run_stdout = run_stdout
         self.branch_exists = branch_exists
         self.interrupt = interrupt
+        self.on_container_run = on_container_run
+        self.raises = raises
 
     def copy_traces(self, destination: Path) -> None:
         """Bring a bundle for ``rama.bundle`` and the seeded traces for anything else."""
@@ -130,9 +139,13 @@ class LaunchRunner(FakeRunner):
 
     def answer_other(self, arguments: List[str]) -> experiments.CommandOutput:
         """Answer the coordinator run and the branch check; leave the rest to the base class."""
+        if is_run(arguments) and self.on_container_run is not None:
+            self.on_container_run()
         if is_run_script(arguments):
             if self.interrupt:
                 raise KeyboardInterrupt
+            if self.raises is not None:
+                raise self.raises
             return experiments.CommandOutput(self.run_code, self.run_stdout, "")
         if is_branch_check(arguments):
             return experiments.CommandOutput(0 if self.branch_exists else 1, "", "")
@@ -142,11 +155,17 @@ class LaunchRunner(FakeRunner):
 class FakeGit:
     """Records the bundle verification and the fetch in the runner log; real git for the rest."""
 
-    def __init__(self, runner: FakeRunner, fail_on: Optional[str] = None) -> None:
+    def __init__(self, runner: FakeRunner, fail_on: Optional[str] = None, plugin_fails: bool = False) -> None:
         self.runner = runner
         self.fail_on = fail_on
+        self.plugin_fails = plugin_fails
 
     def __call__(self, root: str, args: List[str]) -> str:
+        if root == str(experiments.FACTORY_ROOT):
+            self.runner.calls.append(Call(["git", "-C", root, *args], None, None, {}))
+            if self.plugin_fails:
+                raise board.BoardError("simulated git failure")
+            return PLUGIN_SHA + "\n"
         if "bundle" not in args and "fetch" not in args:
             return board.run_git(root, args)
         self.runner.calls.append(Call(["git", *args], None, None, {}))
@@ -334,7 +353,7 @@ def test_the_happy_path_writes_the_result_and_prints_the_notice(tmp_path, projec
     assert result["branch_fetched"] is True
     assert result["rescue"]["status"] == "ok"
     assert result["container_kept"] is False
-    assert len(result["plugin_sha"]) == SHA_LENGTH
+    assert result["plugin_sha"] == PLUGIN_SHA
     traces = run_folder(project) / "traces.db"
     assert result["traces"] == str(traces) and traces.is_file()
     assert result["bundle"] == str(run_folder(project) / "rama.bundle")
@@ -492,3 +511,93 @@ def test_the_harness_folder_of_the_project_is_excluded_from_git(tmp_path, projec
     exclude = (project / ".git" / "info" / "exclude").read_text(encoding="utf-8")
 
     assert ".harness/" in exclude.splitlines()
+
+
+def launch_catching(*args: Any, **kwargs: Any) -> Tuple[Optional[int], Optional[Exception]]:
+    """Run ``launch_main`` and return ``(code, error)``; an escaping exception is the error."""
+    try:
+        return launch_main(*args, **kwargs), None
+    except Exception as error:  # noqa: BLE001 - the test asserts that nothing escapes
+        return None, error
+
+
+def tee_request(runner: FakeRunner) -> Dict[str, Any]:
+    """Return the request document that ``run.py`` received through ``tee``."""
+    return json.loads(runner.matching(is_tee)[0].stdin or "")
+
+
+def test_the_request_is_read_once_and_a_file_that_disappears_changes_nothing(tmp_path, project):
+    path = tmp_path / "pedido.json"
+    runner = LaunchRunner(on_container_run=lambda: path.unlink())
+
+    code, error = launch_catching(tmp_path, project, runner)
+
+    assert error is None
+    assert code == 0
+    assert tee_request(runner) == factory_experiments.DIRECT_REQUEST
+    assert runner.has(is_host_fetch) and runner.has(is_backup)
+
+
+def test_a_request_replaced_by_another_one_after_the_check_is_not_used(tmp_path, project):
+    path = tmp_path / "pedido.json"
+    other = dict(factory_experiments.DIRECT_REQUEST, slug=OTHER_REQUEST_SLUG)
+    runner = LaunchRunner(on_container_run=lambda: path.write_text(json.dumps(other), encoding="utf-8"))
+
+    code, error = launch_catching(tmp_path, project, runner)
+
+    assert error is None
+    assert tee_request(runner) == factory_experiments.DIRECT_REQUEST
+    assert any(f"refs/heads/{BRANCH}:refs/heads/{BRANCH}" in call.args for call in runner.matching(is_host_fetch))
+    assert runner.has(is_stop) and runner.has(is_remove)
+
+
+def test_the_plugin_sha_is_taken_before_the_container_starts(tmp_path, project):
+    runner = LaunchRunner()
+
+    launch_main(tmp_path, project, runner)
+
+    assert runner.find(is_plugin_sha) < runner.find(is_run)
+
+
+def test_the_manual_recovery_command_verifies_the_bundle_and_runs_in_the_project(tmp_path, project, capsys):
+    runner = LaunchRunner()
+
+    launch_main(tmp_path, project, runner, git=FakeGit(runner, fail_on="fetch"))
+
+    out = capsys.readouterr().out
+    assert "git bundle verify" in out
+    assert "transfer.fsckObjects=true" in out
+    assert "carpeta del proyecto" in out
+
+
+def test_a_bundle_that_failed_verification_is_not_offered_for_a_manual_fetch(tmp_path, project, capsys):
+    runner = LaunchRunner()
+
+    launch_main(tmp_path, project, runner, git=FakeGit(runner, fail_on="verify"))
+
+    out = capsys.readouterr().out
+    assert "git fetch" not in out
+    assert BRANCH in out
+
+
+def test_a_folder_inside_a_repo_but_not_its_root_exits_2_without_docker(tmp_path, project, capsys):
+    runner = LaunchRunner()
+    inner = project / "inner"
+    inner.mkdir()
+
+    code = launch_main(tmp_path, inner, runner)
+
+    assert code == launch.EXIT_USAGE
+    assert runner.calls == []
+    assert "raíz" in capsys.readouterr().err
+
+
+def test_an_unexpected_error_in_the_run_exits_5_and_the_finally_still_runs(tmp_path, project):
+    runner = LaunchRunner(raises=RuntimeError("boom"))
+
+    code, error = launch_catching(tmp_path, project, runner)
+
+    assert error is None
+    assert code == launch.EXIT_INFRA
+    assert runner.has(is_host_fetch) and runner.has(is_backup)
+    assert "RuntimeError" in result_json(project)["report"]
