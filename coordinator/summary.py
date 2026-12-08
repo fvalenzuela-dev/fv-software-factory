@@ -137,7 +137,13 @@ class RunEnding:
 
 @dataclass(frozen=True)
 class SummaryFiles:
-    """What ``write_summary`` managed to write: both paths (``None`` if not written) and why not."""
+    """What ``write_summary`` managed to write: both paths (``None`` if not written) and why not.
+
+    Attributes:
+        local: Path of the local copy under ``.harness/trabajos/<id>/``, or ``None`` if it was not written.
+        tracked: Path of ``docs/tareas/<id>.md``, or ``None`` if it was not written.
+        reasons: Why a file was skipped, in Spanish; empty if both were written.
+    """
 
     local: Optional[str]
     tracked: Optional[str]
@@ -302,7 +308,7 @@ def _why_not(ending: RunEnding) -> List[str]:
     return lines + _observation_lines(ending, verdicts.TAG_BLOCKING)
 
 
-def _cost(request: request_module.Request, meter: Any) -> List[str]:
+def _cost(request: request_module.Request, meter: spending.RunMeter) -> List[str]:
     """Return the section of what the run cost: money, time and agents."""
     spent = SPENT_FORMAT.format(spent=meter.spent_usd, budget=request.limits.budget_usd)
     return _heading(HEADING_COST) + [
@@ -334,7 +340,7 @@ def render_summary(
     commits: Optional[Sequence[git_client.Commit]],
     changes: Optional[Sequence[git_client.ChangedPath]],
     verification: Sequence[str],
-    meter: Any,
+    meter: spending.RunMeter,
 ) -> str:
     """Return the Markdown summary of a run.
 
