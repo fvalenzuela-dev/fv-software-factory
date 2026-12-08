@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import board
 import evidence
+import gates
 import request as request_module
 import run_log
 import traces_redact
@@ -42,6 +43,7 @@ PREVIOUS_ANSWER_LIMIT = 6_000
 GATE_REASONS_LIMIT = 2_000
 MISSES_LIMIT = 2_000
 SUITE_REASON_LIMIT = evidence.REASON_EXCERPT_LIMIT
+EVIDENCE_LIMIT = 6_000
 
 LABEL_REQUEST = "Título del pedido"
 LABEL_DESCRIPTION = "Descripción del pedido"
@@ -56,6 +58,8 @@ LABEL_PREVIOUS_ANSWER = "Tu respuesta anterior"
 LABEL_COMBINED = "Observaciones combinadas de todos los revisores"
 LABEL_UNCOVERED = "Líneas sin cubrir sobre el diff"
 LABEL_SUITE_REASON = "Motivo de la suite no medida"
+LABEL_RED_GREEN = "Evidencia del rojo y del verde"
+LABEL_RED_GREEN_REASON = "Motivo de la evidencia no medida"
 
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 FENCE_CHAR = "`"
@@ -74,6 +78,19 @@ GLOBAL_COVERAGE_FORMAT = "{lines} % líneas, {branches} % ramas"
 DIFF_COVERAGE_FORMAT = "{percent} % de {changed} líneas"
 MISS_FORMAT = "{path}: {lines}"
 MISS_LINES_SEPARATOR = ", "
+FIELD_SEPARATOR = " · "
+RED_HEADER_FORMAT = "🔴 {sha}" + FIELD_SEPARATOR + "{files}"
+RED_TEST_FORMAT = ITEM_FORMAT.format(text="{test_id}") + FIELD_SEPARATOR + "{label}" + FIELD_SEPARATOR + "{exception}"
+RED_MESSAGE_FORMAT = FIELD_SEPARATOR + "{message}"
+GREEN_PREFIX = "🟢 {sha}"
+GREEN_RAN_FORMAT = GREEN_PREFIX + FIELD_SEPARATOR + "corrió: {detail}"
+GREEN_COUNTS_FORMAT = "{passed} pasaron, {rest} no"
+NOT_MEASURED_RUN_FORMAT = "no medida: {reason}"
+GREEN_COVERED_FORMAT = GREEN_PREFIX + FIELD_SEPARATOR + "{text}"
+GREEN_NONE_FORMAT = "🟢 {text}"
+FILES_SEPARATOR = ", "
+LINE_BREAK_PATTERN = re.compile("\r\n|[\r\n\u2028\u2029\x0b\x0c\x85]")
+SINGLE_LINE_JOINER = " "
 COMMIT_FORM_FORMAT = (
     "test{scope}: 🔴 revisión {k}: …; feat{scope}: 🟢 revisión {k}: …; refactor{scope}: 🔵 revisión {k}: …"
 )
@@ -108,6 +125,7 @@ FACT_COVERAGE_REFERENCE = "Cobertura global de referencia"
 FACT_SUITE = "Suite en HEAD medida por el coordinador"
 FACT_GLOBAL_COVERAGE = "Cobertura global en HEAD"
 FACT_DIFF_COVERAGE = "Cobertura sobre el diff"
+FACT_RED_GREEN = "Evidencia del rojo y del verde medida por el coordinador"
 FACT_ROUND = "Ronda de corrección"
 FACT_COMMIT_FORM = "Forma de los commits"
 FACT_VERDICT_FILE = "Veredicto completo"
@@ -125,6 +143,17 @@ PATH_COMPLETE_LABEL = request_module.PATH_COMPLETE
 SUITE_GREEN = "verde"
 SUITE_RED = "roja"
 SUITE_NOT_MEASURED = "no medida"
+RED_CLASS_LABELS = {
+    evidence.CLASS_VALID: "válida",
+    evidence.CLASS_TO_CONFIRM: "a confirmar",
+    evidence.CLASS_INVALID: "inválida",
+    evidence.CLASS_PASSED: "pasó",
+}
+NO_EXCEPTION_TYPE = "sin tipo"
+NO_TESTS_TEXT = "sin pruebas que correr"
+NO_PHASES_TEXT = "ningún commit 🔴 de la ronda"
+GREEN_COVERED_TEXT = "lo cubre la suite en HEAD"
+GREEN_NONE_TEXT = "sin verde"
 NO_COVERAGE_REFERENCE = "no hay referencia: mídela una sola vez en la base"
 
 REVIEWER_AGENT = "reviewer"
@@ -541,10 +570,81 @@ def _suite_facts(suite: evidence.SuiteReport) -> List[Tuple[str, str]]:
     return facts
 
 
+def _reason_block(label: str, reason: Optional[str]) -> str:
+    """Return the data block with why something was not measured (it may carry output of pytest or git)."""
+    return data_block(label, reason, SUITE_REASON_LIMIT)
+
+
+def _one_line(text: Any) -> str:
+    """Return ``text`` on a single line: every line break becomes a space, so it cannot forge a line of the block."""
+    return LINE_BREAK_PATTERN.sub(SINGLE_LINE_JOINER, str(text))
+
+
+def _run_text(run: evidence.TestRun) -> str:
+    """Return the text of a run that has no tests listed: nothing to run, or why it was not measured."""
+    if run.status == evidence.STATUS_NOT_MEASURED:
+        return NOT_MEASURED_RUN_FORMAT.format(reason=_one_line(run.reason))
+    return NO_TESTS_TEXT
+
+
+def _red_test_line(outcome: evidence.TestOutcome) -> str:
+    """Return the line of one test of a red commit: id, class, exception and, if any, the message."""
+    line = RED_TEST_FORMAT.format(
+        test_id=_one_line(outcome.test_id),
+        label=RED_CLASS_LABELS[evidence.classify_red(outcome)],
+        exception=_one_line(outcome.exception or NO_EXCEPTION_TYPE),
+    )
+    if outcome.message:
+        line += RED_MESSAGE_FORMAT.format(message=_one_line(outcome.message))
+    return line
+
+
+def _green_line(phase: evidence.PhaseEvidence) -> str:
+    """Return the line of the green commit of a phase, in one of its four forms."""
+    if phase.green_mode == evidence.GREEN_NONE:
+        return GREEN_NONE_FORMAT.format(text=GREEN_NONE_TEXT)
+    sha = (phase.green_sha or "")[: gates.SHORT_SHA_LENGTH]
+    if phase.green_mode == evidence.GREEN_COVERED_BY_HEAD:
+        return GREEN_COVERED_FORMAT.format(sha=sha, text=GREEN_COVERED_TEXT)
+    run = phase.green_run
+    if run is not None and run.status == evidence.STATUS_MEASURED and run.outcomes:
+        passed = sum(1 for outcome in run.outcomes if outcome.outcome == evidence.OUTCOME_PASSED)
+        detail = GREEN_COUNTS_FORMAT.format(passed=passed, rest=len(run.outcomes) - passed)
+    else:
+        detail = _run_text(run) if run is not None else NO_TESTS_TEXT
+    return GREEN_RAN_FORMAT.format(sha=sha, detail=detail)
+
+
+def _phase_lines(phase: evidence.PhaseEvidence) -> List[str]:
+    """Return the lines of one phase: red header, red tests and green line."""
+    header = RED_HEADER_FORMAT.format(sha=phase.red_sha[: gates.SHORT_SHA_LENGTH], files=FILES_SEPARATOR.join(_one_line(path) for path in phase.files))
+    run = phase.red_run
+    if run.status == evidence.STATUS_MEASURED and run.outcomes:
+        body = [_red_test_line(outcome) for outcome in run.outcomes]
+    else:
+        body = [ITEM_FORMAT.format(text=_run_text(run))]
+    return [header, *body, _green_line(phase)]
+
+
+def _red_green_facts(report: evidence.RedGreenReport) -> List[Tuple[str, str]]:
+    """Return the fact of the red/green evidence: ``sí`` if measured, ``no medida`` if not."""
+    if report.status == evidence.STATUS_NOT_MEASURED:
+        return [(FACT_RED_GREEN, SUITE_NOT_MEASURED)]
+    return [(FACT_RED_GREEN, YES)]
+
+
+def _red_green_blocks(report: evidence.RedGreenReport) -> List[str]:
+    """Return the only data block with the evidence (ids and messages are agent text), or the reason."""
+    if report.status == evidence.STATUS_NOT_MEASURED:
+        return [_reason_block(LABEL_RED_GREEN_REASON, report.reason)]
+    lines = [line for phase in report.phases for line in _phase_lines(phase)] or [NO_PHASES_TEXT]
+    return [data_block(LABEL_RED_GREEN, LINE_BREAK.join(lines), EVIDENCE_LIMIT)]
+
+
 def _suite_blocks(suite: evidence.SuiteReport) -> List[str]:
     """Return the data blocks of the suite: why it was not measured (it may carry output of pytest), or the misses."""
     if suite.status == evidence.STATUS_NOT_MEASURED:
-        return [data_block(LABEL_SUITE_REASON, suite.reason, SUITE_REASON_LIMIT)]
+        return [_reason_block(LABEL_SUITE_REASON, suite.reason)]
     return _misses_blocks(suite)
 
 
@@ -573,6 +673,7 @@ def test_reviewer_brief(
     review_round: Optional[ReviewRound] = None,
     agent: str = TEST_REVIEWER_AGENT,
     suite: Optional[evidence.SuiteReport] = None,
+    red_green: Optional[evidence.RedGreenReport] = None,
 ) -> str:
     """Return the brief of the ``test-reviewer`` (complete path only).
 
@@ -591,6 +692,9 @@ def test_reviewer_brief(
         suite: The suite measured by the coordinator at ``HEAD`` (``evidence.measure_suite``), or ``None``
             to leave it to the ``test-reviewer`` as before. Its figures are facts; the uncovered lines
             go into a data block.
+        red_green: The red/green evidence measured by the coordinator (``evidence.red_green_evidence``), or
+            ``None`` to leave it to the ``test-reviewer`` as before. Test ids, messages and reasons come from
+            agent code or git, so they go into a single data block.
 
     Returns:
         The brief.
@@ -609,7 +713,11 @@ def test_reviewer_brief(
     )
     if suite is not None:
         facts.extend(_suite_facts(suite))
+    if red_green is not None:
+        facts.extend(_red_green_facts(red_green))
     blocks = _review_blocks(request, implementer_text, log, review_round)
     if suite is not None:
         blocks.extend(_suite_blocks(suite))
+    if red_green is not None:
+        blocks.extend(_red_green_blocks(red_green))
     return _render(TEST_REVIEWER_TITLE, facts, blocks, REVIEW_CLOSING.format(agent=agent))
