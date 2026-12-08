@@ -94,6 +94,8 @@ El visor del tablero (`board/trace_server.py`) escucha por defecto solo en `127.
 - **Qué no cambia con `all`:** el chequeo de `Host` (solo `127.0.0.1:<P>` o `localhost:<P>`, si no `403`), la lista blanca de rutas (`/traces.db*`, `planes/` y el resto dan `404`), el solo `GET` y la base abierta en solo lectura. Las pruebas de `tests/test_trace_server.py` repiten con `all` los casos que ya había con `loopback`.
 - **Límite del chequeo de `Host`:** protege contra DNS rebinding desde un navegador, pero no contra un cliente que se conecta directo por la red (puede enviar el `Host` que quiera). Por eso `--bind all` nunca se usa en el host: solo dentro del contenedor, con el puerto publicado en `127.0.0.1`, de modo que ninguna otra máquina llega al visor.
 - **Uso:** solo dentro del contenedor del sandbox; en el host se sigue usando `/harness:tablero`, que nunca pasa `--bind all`.
+- **Visor en vivo del lanzador:** `launch.py` arranca este mismo comando dentro del contenedor (`infra_experiments.viewer_command`) y publica el puerto solo en `127.0.0.1`; ver "Lanzador (Fase 3)".
+- **Corridas rescatadas (`--traces`):** `python3 -I -u board/trace_server.py --traces <ruta> --port <P>` sirve **una sola** `traces.db` en solo lectura (en el host, nunca con `--bind all` ni con `--root`: ambos salen con `2`). La ruta se resuelve con `realpath` y debe ser un archivo regular llamado `traces.db`. Sirve la API, `/`, `traces.js` y `stats.js`; `board.json` y los veredictos dan `404`; conserva el chequeo de `Host` y el solo `GET`. `/harness:tablero <run_id>` (`board.py dashboard --run <run_id>`) arma el comando para `.harness/corridas/<run_id>/traces.db`.
 
 ### Cómo correr los experimentos
 
@@ -135,25 +137,43 @@ Qué hace, en orden: `git archive HEAD` del repo de la fábrica a `<salida>/<aaa
 
 ## Lanzador (Fase 3)
 
-`sandbox/launch.py` convierte el recorrido de E13 y E14 en un comando de uso real (primer pedido de la Fase 3, `fase-3-lanzador`; todavía no publica):
+`sandbox/launch.py` convierte el recorrido de E13 y E14 en un comando de uso real (`fase-3-lanzador` y `fase-3-corte-rescate-y-visor`; todavía no publica):
 
 ```bash
 export CLAUDE_CODE_OAUTH_TOKEN=...   # en esta terminal; nunca como argumento
-python3 sandbox/launch.py --repo <proyecto> --request <pedido.json> [--output-dir <carpeta>] [--image <imagen>]
+python3 sandbox/launch.py --repo <proyecto> --request <pedido.json> [--output-dir <carpeta>] [--image <imagen>] [--no-viewer] [--viewer-port <puerto>]
+python3 sandbox/launch.py rescatar <run_id> [--repo <proyecto>] [--output-dir <carpeta>]
 ```
 
 `--repo` vale por defecto la carpeta actual y `--output-dir`, `<repo>/.harness/corridas`. Orden de los pasos:
 
-1. Sin `CLAUDE_CODE_OAUTH_TOKEN`, pedido ilegible o inválido (se lee y decodifica una sola vez; `coordinator/request.py` da todos los motivos y es esa misma versión la que recibe `run.py`), `--repo` que no es la raíz de un repo, repo sin commits o rama del pedido que ya existe en el host: sale con `2` antes de tocar Docker y sin crear carpetas.
-2. Arma `run_id = <id>-<aaaammdd-hhmmss>`, la carpeta `<output-dir>/<run_id>/` y el contenedor `fabrica-<run_id>`; deja `.harness/` en `.git/info/exclude` del proyecto.
+1. Sin `CLAUDE_CODE_OAUTH_TOKEN`, pedido ilegible o inválido (se lee con `schema_check.read_json` una sola vez; `coordinator/request.py` da todos los motivos y es esa misma versión la que recibe `run.py`), `--repo` que no es la raíz de un repo, repo sin commits, rama del pedido que ya existe en el host, **rama actual detrás de su upstream** (según el último `fetch`, sin red: pide `git pull`; sin upstream no revisa), `--viewer-port` fuera de 1024–65535 o **imagen inexistente** (`docker image inspect`; el mensaje trae `docker build -t fabrica-sandbox sandbox/` desde la carpeta de la fábrica, o dice que falta Docker): sale con `2` antes de tocar Docker y sin crear carpetas.
+2. Arma `run_id = <id>-<aaaammdd-hhmmss>`, la carpeta `<output-dir>/<run_id>/` y el contenedor `fabrica-<run_id>`; deja `.harness/` en `.git/info/exclude` del proyecto y escribe `resultado.json` con `status: "running"` (`run_id`, `job_id`, `branch`, `container`, `image`, `plugin_sha`, `viewer_url` y `exit_code: null`), así `rescatar` sabe qué rama y qué contenedor buscar aunque el host se caiga.
 3. Prepara el contenedor con `experiments.prepare_container` (instantánea `git archive HEAD` de la fábrica en `/factory:ro`, cortafuegos, clon desde `/src:ro`). La base es el `HEAD` del host: los cambios sin commitear no viajan. Si falla, sale con `5` y el contenedor queda vivo.
-4. `factory_experiments.run_coordinator` (compartida con E13 y E14): identidad de git, pedido por stdin y `run.py ... --no-publish`. Solo esa llamada lleva `CLAUDE_CODE_OAUTH_TOKEN`, por nombre (`Context.run_with_claude_token`); nunca hay `GH_TOKEN`.
-5. `finally` (fin normal, error inesperado del coordinador —sale con `5`—, timeout del host o `Ctrl-C`): si la rama existe en el clon, crea un bundle dentro del contenedor, lo trae con `docker cp` a `<corrida>/rama.bundle` y en el host corre `git bundle verify` y `git -c transfer.fsckObjects=true fetch <bundle> refs/heads/<rama>:refs/heads/<rama>` con `board.run_git`: la rama se crea sin checkout y sin tocar la rama actual ni el árbol. El bundle viene de un contenedor donde corrieron agentes, así que nunca se confía en él. Después rescata `traces.db` (`rescue_container`, con `close=False` si la rama no volvió).
-6. Escribe `resultado.json` (`run_id`, `job_id`, `branch`, `exit_code`, `run_exit_code`, `stopped_by`, `report` enmascarado, `branch_fetched`, `bundle`, `traces`, `rescue`, `container_kept` y `plugin_sha`, el SHA de la fábrica que se archivó; nunca el entorno ni un token), borra la instantánea si el contenedor se cerró e imprime el aviso en español.
+4. **Visor en vivo** (activo por defecto; `--no-viewer` lo apaga): `docker run` publica `127.0.0.1:<puerto>:<puerto>` (el puerto libre lo elige el lanzador o lo fija `--viewer-port`) y, tras la preparación, arranca dentro el mismo comando de E10 (`--bind all`, como `factory`, sin token) y espera a que responda. La URL `http://127.0.0.1:<puerto>/` se imprime al inicio, queda en `resultado.json` (`viewer_url`) y va en el aviso. Si el visor no arranca, la corrida sigue y el aviso lo dice.
+5. `factory_experiments.run_coordinator` (compartida con E13 y E14): identidad de git, pedido por stdin y `run.py ... --no-publish`. Solo esa llamada lleva `CLAUDE_CODE_OAUTH_TOKEN`, por nombre (`Context.run_with_claude_token`); nunca hay `GH_TOKEN`.
+6. **Cierre** (`finish_run`, un `finally`: fin normal, error inesperado del coordinador —sale con `5`—, timeout del host o `Ctrl-C`; lo comparte `rescatar`):
+   1. **Corte ordenado** si `run.py` no dejó un código (timeout, `Ctrl-C`, error o paso fallido): corre `coordinator/stop.py` dentro del contenedor (como `factory`, sin token) y sondea `test -e <repo>/.harness/trabajos/<id>/pids.json` cada 2 s, con un tope de 120 s, hasta que el coordinador cierra su trabajo (`RunControl.end` borra `pids.json`). Si `stop.py` sale con `3` (no hay corrida) no espera; si falla o vence el tope, rescata igual y lo anota. Un segundo `Ctrl-C` durante la espera la salta; un tercero corta el rescate y deja el contenedor vivo para `rescatar`.
+   2. **Rama:** si la rama existe en el clon, crea un bundle dentro del contenedor, lo trae con `docker cp` a `<corrida>/rama.bundle` y en el host corre `git bundle verify` y `git -c transfer.fsckObjects=true fetch <bundle> refs/heads/<rama>:refs/heads/<rama>` con `board.run_git`: la rama se crea sin checkout y sin tocar la rama actual ni el árbol. El bundle viene de un contenedor donde corrieron agentes, así que nunca se confía en él. Si la rama ya está en el host no se trae; una excepción inesperada no impide el rescate (queda como problema y el contenedor sigue vivo).
+   3. **Rescate** de `traces.db` (`rescue_container`, con `close=False` si la rama no volvió; si la copia ya existe no se vuelve a copiar y solo se cierra el contenedor).
+7. Completa `resultado.json` (`status: "finished"`, `exit_code`, `run_exit_code`, `stopped_by`, `report` enmascarado, `branch_fetched`, `bundle`, `branch_problem`, `traces`, `rescue`, `container_kept`, `stop` con `requested`, `stop_code` y `closed`, `rescued_by` y `plugin_sha`, el SHA de la fábrica que se archivó; nunca el entorno ni un token), borra la instantánea si el contenedor se cerró e imprime el aviso en español. Con el contenedor cerrado el visor en vivo ya no existe: el aviso da `/harness:tablero <run_id>` para la copia rescatada.
 
-Códigos de salida: `0` a `4` son los de `run.py` (`0` aceptada, `1` no aceptada, `2` error del coordinador, `3` cortada, `4` aceptada con problemas al publicar); `2` también es un error de uso antes de Docker; `3` también es el timeout del host o un `Ctrl-C`; `5` es una falla de infraestructura (preparación, la rama no volvió o el rescate falló). En esos casos el contenedor **no** se detiene ni se elimina y el aviso da su nombre. Si la rama existe en el clon pero no volvió, el aviso suma el comando para traerla a mano (con `git bundle verify` y `fetch` con `transfer.fsckObjects`, desde la carpeta del proyecto); si el bundle ya falló la verificación no se propone traerlo, y una falla de preparación o solo del rescate no tiene rama que traer.
+Códigos de salida: `0` a `4` son los de `run.py` (`0` aceptada, `1` no aceptada, `2` error del coordinador, `3` cortada, `4` aceptada con problemas al publicar); `2` también es un error de uso antes de Docker; `3` también es el timeout del host o un `Ctrl-C`; `5` es una falla de infraestructura (preparación, la rama no volvió o el rescate falló). En esos casos el contenedor **no** se detiene ni se elimina y el aviso da su nombre. Si la rama existe en el clon pero no volvió, el aviso propone `python3 sandbox/launch.py rescatar <run_id>`; si el bundle ya falló la verificación no se propone traerlo a mano.
 
-Límites de este pedido: no publica (push, PR y `GH_TOKEN` son del pedido de publicación); un segundo `Ctrl-C` durante el `finally` corta el rescate; el `run.py` interrumpido no cierra su `board.json` (el corte ordenado con `stop.py`, el subcomando `rescatar` y el visor en vivo vienen en pedidos siguientes).
+### `rescatar`
+
+`python3 sandbox/launch.py rescatar <run_id>` recupera una corrida cuyo contenedor quedó vivo o detenido (el host se cayó, falló el rescate o se cortó con un tercer `Ctrl-C`). No necesita `CLAUDE_CODE_OAUTH_TOKEN` porque no corre agentes. Pasos: valida el `run_id` (nombre simple), lee `<corrida>/resultado.json` una sola vez (objeto con `job_id` y `branch`; la rama, sin `feature/` ni `fix/`, debe dar el `job_id` y el `run_id` debe empezar por `<job_id>-`), deriva el contenedor `fabrica-<run_id>` (no lo lee del archivo), lo inspecciona (`2` si no existe) y, si no está `running`, lo inicia con `docker start`: **el cortafuegos no se vuelve a aplicar** porque solo corren `stop.py`, `git bundle` y el respaldo de la base, nunca un agente. Después aplica el mismo cierre que el lanzador (corte ordenado, rama y rescate; lo que ya está hecho se salta) y reescribe `resultado.json` con `rescued_by: "rescatar"`. Códigos: `0` todo recuperado y contenedor cerrado, `2` uso (sin `resultado.json`, `run_id` o rama inválidos, contenedor inexistente) y `5` algo falló (el contenedor queda vivo y se puede repetir).
+
+Para traer una rama a mano (si `rescatar` no sirve), desde la carpeta del proyecto:
+
+```bash
+docker exec -u factory fabrica-<run_id> git -C /workspace/repo bundle create /tmp/rescue/rama.bundle refs/heads/<rama>
+docker cp fabrica-<run_id>:/tmp/rescue/rama.bundle .harness/corridas/<run_id>/rama.bundle
+git bundle verify .harness/corridas/<run_id>/rama.bundle
+git -c transfer.fsckObjects=true fetch .harness/corridas/<run_id>/rama.bundle refs/heads/<rama>:refs/heads/<rama>
+```
+
+Límites: no publica (push, PR y `GH_TOKEN` son del pedido de publicación); el segundo plano y `estado <run_id>` son de un pedido siguiente; `docker start` deja solo `sleep infinity` sin cortafuegos (si `rescatar` lanzara algún día un agente habría que reaplicarlo); un `pids.json` huérfano (el coordinador murió sin cerrar) cuesta el tope de 120 s.
 
 ## Experimentos
 

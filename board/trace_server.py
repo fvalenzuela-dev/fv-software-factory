@@ -11,9 +11,13 @@ SQLite and would expose the whole ``.harness`` folder. This server:
 * serves **only** a whitelist of files: the plugin page ``/``, ``/traces.js``, ``/stats.js``,
   ``/board.json`` and ``/trabajos/<id>/veredictos/<file>.md``. Never ``traces.db*``
   (nor its WAL files), the plans or anything outside ``.harness``;
-* opens the database read-only and never creates it.
+* opens the database read-only and never creates it;
+* with ``--traces <path>`` (host only) serves just one rescued ``traces.db``: the API, the page and its
+  scripts, and nothing from ``.harness`` (``board.json`` and the verdicts are ``404``); it never listens
+  outside loopback.
 
-Run it as ``python3 -I -u trace_server.py --root <project> --port <port>`` (``S-01``).
+Run it as ``python3 -I -u trace_server.py --root <project> --port <port>`` or
+``python3 -I -u trace_server.py --traces <traces.db> --port <port>`` (``S-01``).
 """
 
 import argparse
@@ -62,6 +66,9 @@ METHOD_NOT_ALLOWED_MESSAGE = "Only GET is allowed"
 INTERNAL_ERROR_MESSAGE = "Internal server error"
 BIND_ERROR_MESSAGE = "Cannot listen on {address}:{port}: {detail}"
 UNKNOWN_BIND_MESSAGE = "bind must be one of {modes}, got: {value}"
+INVALID_TRACES_MESSAGE = "--traces must be an existing regular file named {name}, got: {path}"
+TRACES_WITH_ROOT_MESSAGE = "--traces and --root cannot be used together"
+TRACES_WITH_BIND_ALL_MESSAGE = "--traces never listens outside loopback; it cannot be used with --bind all"
 BIND_ALL_WARNING = (
     "warning: listening on " + ALL_INTERFACES_ADDRESS + " (every interface); use --bind all only inside the "
     "sandbox container and publish its port on " + HOST + " of the host; the Host check stops DNS rebinding "
@@ -176,12 +183,12 @@ def _job_file(segments: Segments, harness_dir: str) -> Optional[str]:
     return _safe_file(os.path.join(jobs_root, job_id, subdir, name), jobs_root)
 
 
-def resolve_static(path: str, harness_dir: str, web_dir: str) -> Optional[str]:
+def resolve_static(path: str, harness_dir: Optional[str], web_dir: str) -> Optional[str]:
     """Map a request path to a file of the whitelist, or ``None`` when it is not allowed.
 
     Args:
         path: Request path without query string.
-        harness_dir: The project ``.harness`` folder.
+        harness_dir: The project ``.harness`` folder, or ``None`` to serve no file of it (``--traces``).
         web_dir: Folder of the plugin that holds ``dashboard.html``, ``traces.js`` and ``stats.js``.
 
     Returns:
@@ -195,16 +202,61 @@ def resolve_static(path: str, harness_dir: str, web_dir: str) -> Optional[str]:
     if not segments:
         return _safe_file(os.path.join(web_root, PAGE_FILE), web_root)
     if len(segments) == JOB_PATH_LENGTH:
-        return _job_file(segments, harness_dir)
+        return None if harness_dir is None else _job_file(segments, harness_dir)
     if len(segments) != SINGLE_SEGMENT_LENGTH:
         return None
     name = segments[0]
     if name in WEB_FILES:
         return _safe_file(os.path.join(web_root, name), web_root)
-    if name == BOARD_FILE:
+    if name == BOARD_FILE and harness_dir is not None:
         board_path = os.path.join(os.path.realpath(harness_dir), BOARD_FILE)
         return _safe_file(board_path, board_path)
     return None
+
+
+def traces_db_path(root: str) -> str:
+    """Return the path of ``<root>/.harness/traces.db``."""
+    return os.path.join(root, traces_store.HARNESS_DIR_NAME, traces_store.DB_FILE_NAME)
+
+
+def check_traces_file(path: str) -> str:
+    """Resolve the file of ``--traces`` and require a regular file named ``traces.db``.
+
+    Args:
+        path: Path given on the command line.
+
+    Returns:
+        The real path (after links) of the database.
+
+    Raises:
+        ValueError: If the real path is not a regular file named ``traces.db``.
+    """
+    real_path = os.path.realpath(path)
+    if os.path.basename(real_path) != traces_store.DB_FILE_NAME or not os.path.isfile(real_path):
+        raise ValueError(INVALID_TRACES_MESSAGE.format(name=traces_store.DB_FILE_NAME, path=path))
+    return real_path
+
+
+def open_database(db_path: str) -> Optional[sqlite3.Connection]:
+    """Open a ``traces.db`` read-only, without creating anything.
+
+    Args:
+        db_path: Path of the database file.
+
+    Returns:
+        A connection with ``sqlite3.Row`` rows, or ``None`` when the file does not exist or
+        cannot be opened.
+    """
+    if not os.path.isfile(db_path):
+        return None
+    try:
+        conn = sqlite3.connect(
+            READ_ONLY_URI_TEMPLATE.format(path=quote(db_path)), uri=True, timeout=DB_TIMEOUT_SECONDS
+        )
+    except sqlite3.Error:
+        return None
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def open_readonly(root: str) -> Optional[sqlite3.Connection]:
@@ -217,17 +269,7 @@ def open_readonly(root: str) -> Optional[sqlite3.Connection]:
         A connection with ``sqlite3.Row`` rows, or ``None`` when the file does not exist or
         cannot be opened.
     """
-    db_path = os.path.join(root, traces_store.HARNESS_DIR_NAME, traces_store.DB_FILE_NAME)
-    if not os.path.isfile(db_path):
-        return None
-    try:
-        conn = sqlite3.connect(
-            READ_ONLY_URI_TEMPLATE.format(path=quote(db_path)), uri=True, timeout=DB_TIMEOUT_SECONDS
-        )
-    except sqlite3.Error:
-        return None
-    conn.row_factory = sqlite3.Row
-    return conn
+    return open_database(traces_db_path(root))
 
 
 def _list_jobs(conn: sqlite3.Connection, params: Sequence[str], after: int) -> Any:
@@ -285,11 +327,11 @@ def parse_cursor(query: str) -> Optional[int]:
     return int(values[0])
 
 
-def api_response(root: str, segments: Segments, query: str) -> Tuple[int, Row]:
+def api_response(db_path: str, segments: Segments, query: str) -> Tuple[int, Row]:
     """Answer an ``/api/...`` request.
 
     Args:
-        root: Project root.
+        db_path: Path of the ``traces.db`` to query.
         segments: Decoded path segments after ``api``.
         query: Raw query string.
 
@@ -304,7 +346,7 @@ def api_response(root: str, segments: Segments, query: str) -> Tuple[int, Row]:
     after = parse_cursor(query)
     if after is None and key in CURSOR_KEYS:
         return STATUS_BAD_REQUEST, {"error": INVALID_CURSOR_MESSAGE}
-    conn = open_readonly(root)
+    conn = open_database(db_path)
     if conn is None:
         return STATUS_OK, {"traces": False, key: empty}
     try:
@@ -366,7 +408,7 @@ class TraceRequestHandler(BaseHTTPRequestHandler):
 
     def _serve_api(self, segments: Segments, query: str) -> None:
         try:
-            status, payload = api_response(self.server.root, segments, query)
+            status, payload = api_response(self.server.db_path, segments, query)
             body = encode_json(payload)
         except Exception:
             status = STATUS_SERVER_ERROR
@@ -390,28 +432,39 @@ class TraceRequestHandler(BaseHTTPRequestHandler):
 
 
 def create_server(
-    root: str, port: int, web_dir: Optional[str] = None, bind: str = DEFAULT_BIND
+    root: Optional[str],
+    port: int,
+    web_dir: Optional[str] = None,
+    bind: str = DEFAULT_BIND,
+    traces: Optional[str] = None,
 ) -> ThreadingHTTPServer:
     """Create the server (not started), bound to loopback unless ``bind`` says otherwise.
 
     Args:
-        root: Project root; the database and the board live in its ``.harness`` folder.
+        root: Project root; the database and the board live in its ``.harness`` folder. Ignored
+            (may be ``None``) when ``traces`` is given.
         port: Port to listen on (``0`` picks a free one).
         web_dir: Folder with the plugin web files; the folder of this module by default.
         bind: ``loopback`` (``127.0.0.1``) or ``all`` (``0.0.0.0``); never a free address.
+        traces: A rescued ``traces.db`` to serve alone, read-only, with no board and no verdicts.
 
     Returns:
-        The server with ``root``, ``harness_dir`` and ``web_dir`` attached for the handler.
+        The server with ``db_path``, ``harness_dir`` (``None`` with ``traces``) and ``web_dir``
+        attached for the handler.
 
     Raises:
-        ValueError: If ``bind`` is not one of the two modes.
+        ValueError: If ``bind`` is not one of the two modes, ``traces`` is combined with
+            ``bind="all"`` or ``traces`` is not a regular file named ``traces.db``.
         OSError: If the port cannot be bound.
     """
     if bind not in BIND_ADDRESSES:
         raise ValueError(UNKNOWN_BIND_MESSAGE.format(modes=", ".join(BIND_ADDRESSES), value=bind))
+    if traces is not None and bind == BIND_ALL:
+        raise ValueError(TRACES_WITH_BIND_ALL_MESSAGE)
+    db_path = traces_db_path(root) if traces is None else check_traces_file(traces)
     server = ThreadingHTTPServer((BIND_ADDRESSES[bind], port), TraceRequestHandler)
-    server.root = root
-    server.harness_dir = os.path.join(root, traces_store.HARNESS_DIR_NAME)
+    server.db_path = db_path
+    server.harness_dir = None if traces is not None else os.path.join(root, traces_store.HARNESS_DIR_NAME)
     server.web_dir = web_dir or BOARD_DIR
     return server
 
@@ -423,7 +476,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         0 on a clean stop, 2 when the port cannot be bound.
     """
     parser = argparse.ArgumentParser(description="Local read-only server of the harness board.")
-    parser.add_argument("--root", default=os.getcwd(), help="Project root.")
+    parser.add_argument("--root", default=None, help="Project root (default: the current folder).")
+    parser.add_argument("--traces", default=None, help="Serve only this rescued traces.db (host only; not with --root).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument(
         "--bind",
@@ -432,8 +486,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Listen on loopback only (default) or on every interface (sandbox container only).",
     )
     args = parser.parse_args(argv)
+    if args.traces is not None and args.root is not None:
+        print(TRACES_WITH_ROOT_MESSAGE, file=sys.stderr)
+        return EXIT_BIND_ERROR
     try:
-        server = create_server(os.path.abspath(args.root), args.port, bind=args.bind)
+        server = create_server(
+            os.path.abspath(args.root or os.getcwd()), args.port, bind=args.bind, traces=args.traces
+        )
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return EXIT_BIND_ERROR
     except OSError as error:
         print(
             BIND_ERROR_MESSAGE.format(address=BIND_ADDRESSES[args.bind], port=args.port, detail=error),

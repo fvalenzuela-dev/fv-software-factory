@@ -6,9 +6,16 @@ command builders in ``docker_command`` turn into argument lists.
 
 import math
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+BOARD_DIR = Path(__file__).resolve().parent.parent / "board"
+if str(BOARD_DIR) not in sys.path:
+    sys.path.insert(0, str(BOARD_DIR))
+
+import board  # noqa: E402
 
 DEFAULT_IMAGE = "fabrica-sandbox"
 DEFAULT_CONTAINER_NAME = "fabrica-sandbox-run"
@@ -20,7 +27,7 @@ DEFAULT_BUDGET_USD = 0.5
 MAX_CPUS = 8
 MIN_PORT = 1024
 MAX_PORT = 65535
-RESCUE_SUBDIR = Path(".harness") / "corridas"
+RESCUE_SUBDIR = Path(board.RUNS_DIR)
 
 MEMORY_PATTERN = re.compile(r"[1-9][0-9]*[mg]")
 CONTAINER_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")

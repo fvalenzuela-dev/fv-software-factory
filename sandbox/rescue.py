@@ -23,6 +23,7 @@ BOARD_DIR = Path(__file__).resolve().parent.parent / "board"
 if str(BOARD_DIR) not in sys.path:
     sys.path.insert(0, str(BOARD_DIR))
 
+import board  # noqa: E402
 import docker_command  # noqa: E402
 import traces_store  # noqa: E402
 from firewall import RuleRunner, system_runner  # noqa: E402
@@ -39,8 +40,8 @@ SIDE_FILE_SUFFIXES = ("-wal", "-shm")
 CLEANUP_COMMAND = ("rm", "-f", "--")
 INTEGRITY_OK = "ok"
 FAILURE_CODE = 1
-RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
-PARENT_MARKER = ".."
+RUN_ID_PATTERN = board.RUN_ID_PATTERN
+PARENT_MARKER = board.PARENT_MARKER
 TABLE_PATTERN = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)")
 EXPECTED_TABLES = tuple(TABLE_PATTERN.findall(traces_store.SCHEMA_SQL))
 
@@ -240,7 +241,21 @@ def rescue_container(
     partial.replace(dest)
     if not close:
         return RescueResult(0, RESCUED_KEPT_MESSAGE.format(path=dest), dest)
+    return close_container(config, runner, dest)
 
+
+def close_container(config: SandboxConfig, runner: RuleRunner, dest: Path) -> RescueResult:
+    """Stop and remove the container of a copy that is already saved and verified.
+
+    Args:
+        config: Validated sandbox settings.
+        runner: Executes one command and returns its exit code.
+        dest: Where the verified copy lives (reported in the result).
+
+    Returns:
+        A zero code when both commands worked; otherwise the failure, keeping the container
+        that could not be stopped or removed.
+    """
     code = runner(docker_command.stop_args(config))
     if code:
         return RescueResult(FAILURE_CODE, STOP_FAILED_MESSAGE.format(path=dest, code=code), dest)
