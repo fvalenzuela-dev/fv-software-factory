@@ -470,3 +470,19 @@ def test_read_tool_errors_keeps_the_first_error_of_an_id_and_stops_reading_there
     errors = traces_tokens.read_tool_errors(path, ["t1"])
 
     assert errors == {"t1": "first"}
+
+
+def test_read_tool_errors_reads_the_real_shape_of_a_blocked_call_once_per_id(tmp_path):
+    """Characterization: ``claude -p`` repeats the result in an ``api-request-blob`` entry."""
+    message = 'PreToolUse:Read hook error: [python3 "/opt/hook.py"]: Bloqueado por el harness: x'
+    block = {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": message}
+    blob = {"type": "api-request-blob", "message": {"role": "user", "content": [block]}}
+    user = {
+        "type": "user", "toolDenialKind": "hook", "permissionDecision": "deny",
+        "toolUseResult": message, "message": {"role": "user", "content": [block]},
+    }
+    path = write_transcript(tmp_path / "t.jsonl", [blob, user])
+
+    errors = traces_tokens.read_tool_errors(path, ["t1"])
+
+    assert errors == {"t1": message}

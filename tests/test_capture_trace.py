@@ -828,3 +828,143 @@ def test_subagent_stop_stores_the_tool_use_count_only_when_there_is_a_transcript
         for event in events(root, "subagent_stop")
     }
     assert details == {"a1": 2, "a2": None}
+
+
+def end_with(root, transcript=None, **fields):
+    if transcript is not None:
+        fields["transcript_path"] = str(transcript)
+    return fire(root, EVENT_SESSION_END, reason="other", **fields)
+
+
+def test_session_end_closes_a_blocked_call_without_any_stop_and_records_tool_denied(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", HOOK_MESSAGE)])
+
+    code = end_with(root, transcript)
+
+    call = tool_call(root, "t1")
+    denial = only_denial(root)
+    detail = json.loads(denial["detail_json"])
+    assert code == SUCCESS_EXIT_CODE
+    assert call["status"] == "error"
+    assert call["ended_at"] is not None
+    assert "Bloqueado por el harness" in call["result_snippet"]
+    assert denial["agent_id"] == MAIN_AGENT
+    assert detail["tool_name"] == "Read"
+    assert "Bloqueado por el harness" in detail["reason"]
+    session_end = events(root, "session_end")
+    assert len(session_end) == 1
+    assert json.loads(session_end[0]["detail_json"])["reason"] == "other"
+    assert events(root, "turn_end") == []
+
+
+def test_session_end_closes_the_three_blocked_calls_of_the_sandbox_hooks_experiment(root, tmp_path):
+    secret_message = "Bloqueado por el harness: connection with password=hunter2secret"
+    start_call(root, "t1", tool_input={"file_path": "/work/notes.txt"})
+    start_call(root, "t2", tool_name="Bash", tool_input={"command": "printenv"})
+    start_call(root, "t3", tool_name="Bash", tool_input={"command": "run-client --password=hunter2secret"})
+    transcript = append_transcript(
+        tmp_path / "main.jsonl",
+        [tool_result("t1", HOOK_MESSAGE), tool_result("t2", HOOK_MESSAGE), tool_result("t3", secret_message)],
+    )
+
+    end_with(root, transcript)
+
+    assert [tool_call(root, name)["status"] for name in ("t1", "t2", "t3")] == ["error"] * 3
+    denied = events(root, EVENT_TOOL_DENIED)
+    assert len(denied) == 3
+    for stored in [tool_call(root, "t3")["result_snippet"]] + [row["detail_json"] for row in denied]:
+        assert "hunter2secret" not in stored
+
+
+def test_session_end_uses_the_transcript_stored_by_session_start_when_the_payload_has_none(root, tmp_path):
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", HOOK_MESSAGE)])
+    fire(root, EVENT_SESSION_START, source="startup", transcript_path=transcript)
+    start_call(root, "t1")
+
+    end_with(root)
+
+    assert tool_call(root, "t1")["status"] == "error"
+    assert only_denial(root)["agent_id"] == MAIN_AGENT
+
+
+def test_session_end_without_any_transcript_only_closes_the_session(root):
+    start_call(root, "t1")
+
+    code = end_with(root)
+
+    assert code == SUCCESS_EXIT_CODE
+    assert tool_call(root, "t1")["status"] == "running"
+    assert events(root, EVENT_TOOL_DENIED) == []
+    assert session(root)["ended_at"] is not None
+    assert len(events(root, "session_end")) == 1
+
+
+def test_session_end_with_a_missing_or_broken_transcript_still_closes_the_session(root, tmp_path):
+    start_call(root, "t1")
+    broken = tmp_path / "broken.jsonl"
+    broken.write_text("{broken\n", encoding="utf-8")
+
+    missing_code = end_with(root, tmp_path / "missing.jsonl")
+    broken_code = end_with(root, broken)
+
+    assert (missing_code, broken_code) == (SUCCESS_EXIT_CODE, SUCCESS_EXIT_CODE)
+    assert tool_call(root, "t1")["status"] == "running"
+    assert events(root, EVENT_TOOL_DENIED) == []
+    assert session(root)["ended_at"] is not None
+    assert len(events(root, "session_end")) == 2
+
+
+def test_stop_then_session_end_neither_repeats_denials_nor_double_counts_tokens(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(
+        tmp_path / "main.jsonl", [assistant("m1", usage(1, 10), ["t1"]), tool_result("t1", HOOK_MESSAGE)]
+    )
+    stop_with(root, transcript)
+    after_stop = agent(root, MAIN_AGENT)
+
+    end_with(root, transcript)
+
+    after_end = agent(root, MAIN_AGENT)
+    assert len(events(root, EVENT_TOOL_DENIED)) == 1
+    assert after_end["input_tokens"] == after_stop["input_tokens"] == 1
+    assert after_end["output_tokens"] == after_stop["output_tokens"] == 10
+
+
+def test_session_end_adds_the_main_transcript_tokens_to_the_main_agent(root, tmp_path):
+    transcript = append_transcript(
+        tmp_path / "main.jsonl",
+        [assistant("m1", usage(1, 10, 100, 1000), ["t1"]), assistant("m2", usage(2, 20, 200, 2000))],
+    )
+
+    end_with(root, transcript)
+
+    main = agent(root, MAIN_AGENT)
+    assert main["input_tokens"] == 3
+    assert main["output_tokens"] == 30
+    assert main["tool_uses"] == 1
+    assert session(root)["transcript_offset"] == (tmp_path / "main.jsonl").stat().st_size
+
+
+def test_session_end_leaves_a_call_whose_result_is_not_an_error_running(root, tmp_path):
+    start_call(root, "t1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [tool_result("t1", "contents", is_error=False)])
+
+    end_with(root, transcript)
+
+    assert tool_call(root, "t1")["status"] == "running"
+    assert events(root, EVENT_TOOL_DENIED) == []
+
+
+def test_session_end_does_not_close_the_calls_of_a_subagent(root, tmp_path):
+    start_call(root, "main-call")
+    start_call(root, "sub-call", agent_id="a1")
+    transcript = append_transcript(
+        tmp_path / "main.jsonl", [tool_result("main-call", HOOK_MESSAGE), tool_result("sub-call", HOOK_MESSAGE)]
+    )
+
+    end_with(root, transcript)
+
+    assert tool_call(root, "main-call")["status"] == "error"
+    assert tool_call(root, "sub-call")["status"] == "running"
+    assert [event["agent_id"] for event in events(root, EVENT_TOOL_DENIED)] == [MAIN_AGENT]
