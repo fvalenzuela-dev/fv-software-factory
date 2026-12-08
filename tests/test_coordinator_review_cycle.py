@@ -13,6 +13,7 @@ import pytest
 
 import agent_runner
 import board
+import claude_command
 import briefs
 import evidence
 import gates
@@ -1105,3 +1106,38 @@ def test_check_implementation_without_tdd_measures_no_suite_and_is_frozen(tmp_pa
     assert check.outcome == gates.OUTCOME_PASS
     with pytest.raises(dataclasses.FrozenInstanceError):
         check.outcome = gates.OUTCOME_FAIL
+
+
+# ---------------------------------------------------------------- unusable (public)
+
+
+def make_launch(run, failure=None):
+    return launcher.Launch(run, None, None, failure)
+
+
+def agent_run(error=None, with_session=True):
+    result = None
+    if with_session:
+        result = claude_command.parse_result(claude_output_text("Hecho"))
+    return agent_runner.AgentRun("harness:implementer", result, 1, 0, False, error)
+
+
+def claude_output_text(text):
+    from review_support import claude_output as build
+    return build(result=text)
+
+
+def test_unusable_is_none_for_a_healthy_run():
+    assert review_cycle.unusable(make_launch(agent_run())) is None
+
+
+def test_unusable_gives_the_failure_of_the_launcher_first():
+    assert review_cycle.unusable(make_launch(None, failure="argumento inválido")) == "argumento inválido"
+
+
+def test_unusable_gives_the_error_of_the_run():
+    assert review_cycle.unusable(make_launch(agent_run(error=agent_runner.ERROR_TIMEOUT, with_session=False))) == agent_runner.ERROR_TIMEOUT
+
+
+def test_unusable_says_there_is_no_session_to_resume():
+    assert review_cycle.unusable(make_launch(agent_run(with_session=False))) == review_cycle.NO_SESSION_DETAIL

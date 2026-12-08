@@ -251,11 +251,31 @@ def read_schema() -> Any:
         raise RequestError([SCHEMA_UNAVAILABLE_MESSAGE.format(path=SCHEMA_PATH, detail=error)]) from error
 
 
-def load_request(file: str) -> Request:
+def merge_limits(data: Any, limits_override: Optional[Dict[str, Any]]) -> Any:
+    """Return ``data`` with ``limits_override`` written over its ``limits`` (the override wins).
+
+    Args:
+        data: Decoded request.
+        limits_override: Limits given outside the file (the command line); ``None`` or empty changes nothing.
+
+    Returns:
+        ``data`` itself, or a copy whose ``limits`` has the keys of the override; the validation of the
+        limits is the usual one (``resolve_limits``).
+    """
+    if not limits_override or not isinstance(data, dict):
+        return data
+    given = data.get(FIELD_LIMITS)
+    merged = dict(given) if isinstance(given, dict) else {}
+    merged.update(limits_override)
+    return dict(data, **{FIELD_LIMITS: merged})
+
+
+def load_request(file: str, limits_override: Optional[Dict[str, Any]] = None) -> Request:
     """Read a request file and validate it.
 
     Args:
         file: Path of the JSON file.
+        limits_override: Limits that replace the ones of the file (the caps of the command line).
 
     Returns:
         The validated request.
@@ -268,4 +288,4 @@ def load_request(file: str) -> Request:
         data = schema_check.read_json(file)
     except ValueError as error:
         raise RequestError([str(error)]) from error
-    return parse_request(data, schema)
+    return parse_request(merge_limits(data, limits_override), schema)

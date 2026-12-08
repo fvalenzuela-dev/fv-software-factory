@@ -36,6 +36,7 @@ GATE_SIZE = "size"
 GATE_VERDICT = "verdict"
 GATE_EXPLORER = "explorer"
 GATE_SUITE = "suite"
+GATE_PLAN = "plan"
 SHORT_SHA_LENGTH = 7
 REASON_SEPARATOR = " | "
 LIST_SEPARATOR = verdicts.LIST_SEPARATOR
@@ -99,6 +100,9 @@ SUITE_CHECKED = "suite en HEAD, cobertura global y cobertura sobre el diff"
 SUITE_RED_MESSAGE = "La suite falla en HEAD."
 SUITE_NOT_MEASURED_MESSAGE = "La suite no se midió: {reason}"
 SUITE_LOW_DIFF_MESSAGE = "La cobertura sobre el diff es {percent} %, menor que el mínimo de {minimum} %."
+
+PLAN_CHECKED = "forma, esquema, id, rama y bloqueos del plan"
+PLAN_BLOCKED_MESSAGE = "El plan declara bloqueos: {blockers}"
 
 EXPLORER_CHECKED = "secciones obligatorias del informe del explorer"
 EXPLORER_UNREADABLE_MESSAGE = "La corrida sigue sin hallazgos del explorer: {problems}"
@@ -488,3 +492,31 @@ def check_suite(report: evidence.SuiteReport, min_diff_percent: float = evidence
     if diff is not None and diff.percent < min_diff_percent:
         friction.append(SUITE_LOW_DIFF_MESSAGE.format(percent=diff.percent, minimum=min_diff_percent))
     return _decide(GATE_SUITE, SUITE_CHECKED, [], returned, friction, _suite_data(report))
+
+
+def check_plan(
+    errors: Sequence[str],
+    blockers: Sequence[str],
+    tdd: Optional[bool],
+    critical: Optional[bool],
+    files: Sequence[str],
+) -> GateResult:
+    """Check what ``planning.read_plan`` found: errors go back to the planner, blockers end the run.
+
+    Args:
+        errors: Reasons (Spanish) why the plan is invalid; empty if it is valid.
+        blockers: ``blockers`` of a valid plan; they are text written by the planner.
+        tdd: ``stage.tests.tdd`` of a valid plan, or ``None`` if there is no plan.
+        critical: ``stage.tests.critical`` of a valid plan, or ``None``.
+        files: ``stage.files`` paths of a valid plan.
+
+    Returns:
+        ``return`` with the errors as reasons; otherwise ``fail`` with one reason that joins every
+        blocker; otherwise ``pass``. ``data`` only has counts and flags, never text of the plan.
+    """
+    returned = list(errors)
+    failed = []
+    if not returned and blockers:
+        failed.append(PLAN_BLOCKED_MESSAGE.format(blockers=REASON_SEPARATOR.join(blockers)))
+    data = {"errors": len(errors), "blockers": len(blockers), "tdd": tdd, "critical": critical, "files": len(files)}
+    return _decide(GATE_PLAN, PLAN_CHECKED, failed, returned, [], data)

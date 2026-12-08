@@ -46,6 +46,13 @@ SUMMARY_FILE_TEMPLATE = "{job_id}.md"
 LOCAL_FILE_NAME = "resumen.md"
 PATH_TEMPLATE = SUMMARY_DIR + board.PATH_SEPARATOR + SUMMARY_FILE_TEMPLATE
 RESULT_NOT_ACCEPTED = review_cycle.RESULT_NOT_ACCEPTED
+REASON_PLANNER_FAILED = "planner_failed"
+REASON_PLAN_INVALID = "plan_invalid"
+REASON_PLAN_BLOCKED = "plan_blocked"
+REASON_BOARD_FAILED = "board_failed"
+REASON_SETUP_FAILED = "setup_failed"
+REASON_FLOW_ERROR = "flow_error"
+INTERRUPTED = "interrumpida"
 
 RESULT_ACCEPTED_TEXT = "aceptada"
 RESULT_NOT_ACCEPTED_TEXT = "no aceptada"
@@ -65,6 +72,13 @@ REASON_TEXTS = {
     spending.STOP_BUDGET: "Se superó el tope de gasto de la corrida.",
     spending.STOP_TIME: "Se superó el tope de tiempo de la corrida.",
     run_control.STOP_EXTERNAL: "Una persona cortó la corrida.",
+    REASON_PLANNER_FAILED: "El planner no entregó un resultado usable.",
+    REASON_PLAN_INVALID: "El plan sigue siendo inválido después del reintento.",
+    REASON_PLAN_BLOCKED: "El plan declara bloqueos: la corrida no puede empezar.",
+    REASON_BOARD_FAILED: "No se pudo registrar el trabajo con board.py.",
+    REASON_SETUP_FAILED: "No se pudo preparar el control de la corrida.",
+    REASON_FLOW_ERROR: "La corrida tuvo un error inesperado.",
+    INTERRUPTED: "La corrida se interrumpió desde la terminal.",
 }
 SPENDING_STOPS = (spending.STOP_BUDGET, spending.STOP_TIME)
 
@@ -150,6 +164,13 @@ class SummaryFiles:
     reasons: Tuple[str, ...]
 
 
+def _stopped_result(result: str, reason: Optional[str]) -> str:
+    """Return ``result``, except that a stop because of the spending or time cap is not accepted (D103)."""
+    if result == board.RESULT_STOPPED and reason in SPENDING_STOPS:
+        return RESULT_NOT_ACCEPTED
+    return result
+
+
 def ending_from_cycle(outcome: review_cycle.CycleOutcome) -> RunEnding:
     """Turn the outcome of the review cycle into a ``RunEnding``.
 
@@ -162,17 +183,32 @@ def ending_from_cycle(outcome: review_cycle.CycleOutcome) -> RunEnding:
     Returns:
         The ending, with the observations of the last round (none if no round ran).
     """
-    result = outcome.result
-    if result == board.RESULT_STOPPED and outcome.reason in SPENDING_STOPS:
-        result = RESULT_NOT_ACCEPTED
     observations: Tuple[Tuple[str, verdicts.Observation], ...] = ()
     if outcome.last_round is not None:
         blocking, minor = review_round.round_observations(outcome.last_round)
         observations = tuple(blocking) + tuple(minor)
     return RunEnding(
-        result=result, reason=outcome.reason, detail=tuple(outcome.detail),
-        review_rounds=outcome.review_rounds, returns=outcome.returns, head_sha=outcome.head_sha,
-        observations=observations,
+        result=_stopped_result(outcome.result, outcome.reason), reason=outcome.reason,
+        detail=tuple(outcome.detail), review_rounds=outcome.review_rounds, returns=outcome.returns,
+        head_sha=outcome.head_sha, observations=observations,
+    )
+
+
+def early_ending(result: str, reason: Optional[str], detail: Sequence[str], head_sha: str) -> RunEnding:
+    """Return the ending of a run that stopped before the review cycle (no rounds, returns or observations).
+
+    Args:
+        result: ``not_accepted`` or ``stopped``; a stop for the spending or time cap is not accepted (D103).
+        reason: Why it ended.
+        detail: Reasons in Spanish that explain it.
+        head_sha: Last ``HEAD`` known.
+
+    Returns:
+        The ending.
+    """
+    return RunEnding(
+        result=_stopped_result(result, reason), reason=reason, detail=tuple(detail), review_rounds=0,
+        returns=0, head_sha=head_sha, observations=(),
     )
 
 

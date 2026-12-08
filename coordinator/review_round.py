@@ -257,18 +257,25 @@ def answer_text(launch: launcher_module.Launch) -> Optional[str]:
     return run.result.result
 
 
-def _check_repo(
-    tools: RoundTools, setup: ReviewSetup, before: git_client.RepoSnapshot, iteration: int
+def check_repo(
+    tools: RoundTools, branch: str, stage: Optional[int], iteration: Optional[int], before: git_client.RepoSnapshot
 ) -> Tuple[str, ...]:
     """Check that a read-only agent left the repository as it was; trace and log the gate.
+
+    Args:
+        tools: Tools of the run (trace, log, git and root).
+        branch: Working branch the run owns.
+        stage: Stage number for the trace, if any.
+        iteration: Round number for the trace, if any.
+        before: Photo of the repository taken before launching the agent.
 
     Returns:
         The reasons of a ``fail``; empty otherwise. Git errors are for the caller.
     """
     after = tools.git.snapshot(tools.root)
     dirty = tools.git.dirty_paths(tools.root)
-    result = gates.check_untouched(before, after, setup.branch, NO_ANCESTRY, dirty, False)
-    gates.record_gate(tools.trace, result, setup.stage, iteration)
+    result = gates.check_untouched(before, after, branch, NO_ANCESTRY, dirty, False)
+    gates.record_gate(tools.trace, result, stage, iteration)
     tools.log.add_gate(result)
     return result.reasons if result.outcome == gates.OUTCOME_FAIL else ()
 
@@ -311,7 +318,7 @@ def _review_one(
         not_launched = None if launch.stop is not None else ReviewerAnswer(name, None, None, None)
         return not_launched, (), launch.stop
     text = answer_text(launch)
-    touched = _check_repo(tools, setup, before, iteration)
+    touched = check_repo(tools, setup.branch, setup.stage, iteration, before)
     if touched:
         return ReviewerAnswer(name, text, None, None), touched, launch.stop
     if text is None:
