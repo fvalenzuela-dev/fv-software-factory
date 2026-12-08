@@ -7,9 +7,11 @@ import dataclasses
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import agent_runner
 import board
 import briefs
 import evidence
@@ -630,7 +632,7 @@ def test_the_verdict_is_written_with_the_atomic_writer_and_a_prefix(tmp_path, mo
 
     harness.run()
 
-    assert calls == [(harness.root, harness.verdict_file(REVIEWER), APPROVED.encode("utf-8"), review_round.TEMP_PREFIX)]
+    assert calls == [(harness.root, harness.verdict_file(REVIEWER), APPROVED.encode("utf-8"), ".verdict-")]
 
 
 # ---------------------------------------------------------------- re-review
@@ -708,6 +710,39 @@ def test_round_observations_use_the_effective_verdict_and_skip_what_has_none():
     blocking, minor = review_round.round_observations(result)
     assert [(name, item.tag) for name, item in blocking] == [(REVIEWER, verdicts.TAG_BLOCKING)]
     assert minor == []
+
+
+def test_round_observations_keep_reading_after_an_answer_without_a_verdict():
+    unreadable = answer(REVIEWER, UNREADABLE)
+    result = review_round.RoundResult(1, HEAD_SHA, (unreadable, answer(TEST_REVIEWER, TEST_APPROVED)), None, (), None)
+
+    blocking, minor = review_round.round_observations(result)
+
+    assert blocking == []
+    assert [name for name, _ in minor] == [TEST_REVIEWER, TEST_REVIEWER]
+
+
+def test_an_agent_run_with_an_error_gives_no_text_even_if_it_carries_a_result(tmp_path):
+    run = agent_runner.AgentRun(
+        agent="harness:reviewer", result=SimpleNamespace(result=APPROVED), pid=1, returncode=0,
+        timed_out=True, error=agent_runner.ERROR_TIMEOUT,
+    )
+    stub = StubLauncher([launcher.Launch(run, None, None, None)] * 2)
+    harness = Harness(tmp_path, [], launcher_override=stub)
+
+    result = harness.run()
+
+    assert [item.text for item in result.answers] == [None, None]
+    assert harness.board.named("verdict") == []
+    assert harness.board.named("verdict_path") == []
+    assert [item["name"] for item in harness.trace.gates] == [gates.GATE_UNTOUCHED] * 2
+
+
+def test_round_tools_are_frozen(tmp_path):
+    harness = Harness(tmp_path, [APPROVED])
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        harness.tools.root = "x"
 
 
 def test_round_result_and_answers_are_frozen():
