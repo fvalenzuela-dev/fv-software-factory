@@ -63,16 +63,19 @@ STOPPED_BY_INTERRUPT = "interrupt"
 
 BRANCH_EXISTS_MESSAGE = "la rama {branch} ya existe en {path}; elija otro slug o bórrela antes de lanzar"
 NOT_A_REPO_MESSAGE = "{path} no es un repositorio git con commits"
+NOT_TOPLEVEL_MESSAGE = "{path} no es la raíz de su repositorio git (la raíz es {top}); use --repo con la raíz"
 NOT_A_FOLDER_ERROR = "{path} no es una carpeta"
 MISSING_TOKEN_MESSAGE = (
     "falta {name} en el entorno; expórtela en esta terminal antes de lanzar (no se pasa como argumento)"
 )
+UNREADABLE_REQUEST_MESSAGE = "no se pudo leer el pedido {path}: {detail}"
 INVALID_REQUEST_MESSAGE = "pedido inválido ({path}): {reason}"
 INVALID_CONFIG_MESSAGE = "configuración inválida: {detail}"
 ERROR_MESSAGE = "error: {detail}"
 BUNDLE_NOT_REGULAR_MESSAGE = "el bundle {path} no es un archivo regular"
 BUNDLE_REJECTED_MESSAGE = "el bundle no pasó la verificación o el fetch: {detail}"
 PREPARATION_KEPT_MESSAGE = "El contenedor {container} quedó vivo para inspeccionarlo (docker rm -f {container} lo elimina)."
+UNEXPECTED_REPORT = "error inesperado al correr el coordinador ({kind})"
 STEP_REPORT = "el paso '{step}' falló con el código {code}"
 BUNDLE_STEP = "crear el bundle de la rama dentro del contenedor"
 BUNDLE_DIR_STEP = "crear la carpeta del bundle dentro del contenedor"
@@ -95,10 +98,16 @@ RESULT_LINE = "Resultado: {text}"
 BRANCH_HOME_LINE = "Rama traída al repo local (sin checkout): {branch}"
 BRANCH_MISSING_LINE = "La corrida no creó la rama {branch}."
 BRANCH_STUCK_LINE = (
-    "La rama {branch} no volvió al repo local; sigue en el contenedor {container}. Para traerla: "
+    "La rama {branch} no volvió al repo local; sigue en el contenedor {container}. "
+    "Para traerla, desde la carpeta del proyecto: "
     "docker exec -u " + docker_command.FACTORY_USER + " {container} git -C " + docker_command.WORKSPACE_REPO
     + " bundle create " + BUNDLE_CONTAINER_PATH + " {ref} && docker cp {container}:" + BUNDLE_CONTAINER_PATH
-    + " rama.bundle && git fetch rama.bundle {refspec}"
+    + " rama.bundle && git bundle verify rama.bundle && git -c " + FSCK_OPTION
+    + " fetch rama.bundle {refspec}"
+)
+BRANCH_REJECTED_LINE = (
+    "La rama {branch} no volvió al repo local: el bundle {bundle} no pasó la verificación y no se "
+    "debe traer a mano; la rama sigue en el contenedor {container}."
 )
 TRACES_LINE = "Trazas: {path}"
 NO_TRACES_LINE = "No se rescataron las trazas: {detail}"
@@ -115,16 +124,22 @@ class BranchHome:
         fetched: Whether it is now a branch of the host repo.
         bundle: Host path of the bundle copy, if it was brought.
         problem: Why the branch could not come back, or ``None``.
+        rejected: Whether the bundle came back but failed verification or the fetch.
     """
 
     exists: bool
     fetched: bool = False
     bundle: Optional[Path] = None
     problem: Optional[str] = None
+    rejected: bool = False
 
 
 class LaunchError(Exception):
     """A launcher step failed; the message says why (in Spanish, it is shown to the person)."""
+
+
+class BundleRejectedError(LaunchError):
+    """The bundle is not a regular file or failed ``git bundle verify``: it must not be fetched by hand."""
 
 
 def run_id_for(job_id: str, now: datetime) -> str:
@@ -157,10 +172,13 @@ def import_bundle(root: str, bundle: Path, branch: str, git: GitRunner = board.r
         LaunchError: If the bundle is not a regular file, fails ``bundle verify`` or the fetch.
     """
     if bundle.is_symlink() or not bundle.is_file():
-        raise LaunchError(BUNDLE_NOT_REGULAR_MESSAGE.format(path=bundle))
+        raise BundleRejectedError(BUNDLE_NOT_REGULAR_MESSAGE.format(path=bundle))
     ref = BRANCH_REF_TEMPLATE.format(branch=branch)
     try:
         git(root, ["bundle", "verify", str(bundle)])
+    except board.BoardError as error:
+        raise BundleRejectedError(BUNDLE_REJECTED_MESSAGE.format(detail=error)) from error
+    try:
         git(root, ["-c", FSCK_OPTION, "fetch", "--no-tags", str(bundle), REFSPEC_TEMPLATE.format(ref=ref)])
     except board.BoardError as error:
         raise LaunchError(BUNDLE_REJECTED_MESSAGE.format(detail=error)) from error
@@ -181,8 +199,11 @@ def check_host_repo(repo: Path, branch: str, git: GitRunner) -> Optional[str]:
         return NOT_A_FOLDER_ERROR.format(path=repo)
     try:
         git(str(repo), ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        top = git(str(repo), ["rev-parse", "--show-toplevel"]).strip()
     except board.BoardError:
         return NOT_A_REPO_MESSAGE.format(path=repo)
+    if Path(top).resolve() != repo:
+        return NOT_TOPLEVEL_MESSAGE.format(path=repo, top=top)
     try:
         git(str(repo), ["rev-parse", "--verify", "--quiet", BRANCH_REF_TEMPLATE.format(branch=branch)])
     except board.BoardError:
@@ -235,7 +256,7 @@ def bring_branch_home(
     try:
         import_bundle(str(repo), bundle, branch, git)
     except LaunchError as error:
-        return BranchHome(True, bundle=bundle, problem=str(error))
+        return BranchHome(True, bundle=bundle, problem=str(error), rejected=isinstance(error, BundleRejectedError))
     return BranchHome(True, True, bundle)
 
 
@@ -272,6 +293,8 @@ def execute_run(ctx: experiments.Context, data: Dict[str, Any], total_timeout_s:
         outcome.stopped_by = STOPPED_BY_TIMEOUT
     except KeyboardInterrupt:
         outcome.stopped_by = STOPPED_BY_INTERRUPT
+    except Exception as error:  # noqa: BLE001 - any failure of the run must still reach the branch and the rescue
+        outcome.report = UNEXPECTED_REPORT.format(kind=type(error).__name__)
     else:
         if coordinator.output is None:
             returncode = coordinator.failed_output.returncode if coordinator.failed_output else 0
@@ -323,6 +346,8 @@ def notice_lines(
     lines = [RESULT_LINE.format(text=RESULT_TEXTS[code])]
     if home.fetched:
         lines.append(BRANCH_HOME_LINE.format(branch=branch))
+    elif home.rejected:
+        lines.append(BRANCH_REJECTED_LINE.format(branch=branch, bundle=home.bundle, container=container))
     elif home.exists:
         lines.append(
             BRANCH_STUCK_LINE.format(branch=branch, container=container, ref=ref, refspec=REFSPEC_TEMPLATE.format(ref=ref))
@@ -387,7 +412,12 @@ def main(
         print(ERROR_MESSAGE.format(detail=MISSING_TOKEN_MESSAGE.format(name=experiments.CLAUDE_TOKEN_NAME)), file=sys.stderr)
         return EXIT_USAGE
     try:
-        parsed = request_module.load_request(str(options.request))
+        data = json.loads(options.request.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(ERROR_MESSAGE.format(detail=UNREADABLE_REQUEST_MESSAGE.format(path=options.request, detail=error)), file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        parsed = request_module.parse_request(data)
     except request_module.RequestError as error:
         for reason in error.errors:
             print(ERROR_MESSAGE.format(detail=INVALID_REQUEST_MESSAGE.format(path=options.request, reason=reason)), file=sys.stderr)
@@ -418,6 +448,10 @@ def main(
     config = replace(validated, plugin_snapshot=snapshot)
     ctx = experiments.Context(config, runner or experiments.system_command_runner, environ, clock or time.monotonic)
 
+    try:
+        plugin_sha: Optional[str] = git(str(experiments.FACTORY_ROOT), ["rev-parse", "HEAD"]).strip()
+    except board.BoardError:
+        plugin_sha = None
     print(START_MESSAGE.format(run_id=run_id, container=container, repo=repo))
     failure = experiments.prepare_container(ctx, experiments.FACTORY_ROOT)
     if failure:
@@ -425,7 +459,6 @@ def main(
         print(PREPARATION_KEPT_MESSAGE.format(container=container), file=sys.stderr)
         return EXIT_INFRA
 
-    data = json.loads(options.request.read_text(encoding="utf-8"))
     try:
         outcome = execute_run(ctx, data, parsed.limits.total_timeout_s)
     finally:
@@ -439,10 +472,6 @@ def main(
     code = exit_code_for(outcome, home, rescued)
     closed = rescued.returncode == 0 and home.problem is None
     result_path = run_folder / RESULT_FILE_NAME
-    try:
-        plugin_sha: Optional[str] = git(str(experiments.FACTORY_ROOT), ["rev-parse", "HEAD"]).strip()
-    except board.BoardError:
-        plugin_sha = None
     payload = {
         "run_id": run_id,
         "job_id": parsed.id,
