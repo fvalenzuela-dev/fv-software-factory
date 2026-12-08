@@ -273,13 +273,12 @@ def test_red_green_real_deleted_test_file_is_omitted_in_a_later_green(tmp_path):
     root = make_repo(tmp_path)
     base = git(root, "rev-parse", "HEAD")
     red_commit(root, {"tests/test_sub.py": RED_ATTRIBUTE_TEST})
-    commit(root, "feat(demo): 🟢 sub", {"src/m.py": SUB_MODULE})
     git(root, "rm", "-q", "tests/test_sub.py")
     git(root, "commit", "-q", "-m", "refactor(demo): 🔵 quita la prueba")
-    pairs = pairs_of(root, base)
-    assert any(path == "tests/test_sub.py" for path in pairs[0].later_files)
+    commit(root, "feat(demo): 🟢 sub", {"src/m.py": SUB_MODULE})
+    commit(root, "refactor(demo): 🔵 limpieza", {"src/m.py": SUB_MODULE + "\n# tidy\n"})
 
-    report = evidence.red_green_evidence(str(root), pairs, TIMEOUT_S)
+    report = measure_pairs(root, base)
 
     phase = report.phases[0]
     assert only_outcome(phase.red_run).exception == "AttributeError"

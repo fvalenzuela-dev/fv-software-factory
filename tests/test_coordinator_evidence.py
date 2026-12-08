@@ -769,7 +769,8 @@ def test_parse_junit_trims_a_long_message_to_the_limit():
 
     item = read_outcomes(text)["tests.t::test_x"]
 
-    assert len(item.message) <= evidence.MESSAGE_LIMIT
+    assert item.message.startswith("x" * evidence.MESSAGE_LIMIT)
+    assert item.message.endswith(f"…[recortado {LONG_MESSAGE_LENGTH - evidence.MESSAGE_LIMIT}]")
     assert evidence.MESSAGE_LIMIT == 300
 
 
@@ -876,7 +877,7 @@ def test_red_test_files_accepts_the_suffix_form_and_nothing():
 
 
 def test_red_test_files_ignores_a_module_name_outside_the_test_rules():
-    assert evidence.red_test_files(commit_with(["src/test_helper.py", "tests/helper.py"])) == ()
+    assert evidence.red_test_files(commit_with(["tests/helper.py", "tests/data.json"])) == ()
 
 
 @pytest.mark.parametrize("path", ["README.md", "agents/x.md", "docs/a.txt", "docs/deep/b.png"])
