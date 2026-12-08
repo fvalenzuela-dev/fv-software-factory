@@ -31,7 +31,10 @@ Es lo primero que revisas. Aplica a la etapa con código (`stage.tests.tdd` verd
 
 1. **Orden de commits.** En `<base>..HEAD` existe un commit `test(<TICKET>-E<N>): 🔴 …` seguido de uno `feat|fix(<TICKET>-E<N>): 🟢 …` (y, opcional, uno `refactor(...)`: 🔵), en ese orden. Comprueba también que la base es ancestro de `HEAD` (`git merge-base --is-ancestor <base> HEAD`); si no lo es, se reescribió la historia.
 2. **El rojo solo trae pruebas.** `git diff --name-only <rojo>^ <rojo>` contiene únicamente lo que `T-12` define como "solo pruebas" (archivos de prueba, fixtures y datos de prueba, configuración que solo usan las pruebas).
-3. **Las pruebas nuevas fallan en el rojo por una razón válida.** Extrae el commit rojo sin tocar el repositorio del usuario:
+3. **Las pruebas nuevas fallan en el rojo por una razón válida.**
+   - **Si el encargo trae la evidencia medida por el coordinador** (hecho `Evidencia del rojo y del verde medida por el coordinador` con `sí`, y el bloque `Evidencia del rojo y del verde`), **no extraes ni corres** los 🔴: Python ya corrió las pruebas de cada 🔴 en una copia temporal. Juzgas cada prueba por su clase: cada `a confirmar` la juzgas tú (que el error nombre exactamente el símbolo, módulo, firma o clave nueva, `T-12`); cada `inválida` es bloqueante salvo que el texto muestre otra cosa; cada `pasó` exige la justificación de caracterización del `implementer`; las `válida` cuentan como fallo por una razón válida. El número de pruebas nuevas lo sacas del `git diff` del 🔴 (un error de recolección cubre todo el archivo). Si una fase dice `no medida` o `sin pruebas que correr`, ese 🔴 lo mides tú como se describe abajo.
+   - **Si el hecho dice `no medida` (el motivo viene en el bloque `Motivo de la evidencia no medida`), o no viene**, sigues con el procedimiento de abajo.
+   - Procedimiento de medición: extrae el commit rojo sin tocar el repositorio del usuario:
 
    ```bash
    RED=<sha-rojo>
@@ -70,6 +73,7 @@ Es lo primero que revisas. Aplica a la etapa con código (`stage.tests.tdd` verd
    - **Dónde:** en el repo del usuario, solo si `git status --porcelain` sale vacío. Si muestra cualquier cosa (archivos sin commit, sin seguimiento o en conflicto), extrae `HEAD` al scratchpad (`git archive`) y corre ahí, con la misma comprobación de origen del código del paso 3.
    - En el repo del usuario solo ejecutas pruebas y cobertura. Los reportes y cachés que generen las herramientas en rutas ignoradas por git (`coverage.xml`, `.pytest_cache`, `bin/`, `obj/`, `target/`) son aceptables.
 5. **Verde de cada 🟢, con verificación mínima.** No se corre la suite completa en el 🟢:
+   - **Con la evidencia del encargo**, la línea `🟢` de cada fase reemplaza la extracción: `corrió: … M no` con M > 0 es el bloqueante "las pruebas de un 🔴 no pasan en su 🟢"; `lo cubre la suite en HEAD` vale como el caso de solo documentación; `sin verde` es "falta el verde"; `corrió: no medida` o `sin pruebas que correr` lo verificas tú como abajo.
    - Si `git diff --name-only <verde> HEAD` está vacío o solo trae documentación (`*.md`, `docs/`), la corrida de `HEAD` vale como verde de ese 🟢 y no se extrae nada.
    - Si después del 🟢 hay commits que cambian cualquier cosa que no sea documentación (`*.md`, `docs/`), incluida la configuración como `pyproject.toml` (🔵, o `revisión <k>:`), extrae el 🟢 (con la comprobación de origen del código) y corre **solo las pruebas de su 🔴**, las que debían pasar a verde.
    - Vale igual para cada par 🔴/🟢 de las revisiones.
@@ -127,7 +131,7 @@ Haz el ejercicio mental en al menos dos puntos clave del código: "si cambio est
 
 Si la etapa volvió del `implementer`, el coordinador te entrega, además del SHA base de la etapa y su número: el **último SHA revisado**, **tus observaciones anteriores** y las **observaciones combinadas** de todos los revisores, marcadas por autor. Entonces:
 
-- **No repites la evidencia TDD** de los commits originales (ya la verificaste). Verificas el rojo de cada commit `revisión <k>:` que lo tenga, como en la sección 0.
+- **No repites la evidencia TDD** de los commits originales (ya la verificaste). Verificas el rojo de cada commit `revisión <k>:` que lo tenga, como en la sección 0. Si el encargo trae la evidencia del rojo y del verde, el rojo de esos commits viene en la evidencia de la ronda.
 - Revisas completo el diff incremental `git diff <ultimo>..HEAD` (pruebas y calidad, secciones 1 a 5 sobre esas líneas) y verificas una por una tus observaciones anteriores.
 - **Haces de nuevo la corrida única de `HEAD` con cobertura**, porque el código cambió, salvo que el encargo traiga la suite medida por el coordinador para el `HEAD` actual: entonces usas esa.
 - **Amplías a revisión completa de `<base>..HEAD`** solo si el diff incremental toca archivos que no aparecen en ninguna de las observaciones combinadas, o si el encargo dice `Plan cambió: sí — etapas N…` (el coordinador lo informa; no cuentan las marcas de estado). Si la línea `Plan cambió:` falta, asume que no cambió y anótalo como `[menor]`.
