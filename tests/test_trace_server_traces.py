@@ -9,11 +9,11 @@ import http.client
 import json
 import os
 import shutil
-import sqlite3
 import threading
 from pathlib import Path
 
 import pytest
+import rescue
 import trace_server
 import traces_store
 from traces_support import JOB, add_event
@@ -38,10 +38,7 @@ def make_copy(tmp_path: Path) -> Path:
     conn.close()
     folder = tmp_path / "corrida"
     folder.mkdir()
-    shutil.copy(source / ".harness" / "traces.db", folder / "traces.db")
-    conn = sqlite3.connect(str(folder / "traces.db"))
-    conn.execute("PRAGMA journal_mode = DELETE")
-    conn.close()
+    rescue.backup_database(source / ".harness" / "traces.db", folder / "traces.db")
     (folder / "board.json").write_text(BOARD_JSON, encoding="utf-8")
     verdicts = folder / "trabajos" / JOB / "veredictos"
     verdicts.mkdir(parents=True)
@@ -92,7 +89,7 @@ def test_the_api_answers_with_the_data_of_the_copy(start_server):
 
     payload = json.loads(body)
     assert status == OK and payload["traces"] is True
-    assert [job["id"] for job in payload["jobs"]] == [JOB]
+    assert [job["job_id"] for job in payload["jobs"]] == [JOB]
 
 
 def test_the_board_and_the_verdicts_next_to_the_copy_are_not_found(start_server):
@@ -124,7 +121,7 @@ def test_serving_never_modifies_the_copy_nor_leaves_side_files(start_server, cop
     get(server, "/api/stats")
 
     assert digest(copy) == before
-    assert sorted(os.listdir(copy.parent)) == ["board.json", "traces.db", "trabajos"]
+    assert sorted(os.listdir(copy.parent)) == ["board.json", "trabajos", "traces.db"]
 
 
 def test_a_copy_that_disappears_answers_without_traces(start_server, copy):
