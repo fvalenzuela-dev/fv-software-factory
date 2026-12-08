@@ -67,6 +67,7 @@ VIEWER_URL = f"http://127.0.0.1:{VIEWER_PORT}/"
 CUSTOM_PORT = 9000
 PRIVILEGED_PORT = 80
 TRACE_LIMIT = 300
+TRIM_MARKER_ROOM = 40
 TIMEOUT_ON_RUN = lambda args, stdin: RUN_SCRIPT in args  # noqa: E731 - a tiny predicate used as a value
 
 STOP_THEN_RESCUE = [
@@ -299,7 +300,7 @@ def test_an_unexpected_error_of_the_run_keeps_its_type_and_masked_message_up_to_
 
     report = result_json(project)["report"]
     assert report.startswith("RuntimeError: bad [masked]")
-    assert len(report) <= TRACE_LIMIT
+    assert len(report) <= TRACE_LIMIT + TRIM_MARKER_ROOM and "recortado" in report
     assert CLAUDE_VALUE not in report
 
 

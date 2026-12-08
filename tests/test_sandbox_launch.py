@@ -33,6 +33,7 @@ from launch_support import (  # noqa: F401 - ``project`` is a fixture used by na
     is_identity,
     is_plugin_sha,
     is_remove,
+    is_run_script,
     is_stop,
     is_tee,
     is_traces_cp,
@@ -268,7 +269,7 @@ def test_a_failed_bundle_copy_keeps_the_container_and_says_how_to_recover(tmp_pa
     assert runner.has(is_backup)
     assert not runner.has(is_stop) and not runner.has(is_remove)
     out = capsys.readouterr()
-    assert CONTAINER in out.out + out.err and "git" in out.out + out.err
+    assert CONTAINER in out.out + out.err and f"rescatar {RUN_ID}" in out.out
     assert result_json(project)["container_kept"] is True
     assert result_json(project)["branch_fetched"] is False
 
