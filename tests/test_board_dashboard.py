@@ -234,3 +234,8 @@ def test_dashboard_with_a_file_where_the_harness_folder_should_be_exits_2(tmp_pa
 
     assert exit_code == INVALID_USAGE_EXIT_CODE
     assert ".harness" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("run_id,expected", [("humo-1.2_x", True), ("a/b", False), ("..", False), ("x..y", False), ("", False), ("-x", False), ("a b", False)])
+def test_a_run_id_is_safe_only_as_a_plain_folder_name(run_id, expected):
+    assert board.is_safe_run_id(run_id) is expected

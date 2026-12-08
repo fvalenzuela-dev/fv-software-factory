@@ -156,6 +156,7 @@ class LaunchRunner(FakeRunner):
         pids_polls: Optional[int] = 0,
         image_code: int = 0,
         container_status: Optional[str] = "running",
+        inspect_code: int = 0,
         interrupt_when: Optional[Callable[[List[str]], bool]] = None,
         crash_when: Optional[Callable[[List[str]], bool]] = None,
         **overrides: Any,
@@ -175,6 +176,7 @@ class LaunchRunner(FakeRunner):
         self.pids_polls = pids_polls
         self.image_code = image_code
         self.container_status = container_status
+        self.inspect_code = inspect_code
         self.interrupt_when = interrupt_when
         self.crash_when = crash_when
 
@@ -196,6 +198,8 @@ class LaunchRunner(FakeRunner):
         if is_image_inspect(arguments):
             return experiments.CommandOutput(self.image_code, "sha256:abc\n" if not self.image_code else "", "")
         if is_container_inspect(arguments):
+            if self.inspect_code:
+                return experiments.CommandOutput(self.inspect_code, "", "docker: command not found")
             if self.container_status is None:
                 return experiments.CommandOutput(1, "", "No such container")
             return experiments.CommandOutput(0, f"{self.container_status}\n", "")

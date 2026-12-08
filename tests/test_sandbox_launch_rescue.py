@@ -646,3 +646,52 @@ def test_a_third_ctrl_c_during_rescatar_leaves_the_container_alive_and_names_the
     assert code == launch.EXIT_STOPPED
     assert not runner.has(is_remove)
     assert f"rescatar {RUN_ID}" in capsys.readouterr().out
+
+
+def test_rescatar_with_a_missing_repo_and_a_result_elsewhere_exits_2_with_the_config_message(tmp_path, capsys):
+    outputs = tmp_path / "salida"
+    write_result_file(tmp_path / "unused")
+    folder = outputs / RUN_ID
+    folder.mkdir(parents=True)
+    (folder / "resultado.json").write_text(
+        (tmp_path / "unused" / ".harness" / "corridas" / RUN_ID / "resultado.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    runner = LaunchRunner()
+
+    code = rescue_main(tmp_path / "missing-repo", runner, extra=["--output-dir", str(outputs)])
+
+    assert code == launch.EXIT_USAGE
+    assert "configuración inválida" in capsys.readouterr().err
+    assert runner.calls == []
+
+
+def test_rescatar_without_docker_says_so_instead_of_saying_the_container_does_not_exist(project, capsys):
+    write_result_file(project)
+    runner = LaunchRunner(inspect_code=127)
+
+    code = rescue_main(project, runner)
+
+    assert code == launch.EXIT_USAGE
+    error = capsys.readouterr().err
+    assert "Docker" in error and "no existe" not in error
+
+
+def test_a_system_exit_of_the_run_is_not_swallowed_by_an_interrupted_closing(tmp_path, project):
+    runner = LaunchRunner(raises=SystemExit(1), interrupt_when=is_backup)
+
+    with pytest.raises(SystemExit):
+        launch_main(tmp_path, project, runner)
+
+
+def test_the_result_keys_copied_by_rescatar_are_kept_only_with_their_expected_type(project):
+    write_result_file(
+        project, viewer_url={"x": 1}, image=7, plugin_sha=["a"], stopped_by=3, run_exit_code="one"
+    )
+
+    rescue_main(project, LaunchRunner())
+
+    result = result_json(project)
+    for key in ("viewer_url", "image", "plugin_sha", "stopped_by", "run_exit_code"):
+        assert result[key] is None
+
