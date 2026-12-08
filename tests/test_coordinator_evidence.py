@@ -1,0 +1,666 @@
+"""Unit tests for ``coordinator/evidence.py`` with a fake process runner (no git, no pytest, no network)."""
+
+import contextlib
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+import evidence
+import git_client
+import process_runner
+import protect_secrets
+
+FIXTURES = Path(__file__).parent / "fixtures" / "evidence"
+COVERAGE_XML = (FIXTURES / "coverage_sample.xml").read_text(encoding="utf-8")
+DIFF_JSON = (FIXTURES / "diff.json").read_text(encoding="utf-8")
+BASE_SHA = "a" * 40
+HEAD_SHA = "b" * 40
+TIMEOUT_S = 30.0
+FAKE_TOKEN = "ghp_" + "A1b2C3d4E5f6" * 3
+HUGE_OUTPUT_LENGTH = 1_000_000
+XML_TARGET_PATTERN = re.compile(r"^--cov-report=xml:(?P<path>.+)$")
+JSON_TARGET_PATTERN = re.compile(r"^json:(?P<path>.+)$")
+
+
+def outcome(returncode=0, stdout="", stderr="", timed_out=False):
+    return process_runner.ProcessOutcome(returncode, stdout, stderr, 1, timed_out)
+
+
+class FakeRunner:
+    """Answers the three kinds of command of ``measure_suite`` and writes the reports it is told to write."""
+
+    def __init__(self, tools=0, suite=0, diff=0, timed_out=False, stdout="", coverage_text=COVERAGE_XML,
+                 diff_text=DIFF_JSON):
+        self.tools = tools
+        self.suite = suite
+        self.diff = diff
+        self.timed_out = timed_out
+        self.stdout = stdout
+        self.coverage_text = coverage_text
+        self.diff_text = diff_text
+        self.calls = []
+
+    def __call__(self, args, *, cwd, timeout_s, stdin=None, env=None, on_start=None, kill_grace_s=0):
+        self.calls.append({"args": list(args), "cwd": cwd, "env": env, "timeout_s": timeout_s})
+        if "-c" in args:
+            return outcome(self.tools)
+        if "pytest" in args:
+            self._write(args, XML_TARGET_PATTERN, self.coverage_text)
+            return outcome(self.suite, stdout=self.stdout, timed_out=self.timed_out)
+        self._write(args, JSON_TARGET_PATTERN, self.diff_text)
+        return outcome(self.diff)
+
+    @staticmethod
+    def _write(args, pattern, text):
+        for argument in args:
+            match = pattern.match(argument)
+            if match:
+                Path(match.group("path")).write_text(text, encoding="utf-8")
+
+    def kinds(self):
+        return ["tools" if "-c" in c["args"] else "suite" if "pytest" in c["args"] else "diff" for c in self.calls]
+
+
+@pytest.fixture
+def python_root(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def fake_worktree(monkeypatch, tmp_path):
+    created = []
+
+    @contextlib.contextmanager
+    def worktree(root, sha):
+        temp_dir = tmp_path / f"wt{len(created)}"
+        path = temp_dir / "wt"
+        path.mkdir(parents=True)
+        created.append((root, sha, str(path)))
+        yield str(path)
+
+    monkeypatch.setattr(git_client, "temporary_worktree", worktree)
+    return created
+
+
+# ---------------------------------------------------------------- is_python_project
+
+
+@pytest.mark.parametrize("name", ["pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "requirements-dev.txt", "requirements.txt"])
+def test_is_python_project_with_a_python_manifest(tmp_path, name):
+    (tmp_path / name).write_text("", encoding="utf-8")
+
+    assert evidence.is_python_project(str(tmp_path)) is True
+
+
+def test_is_python_project_false_for_another_language(tmp_path):
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+
+    assert evidence.is_python_project(str(tmp_path)) is False
+
+
+def test_is_python_project_false_for_an_empty_folder(tmp_path):
+    assert evidence.is_python_project(str(tmp_path)) is False
+
+
+def test_is_python_project_false_when_a_manifest_name_is_a_folder(tmp_path):
+    (tmp_path / "requirements").mkdir()
+    (tmp_path / "pyproject.toml").mkdir()
+
+    assert evidence.is_python_project(str(tmp_path)) is False
+
+
+def test_is_python_project_false_for_a_missing_folder(tmp_path):
+    assert evidence.is_python_project(str(tmp_path / "missing")) is False
+
+
+# ---------------------------------------------------------------- python_interpreter
+
+
+def make_venv_python(root, executable=True):
+    path = root / evidence.VENV_PYTHON
+    path.parent.mkdir(parents=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR if executable else stat.S_IRUSR | stat.S_IWUSR)
+    return path
+
+
+def test_python_interpreter_prefers_the_project_venv(tmp_path):
+    venv_python = make_venv_python(tmp_path)
+
+    assert evidence.python_interpreter(str(tmp_path)) == str(venv_python)
+
+
+def test_python_interpreter_falls_back_without_a_venv(tmp_path):
+    assert evidence.python_interpreter(str(tmp_path)) == sys.executable
+
+
+def test_python_interpreter_falls_back_when_the_venv_python_is_not_executable(tmp_path):
+    make_venv_python(tmp_path, executable=False)
+
+    assert evidence.python_interpreter(str(tmp_path)) == sys.executable
+
+
+# ---------------------------------------------------------------- child_environment
+
+
+def test_child_environment_drops_the_sensitive_names_and_keeps_the_rest(tmp_path):
+    base = {name: "x" for name in protect_secrets.SENSITIVE_VARIABLE_NAMES}
+    base["HOME"] = "/home/factory"
+
+    env = evidence.child_environment(str(tmp_path / "wt"), str(tmp_path), base)
+
+    assert [name for name in protect_secrets.SENSITIVE_VARIABLE_NAMES if name in env] == []
+    assert env["HOME"] == "/home/factory"
+
+
+def test_child_environment_puts_the_worktree_first_in_pythonpath(tmp_path):
+    worktree = str(tmp_path / "wt")
+
+    env = evidence.child_environment(worktree, str(tmp_path), {"PYTHONPATH": "/previous"})
+
+    assert env["PYTHONPATH"] == os.pathsep.join([os.path.join(worktree, "src"), worktree, "/previous"])
+
+
+def test_child_environment_has_no_trailing_separator_without_a_previous_pythonpath(tmp_path):
+    worktree = str(tmp_path / "wt")
+
+    env = evidence.child_environment(worktree, str(tmp_path), {})
+
+    assert env["PYTHONPATH"] == os.pathsep.join([os.path.join(worktree, "src"), worktree])
+
+
+def test_child_environment_keeps_the_coverage_file_and_bytecode_out_of_the_repo(tmp_path):
+    env = evidence.child_environment(str(tmp_path / "wt"), str(tmp_path), {})
+
+    assert env["COVERAGE_FILE"].startswith(str(tmp_path) + os.sep)
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_child_environment_does_not_change_the_base(tmp_path):
+    base = {"GH_TOKEN": "x"}
+
+    evidence.child_environment(str(tmp_path / "wt"), str(tmp_path), base)
+
+    assert base == {"GH_TOKEN": "x"}
+
+
+# ---------------------------------------------------------------- parse_coverage_xml
+
+
+def test_parse_coverage_xml_reads_lines_and_branches_as_percentages():
+    assert evidence.parse_coverage_xml(COVERAGE_XML) == evidence.Coverage(lines_percent=96.78, branches_percent=95.12)
+
+
+@pytest.mark.parametrize("text", [
+    "<coverage",
+    "",
+    '<coverage branch-rate="0.5"/>',
+    '<coverage line-rate="0.5"/>',
+    '<coverage line-rate="abc" branch-rate="0.5"/>',
+    '<coverage line-rate="1.5" branch-rate="0.5"/>',
+    '<coverage line-rate="nan" branch-rate="0.5"/>',
+    '<coverage line-rate="-0.1" branch-rate="0.5"/>',
+    '<coverage line-rate="inf" branch-rate="0.5"/>',
+])
+def test_parse_coverage_xml_returns_none_for_broken_or_odd_data(text):
+    assert evidence.parse_coverage_xml(text) is None
+
+
+def test_parse_coverage_xml_returns_none_when_the_report_is_too_big(monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", len(COVERAGE_XML) - 1)
+
+    assert evidence.parse_coverage_xml(COVERAGE_XML) is None
+
+
+def test_parse_coverage_xml_accepts_exactly_the_limit(monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", len(COVERAGE_XML.encode("utf-8")))
+
+    assert evidence.parse_coverage_xml(COVERAGE_XML) is not None
+
+
+def test_parse_coverage_xml_accepts_the_edges_zero_and_one():
+    text = '<coverage line-rate="0" branch-rate="1"/>'
+
+    assert evidence.parse_coverage_xml(text) == evidence.Coverage(lines_percent=0.0, branches_percent=100.0)
+
+
+# ---------------------------------------------------------------- parse_diff_cover_json
+
+
+def test_parse_diff_cover_json_reads_percent_changed_lines_and_misses():
+    result = evidence.parse_diff_cover_json(DIFF_JSON)
+
+    assert result == evidence.DiffCoverage(
+        percent=85.0, changed_lines=8, violations=(evidence.FileMisses(path="src/m.py", lines=(4, 9)),),
+    )
+
+
+def test_parse_diff_cover_json_without_changed_lines_is_fully_covered():
+    text = json.dumps({"src_stats": {}, "total_percent_covered": 0, "num_changed_lines": 0})
+
+    assert evidence.parse_diff_cover_json(text) == evidence.DiffCoverage(percent=100.0, changed_lines=0, violations=())
+
+
+@pytest.mark.parametrize("text", [
+    "{",
+    "[]",
+    '{"num_changed_lines": 3}',
+    '{"total_percent_covered": 50}',
+    '{"total_percent_covered": true, "num_changed_lines": 3, "src_stats": {}}',
+    '{"total_percent_covered": 50, "num_changed_lines": true, "src_stats": {}}',
+    '{"total_percent_covered": -1, "num_changed_lines": 3, "src_stats": {}}',
+    '{"total_percent_covered": 101, "num_changed_lines": 3, "src_stats": {}}',
+    '{"total_percent_covered": NaN, "num_changed_lines": 3, "src_stats": {}}',
+    '{"total_percent_covered": 50, "num_changed_lines": -3, "src_stats": {}}',
+    '{"total_percent_covered": 50, "num_changed_lines": 3, "src_stats": []}',
+    '{"total_percent_covered": 50, "num_changed_lines": 3, "src_stats": {"a.py": {"violation_lines": ["x"]}}}',
+    '{"total_percent_covered": 50, "num_changed_lines": 3, "src_stats": {"a.py": {"violation_lines": [true]}}}',
+    '{"total_percent_covered": 50, "num_changed_lines": 3, "src_stats": {"a.py": []}}',
+])
+def test_parse_diff_cover_json_returns_none_for_broken_or_odd_data(text):
+    assert evidence.parse_diff_cover_json(text) is None
+
+
+def test_parse_diff_cover_json_returns_none_when_the_report_is_too_big(monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", len(DIFF_JSON) - 1)
+
+    assert evidence.parse_diff_cover_json(DIFF_JSON) is None
+
+
+# ---------------------------------------------------------------- tools_available
+
+
+def test_tools_available_runs_one_import_check_with_the_given_interpreter(tmp_path):
+    runner = FakeRunner(tools=0)
+
+    available = evidence.tools_available("/py", runner, str(tmp_path), {"K": "v"}, TIMEOUT_S)
+
+    assert available is True
+    assert runner.calls[0]["args"][0] == "/py"
+    assert runner.calls[0]["env"] == {"K": "v"}
+    assert runner.calls[0]["cwd"] == str(tmp_path)
+
+
+def test_tools_available_is_false_when_the_check_fails(tmp_path):
+    assert evidence.tools_available("/py", FakeRunner(tools=1), str(tmp_path), {}, TIMEOUT_S) is False
+
+
+def test_tools_available_is_false_when_the_check_times_out(tmp_path):
+    runner = FakeRunner(tools=0)
+    original = runner.__call__
+
+    def timing_out(*args, **kwargs):
+        original(*args, **kwargs)
+        return outcome(0, timed_out=True)
+
+    assert evidence.tools_available("/py", timing_out, str(tmp_path), {}, TIMEOUT_S) is False
+
+
+# ---------------------------------------------------------------- measure_suite
+
+
+def measure(root, runner, base=BASE_SHA, timeout_s=TIMEOUT_S):
+    return evidence.measure_suite(str(root), HEAD_SHA, base, timeout_s, runner)
+
+
+def test_measure_suite_without_a_python_project_is_not_measured_and_runs_nothing(tmp_path, fake_worktree):
+    runner = FakeRunner()
+
+    report = measure(tmp_path, runner)
+
+    assert report.status == evidence.STATUS_NOT_MEASURED
+    assert report.reason == evidence.NOT_PYTHON_REASON
+    assert runner.calls == []
+    assert fake_worktree == []
+
+
+def test_measure_suite_without_tools_is_not_measured_and_does_not_run_the_suite(python_root, fake_worktree):
+    runner = FakeRunner(tools=1)
+
+    report = measure(python_root, runner)
+
+    assert report.status == evidence.STATUS_NOT_MEASURED
+    assert report.reason == evidence.TOOLS_MISSING_REASON
+    assert runner.kinds() == ["tools"]
+    assert fake_worktree == []
+
+
+def test_measure_suite_green_reads_global_and_diff_coverage(python_root, fake_worktree):
+    runner = FakeRunner()
+
+    report = measure(python_root, runner)
+
+    assert report.status == evidence.STATUS_GREEN
+    assert report.reason is None
+    assert report.coverage == evidence.Coverage(96.78, 95.12)
+    assert report.diff_coverage.percent == 85.0
+    assert runner.kinds() == ["tools", "suite", "diff"]
+
+
+def test_measure_suite_measures_the_requested_sha_in_a_worktree(python_root, fake_worktree):
+    measure(python_root, FakeRunner())
+
+    assert fake_worktree == [(str(python_root), HEAD_SHA, fake_worktree[0][2])]
+
+
+def test_measure_suite_command_has_coverage_and_runs_in_the_worktree_without_secrets(
+    python_root, fake_worktree, monkeypatch,
+):
+    for name in protect_secrets.SENSITIVE_VARIABLE_NAMES:
+        monkeypatch.setenv(name, "placeholder")
+    runner = FakeRunner()
+
+    measure(python_root, runner)
+
+    suite = runner.calls[1]
+    worktree = fake_worktree[0][2]
+    assert suite["args"][1:3] == ["-m", "pytest"]
+    assert {"--cov", "--cov-branch", "-q"} <= set(suite["args"])
+    assert suite["args"][suite["args"].index("-p") + 1] == "no:cacheprovider"
+    assert suite["cwd"] == worktree
+    assert suite["timeout_s"] == TIMEOUT_S
+    assert [name for name in protect_secrets.SENSITIVE_VARIABLE_NAMES if name in suite["env"]] == []
+    assert suite["env"]["COVERAGE_FILE"].startswith(os.path.dirname(worktree))
+
+
+def test_measure_suite_tools_check_also_runs_without_secrets(python_root, fake_worktree, monkeypatch):
+    for name in protect_secrets.SENSITIVE_VARIABLE_NAMES:
+        monkeypatch.setenv(name, "placeholder")
+    runner = FakeRunner()
+
+    measure(python_root, runner)
+
+    assert [name for name in protect_secrets.SENSITIVE_VARIABLE_NAMES if name in runner.calls[0]["env"]] == []
+
+
+def test_measure_suite_diff_command_compares_against_the_base_in_the_worktree(python_root, fake_worktree):
+    runner = FakeRunner()
+
+    measure(python_root, runner)
+
+    diff = runner.calls[2]
+    assert "diff_cover.diff_cover_tool" in diff["args"]
+    assert f"--compare-branch={BASE_SHA}" in diff["args"]
+    assert diff["cwd"] == fake_worktree[0][2]
+    assert diff["timeout_s"] == TIMEOUT_S
+
+
+def test_measure_suite_red_when_pytest_fails(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(suite=evidence.PYTEST_EXIT_FAILED))
+
+    assert report.status == evidence.STATUS_RED
+    assert report.coverage == evidence.Coverage(96.78, 95.12)
+
+
+def test_measure_suite_without_tests_is_not_measured(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(suite=evidence.PYTEST_EXIT_NO_TESTS))
+
+    assert report.status == evidence.STATUS_NOT_MEASURED
+    assert report.reason == evidence.NO_TESTS_REASON
+
+
+@pytest.mark.parametrize("code", [2, 3, 4, 127, -9])
+def test_measure_suite_other_pytest_codes_are_not_measured_and_name_the_code(python_root, fake_worktree, code):
+    report = measure(python_root, FakeRunner(suite=code))
+
+    assert report.status == evidence.STATUS_NOT_MEASURED
+    assert report.reason.startswith(evidence.PYTEST_ERROR_REASON.format(code=code, excerpt="").rstrip())
+
+
+def test_measure_suite_timeout_is_not_measured_and_skips_the_diff(python_root, fake_worktree):
+    runner = FakeRunner(timed_out=True)
+
+    report = measure(python_root, runner)
+
+    assert report.status == evidence.STATUS_NOT_MEASURED
+    assert report.reason == evidence.TIMEOUT_REASON
+    assert "diff" not in runner.kinds()
+
+
+def test_measure_suite_without_base_does_not_run_diff_cover(python_root, fake_worktree):
+    runner = FakeRunner()
+
+    report = measure(python_root, runner, base=None)
+
+    assert report.status == evidence.STATUS_GREEN
+    assert report.diff_coverage is None
+    assert runner.kinds() == ["tools", "suite"]
+
+
+def test_measure_suite_red_still_measures_the_diff(python_root, fake_worktree):
+    runner = FakeRunner(suite=evidence.PYTEST_EXIT_FAILED)
+
+    report = measure(python_root, runner)
+
+    assert report.diff_coverage is not None
+    assert runner.kinds() == ["tools", "suite", "diff"]
+
+
+def test_measure_suite_a_failing_diff_cover_leaves_the_diff_unmeasured(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(diff=1))
+
+    assert report.status == evidence.STATUS_GREEN
+    assert report.diff_coverage is None
+
+
+def test_measure_suite_an_unreadable_coverage_report_leaves_the_coverage_unmeasured(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(coverage_text="<coverage"))
+
+    assert report.status == evidence.STATUS_GREEN
+    assert report.coverage is None
+
+
+def test_measure_suite_without_a_coverage_report_leaves_the_coverage_unmeasured(python_root, fake_worktree):
+    class NoReport(FakeRunner):
+        def _write(self, args, pattern, text):
+            return None
+
+    report = measure(python_root, NoReport())
+
+    assert report.coverage is None
+    assert report.diff_coverage is None
+
+
+def test_measure_suite_a_report_over_the_limit_is_ignored(python_root, fake_worktree, monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", 10)
+
+    report = measure(python_root, FakeRunner())
+
+    assert report.coverage is None
+    assert report.diff_coverage is None
+
+
+def test_measure_suite_reason_is_trimmed_and_masked(python_root, fake_worktree):
+    stdout = "x" * HUGE_OUTPUT_LENGTH + f" {FAKE_TOKEN}"
+
+    report = measure(python_root, FakeRunner(suite=2, stdout=stdout))
+
+    assert len(report.reason) < evidence.REASON_EXCERPT_LIMIT * 2
+    assert FAKE_TOKEN not in report.reason
+
+
+def test_measure_suite_reason_keeps_the_end_of_the_output(python_root, fake_worktree):
+    stdout = "start\n" + "x" * 5_000 + "\nFINAL ERROR"
+
+    report = measure(python_root, FakeRunner(suite=2, stdout=stdout))
+
+    assert "FINAL ERROR" in report.reason
+    assert "start" not in report.reason
+
+
+def test_measure_suite_passes_the_timeout_to_every_command(python_root, fake_worktree):
+    runner = FakeRunner()
+
+    measure(python_root, runner, timeout_s=12.5)
+
+    assert {call["timeout_s"] for call in runner.calls} == {12.5}
+
+
+def test_measure_suite_uses_the_project_interpreter(python_root, fake_worktree):
+    venv_python = make_venv_python(python_root)
+    runner = FakeRunner()
+
+    measure(python_root, runner)
+
+    assert {call["args"][0] for call in runner.calls} == {str(venv_python)}
+
+
+# ---------------------------------------------------------------- coverage_reference
+
+
+def test_coverage_reference_is_the_line_percentage():
+    report = evidence.SuiteReport(evidence.STATUS_GREEN, None, evidence.Coverage(96.78, 95.12), None)
+
+    assert evidence.coverage_reference(report) == 96.78
+
+
+def test_coverage_reference_of_a_red_suite_is_still_the_line_percentage():
+    report = evidence.SuiteReport(evidence.STATUS_RED, None, evidence.Coverage(50.0, 40.0), None)
+
+    assert evidence.coverage_reference(report) == 50.0
+
+
+def test_coverage_reference_is_none_when_not_measured():
+    report = evidence.SuiteReport(evidence.STATUS_NOT_MEASURED, "motivo", None, None)
+
+    assert evidence.coverage_reference(report) is None
+
+
+def test_coverage_reference_is_none_without_coverage_data():
+    report = evidence.SuiteReport(evidence.STATUS_GREEN, None, None, None)
+
+    assert evidence.coverage_reference(report) is None
+
+
+# ---------------------------------------------------------------- literal values and edges (mutation gaps)
+
+
+@pytest.mark.parametrize("instance", [
+    evidence.Coverage(1.0, 1.0),
+    evidence.FileMisses("a.py", (1,)),
+    evidence.DiffCoverage(1.0, 1, ()),
+    evidence.SuiteReport("green", None, None, None),
+])
+def test_report_values_are_immutable(instance):
+    field = next(iter(instance.__dataclass_fields__))
+
+    with pytest.raises(Exception) as error:
+        setattr(instance, field, None)
+
+    assert type(error.value).__name__ == "FrozenInstanceError"
+
+
+def test_interpreter_path_inside_the_project_is_dot_venv_bin_python(tmp_path):
+    path = tmp_path / ".venv" / "bin" / "python"
+    path.parent.mkdir(parents=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    assert evidence.python_interpreter(str(tmp_path)) == str(path)
+
+
+def test_tools_check_isolates_the_interpreter_and_imports_the_three_tools(tmp_path):
+    runner = FakeRunner()
+
+    evidence.tools_available("/py", runner, str(tmp_path), {}, TIMEOUT_S)
+
+    args = runner.calls[0]["args"]
+    assert args[1] == "-I"
+    assert all(name in args[-1] for name in ("pytest", "pytest_cov", "diff_cover"))
+
+
+def test_the_status_names_are_the_documented_ones():
+    assert (evidence.STATUS_GREEN, evidence.STATUS_RED, evidence.STATUS_NOT_MEASURED) == ("green", "red", "not_measured")
+
+
+@pytest.mark.parametrize("code, status", [(0, "green"), (1, "red"), (5, "not_measured"), (2, "not_measured")])
+def test_measure_suite_maps_the_literal_pytest_exit_codes(python_root, fake_worktree, code, status):
+    assert measure(python_root, FakeRunner(suite=code)).status == status
+
+
+def test_measure_suite_reasons_are_readable_spanish(python_root, tmp_path, fake_worktree):
+    assert "sin pruebas" in measure(python_root, FakeRunner(suite=5)).reason
+    assert "tiempo agotado" in measure(python_root, FakeRunner(timed_out=True)).reason
+    assert "faltan herramientas" in measure(python_root, FakeRunner(tools=1)).reason
+    assert "no es Python" in measure(tmp_path, FakeRunner()).reason
+
+
+def test_measure_suite_reason_joins_stdout_and_stderr(python_root, fake_worktree):
+    class Noisy(FakeRunner):
+        def __call__(self, args, **kwargs):
+            result = super().__call__(args, **kwargs)
+            if "pytest" in args:
+                return outcome(2, stdout="from-stdout", stderr="from-stderr")
+            return result
+
+    report = measure(python_root, Noisy())
+
+    assert "from-stdout from-stderr" in report.reason
+
+
+def test_measure_suite_reason_keeps_the_last_words_of_a_long_output(python_root, fake_worktree):
+    stdout = " ".join(f"word{index}" for index in range(400))
+
+    report = measure(python_root, FakeRunner(suite=2, stdout=stdout))
+
+    excerpt = report.reason.split(": ", 1)[1]
+    assert excerpt.endswith("word399")
+    assert len(excerpt) <= evidence.REASON_EXCERPT_LIMIT
+    assert excerpt.startswith("word") and not excerpt.startswith("ord")
+
+
+def test_measure_suite_reason_of_a_single_huge_word_is_cut_to_the_limit(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(suite=2, stdout="y" * 5_000))
+
+    excerpt = report.reason.split(": ", 1)[1]
+    assert set(excerpt) == {"y"}
+    assert len(excerpt) == evidence.REASON_EXCERPT_LIMIT
+
+
+def test_measure_suite_diff_command_is_diff_cover_with_a_json_format(python_root, fake_worktree):
+    runner = FakeRunner()
+
+    measure(python_root, runner)
+
+    args = runner.calls[2]["args"]
+    assert args[1:3] == ["-m", "diff_cover.diff_cover_tool"]
+    assert args[args.index("--format") + 1].startswith("json:")
+
+
+def test_coverage_percentages_keep_two_decimals():
+    text = '<coverage line-rate="0.123456" branch-rate="0.987654"/>'
+
+    assert evidence.parse_coverage_xml(text) == evidence.Coverage(12.35, 98.77)
+
+
+@pytest.mark.parametrize("percent", [0, 100, 0.5, 99.5])
+def test_parse_diff_cover_json_accepts_the_edges_of_the_percentage(percent):
+    text = json.dumps({"total_percent_covered": percent, "num_changed_lines": 2, "src_stats": {}})
+
+    assert evidence.parse_diff_cover_json(text).percent == float(percent)
+
+
+def test_parse_diff_cover_json_accepts_exactly_the_limit(monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", len(DIFF_JSON))
+
+    assert evidence.parse_diff_cover_json(DIFF_JSON) is not None
+
+
+def test_a_report_file_of_exactly_the_limit_is_read(tmp_path, monkeypatch):
+    path = tmp_path / "report.xml"
+    path.write_text(COVERAGE_XML, encoding="utf-8")
+    monkeypatch.setattr(evidence, "MAX_REPORT_BYTES", path.stat().st_size)
+
+    assert evidence._read_report(str(path)) == COVERAGE_XML
+
+
+def test_the_default_report_limit_is_five_megabytes():
+    assert evidence.MAX_REPORT_BYTES == 5_000_000

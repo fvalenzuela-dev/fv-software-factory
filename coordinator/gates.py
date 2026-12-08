@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import board
+import evidence
 import git_client
 import protect_secrets
 import verdicts
@@ -34,6 +35,7 @@ GATE_PATHS = "paths"
 GATE_SIZE = "size"
 GATE_VERDICT = "verdict"
 GATE_EXPLORER = "explorer"
+GATE_SUITE = "suite"
 SHORT_SHA_LENGTH = 7
 REASON_SEPARATOR = " | "
 LIST_SEPARATOR = verdicts.LIST_SEPARATOR
@@ -92,6 +94,11 @@ VERDICT_MANUAL_WITH_BLOCKING_MESSAGE = "El revisor pidió revisión manual y dej
 VERDICT_NO_DOUBTS_MESSAGE = "La confianza es baja y el revisor no explicó sus dudas."
 VERDICT_REVIEWER_MISSING_MESSAGE = "El veredicto no dice quién es el revisor."
 VERDICT_REVIEWER_MISMATCH_MESSAGE = "El veredicto dice que el revisor es '{declared}', pero se lanzó '{launched}'."
+
+SUITE_CHECKED = "suite en HEAD, cobertura global y cobertura sobre el diff"
+SUITE_RED_MESSAGE = "La suite falla en HEAD."
+SUITE_NOT_MEASURED_MESSAGE = "La suite no se midió: {reason}"
+SUITE_LOW_DIFF_MESSAGE = "La cobertura sobre el diff es {percent} %, menor que el mínimo de {minimum} %."
 
 EXPLORER_CHECKED = "secciones obligatorias del informe del explorer"
 EXPLORER_UNREADABLE_MESSAGE = "La corrida sigue sin hallazgos del explorer: {problems}"
@@ -399,3 +406,41 @@ def check_explorer(report: verdicts.ExplorerReport) -> GateResult:
         return _decide(GATE_EXPLORER, EXPLORER_CHECKED, [], [], [])
     reason = EXPLORER_UNREADABLE_MESSAGE.format(problems=REASON_SEPARATOR.join(report.problems))
     return _decide(GATE_EXPLORER, EXPLORER_CHECKED, [], [], [reason])
+
+
+def _suite_data(report: evidence.SuiteReport) -> Dict[str, Any]:
+    """Return the figures of a suite report for the trace (never the output of pytest)."""
+    coverage, diff = report.coverage, report.diff_coverage
+    return {
+        "status": report.status,
+        "lines_percent": None if coverage is None else coverage.lines_percent,
+        "branches_percent": None if coverage is None else coverage.branches_percent,
+        "diff_percent": None if diff is None else diff.percent,
+        "changed_lines": None if diff is None else diff.changed_lines,
+    }
+
+
+def check_suite(report: evidence.SuiteReport, min_diff_percent: float = evidence.MIN_DIFF_COVERAGE) -> GateResult:
+    """Check the suite measured by Python: red goes back to the implementer, the rest is friction at most.
+
+    A red suite in ``HEAD`` is a fact (``T-12``), so the work goes back before the reviewers start. A suite
+    that could not be measured, or a diff coverage below the minimum (``diff-cover`` only measures lines and
+    an exclusion can be legitimate, ``T-09``), is friction: the ``test-reviewer`` decides with the numbers.
+
+    Args:
+        report: Result of ``evidence.measure_suite`` at ``HEAD`` (with the base, to get the diff).
+        min_diff_percent: Minimum coverage of the diff; exactly the minimum passes.
+
+    Returns:
+        The gate result, with the figures in ``data``.
+    """
+    returned: List[str] = []
+    friction: List[str] = []
+    if report.status == evidence.STATUS_RED:
+        returned.append(SUITE_RED_MESSAGE)
+    elif report.status == evidence.STATUS_NOT_MEASURED:
+        friction.append(SUITE_NOT_MEASURED_MESSAGE.format(reason=report.reason))
+    diff = report.diff_coverage
+    if diff is not None and diff.percent < min_diff_percent:
+        friction.append(SUITE_LOW_DIFF_MESSAGE.format(percent=diff.percent, minimum=min_diff_percent))
+    return _decide(GATE_SUITE, SUITE_CHECKED, [], returned, friction, _suite_data(report))

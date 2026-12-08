@@ -7,10 +7,13 @@ the agent writes to the same repository), and any failure is a ``GitError`` with
 Spanish. A git error is never an approved gate: the caller ends the run as not accepted.
 """
 
+import contextlib
 import hashlib
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import board
 
@@ -34,6 +37,8 @@ BRANCH_EXISTS_MESSAGE = "La rama '{branch}' ya existe; una corrida nueva no reut
 MALFORMED_DIFF_MESSAGE = "La salida de git diff no tiene el formato esperado: {detail}."
 MALFORMED_REFS_MESSAGE = "La salida de git for-each-ref no tiene el formato esperado: {detail}."
 PATH_LIST_SEPARATOR = ", "
+WORKTREE_DIR_NAME = "wt"
+WORKTREE_TEMP_PREFIX = "factory-worktree-"
 
 
 class GitError(RuntimeError):
@@ -265,3 +270,43 @@ def changed_paths(root: str, base: str) -> List[ChangedPath]:
     base_sha = _resolve(root, base)
     output = _git(root, ["diff", "--raw", "-z", "--no-abbrev", *board.DIFF_SAFE_ARGUMENTS, base_sha, "HEAD"])
     return parse_raw_diff(output)
+
+
+def _discard_worktree(root: str, worktree: str, temp_dir: str) -> None:
+    """Remove a temporary worktree, its git entry and its folder; a failure here never hides another error."""
+    for arguments in (["worktree", "remove", "--force", worktree], ["worktree", "prune"]):
+        try:
+            _git(root, arguments)
+        except GitError:
+            continue
+    shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def temporary_worktree(root: str, sha: str) -> Iterator[str]:
+    """Check ``sha`` out in a temporary worktree outside the repository and remove it on exit.
+
+    The worktree lives in a folder of ``tempfile.mkdtemp`` (the path handed over is ``<folder>/wt``) and is
+    created detached, so no ref is created; git only writes to ``.git/worktrees/``, never to the config or
+    the hooks (``board.run_git`` runs without hooks). A worktree left by a dead coordinator is pruned first.
+    On exit, also if the block raises, the worktree, its git entry and its folder are removed.
+
+    Args:
+        root: Repository root.
+        sha: Commit to check out (validated before anything is created).
+
+    Yields:
+        The absolute path of the worktree.
+
+    Raises:
+        GitError: If ``sha`` is invalid or unknown, or git cannot create the worktree.
+    """
+    full_sha = _resolve(root, sha)
+    _git(root, ["worktree", "prune"])
+    temp_dir = tempfile.mkdtemp(prefix=WORKTREE_TEMP_PREFIX)
+    worktree = os.path.join(temp_dir, WORKTREE_DIR_NAME)
+    try:
+        _git(root, ["worktree", "add", "--detach", worktree, full_sha])
+        yield worktree
+    finally:
+        _discard_worktree(root, worktree, temp_dir)
