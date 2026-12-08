@@ -65,6 +65,7 @@ NO_BYTECODE_VALUE = "1"
 LINE_RATE_ATTRIBUTE = "line-rate"
 BRANCH_RATE_ATTRIBUTE = "branch-rate"
 WORD_SEPARATOR = " "
+XML_FORBIDDEN_MARKERS = ("<!DOCTYPE", "<!ENTITY")
 
 STATUS_MEASURED = "measured"
 RUN_NO_TESTS = "no_tests"
@@ -302,6 +303,20 @@ def _rate_to_percent(value: Optional[str]) -> Optional[float]:
     return round(rate * PERCENT_FACTOR, PERCENT_DECIMALS)
 
 
+def _parse_xml(text: str) -> Optional[ElementTree.Element]:
+    """Parse a report written by a process that runs the code of an agent, or return ``None``.
+
+    The text is refused when it is bigger than ``MAX_REPORT_BYTES`` or declares a ``DOCTYPE`` or an entity
+    (the parser would expand nested entities into gigabytes); it is also refused when it is not XML.
+    """
+    if len(text) > MAX_REPORT_BYTES or any(marker in text for marker in XML_FORBIDDEN_MARKERS):
+        return None
+    try:
+        return ElementTree.fromstring(text)
+    except (ElementTree.ParseError, ValueError):
+        return None
+
+
 def parse_coverage_xml(text: str) -> Optional[Coverage]:
     """Read the global line and branch coverage from a Cobertura ``coverage.xml``.
 
@@ -312,11 +327,8 @@ def parse_coverage_xml(text: str) -> Optional[Coverage]:
         The coverage, or ``None`` if the text is too big, is not XML or the rates are missing or odd.
         It never raises.
     """
-    if len(text) > MAX_REPORT_BYTES:
-        return None
-    try:
-        root = ElementTree.fromstring(text)
-    except (ElementTree.ParseError, ValueError):
+    root = _parse_xml(text)
+    if root is None:
         return None
     lines = _rate_to_percent(root.get(LINE_RATE_ATTRIBUTE))
     branches = _rate_to_percent(root.get(BRANCH_RATE_ATTRIBUTE))
@@ -508,7 +520,6 @@ def coverage_reference(report: SuiteReport) -> Optional[float]:
     return None if report.coverage is None else report.coverage.lines_percent
 
 
-
 def _case_outcome(case: ElementTree.Element) -> Tuple[str, Optional[ElementTree.Element]]:
     """Return the outcome of a ``testcase`` element and the child element that tells it."""
     for tag, outcome in CHILD_OUTCOMES:
@@ -533,7 +544,7 @@ def _exception_of(attribute: str, text: str) -> Optional[str]:
 
 def _message_of(attribute: str, text: str) -> str:
     """Return the message: the missing fixture, the last ``E`` line of a collection failure or the attribute."""
-    fixture = FIXTURE_PATTERN.search(attribute + "\n" + text)
+    fixture = FIXTURE_PATTERN.search(attribute) or FIXTURE_PATTERN.search(text)
     if fixture:
         return fixture.group(0)
     if attribute == COLLECTION_FAILURE_MESSAGE:
@@ -547,7 +558,8 @@ def _read_case(case: ElementTree.Element) -> TestOutcome:
     """Read one ``testcase`` element into a ``TestOutcome``."""
     name = case.get("name", "")
     classname = case.get("classname", "")
-    test_id = f"{classname}{TEST_ID_SEPARATOR}{name}" if classname else name
+    full_id = f"{classname}{TEST_ID_SEPARATOR}{name}" if classname else name
+    test_id = traces_redact.redact_text(full_id, MESSAGE_LIMIT)
     outcome, child = _case_outcome(case)
     if child is None:
         return TestOutcome(test_id, outcome, None, "")
@@ -568,13 +580,8 @@ def parse_junit(text: str) -> Optional[Tuple[TestOutcome, ...]]:
         One ``TestOutcome`` per ``testcase`` at any depth, or ``None`` if the text is too big, is not XML or
         its root is not ``testsuites``/``testsuite``. It never raises.
     """
-    if len(text) > MAX_REPORT_BYTES:
-        return None
-    try:
-        root = ElementTree.fromstring(text)
-    except (ElementTree.ParseError, ValueError):
-        return None
-    if root.tag not in JUNIT_ROOTS:
+    root = _parse_xml(text)
+    if root is None or root.tag not in JUNIT_ROOTS:
         return None
     return tuple(_read_case(case) for case in root.iter(JUNIT_TEST_CASE))
 
@@ -616,6 +623,11 @@ def is_documentation_path(path: str) -> bool:
     return path.endswith(DOCUMENTATION_SUFFIX) or path.split(board.PATH_SEPARATOR)[0] == DOCUMENTATION_FOLDER
 
 
+def _is_regular_file(path: str) -> bool:
+    """Return True for a regular file that is not a symbolic link (a link could point outside the worktree)."""
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
 def run_tests(
     root: str,
     sha: str,
@@ -644,7 +656,7 @@ def run_tests(
         return TestRun(RUN_NO_TESTS, None, ())
     python = python_interpreter(root)
     with git_client.temporary_worktree(root, sha) as worktree:
-        existing = [path for path in files if os.path.isfile(os.path.join(worktree, path))]
+        existing = [path for path in files if _is_regular_file(os.path.join(worktree, path))]
         if not existing:
             return TestRun(RUN_NO_TESTS, None, ())
         temp_dir = os.path.dirname(worktree)
