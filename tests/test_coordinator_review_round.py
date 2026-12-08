@@ -753,3 +753,15 @@ def test_round_result_and_answers_are_frozen():
         result.stop = "x"
     with pytest.raises(dataclasses.FrozenInstanceError):
         one.file = "x"
+
+
+def test_the_failure_messages_a_person_reads():
+    assert review_round.HEAD_MISMATCH_MESSAGE.format(found="a", expected="b") == (
+        "El HEAD del repositorio es a y la ronda revisa b."
+    )
+    assert review_round.GIT_FAILED_MESSAGE.format(detail="x") == "No se pudo comprobar el repositorio: x"
+    assert review_round.VERDICT_OUTSIDE_MESSAGE.format(reviewer="r") == (
+        "La ruta del veredicto de r sale de la carpeta de veredictos del trabajo; no se escribió nada."
+    )
+    assert review_round.VERDICT_WRITE_FAILED_MESSAGE.format(reviewer="r") == "No se pudo guardar el veredicto de r."
+    assert review_round.COMBINE_FAILED_MESSAGE == "No se pudo combinar los veredictos de la ronda con board.py."
