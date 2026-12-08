@@ -785,3 +785,20 @@ def test_run_plain_sends_the_stdin_it_is_given_without_tokens(tmp_path: Path):
 
     assert runner.calls[0].stdin == "hello"
     assert CLAUDE_TOKEN not in runner.calls[0].env and GITHUB_TOKEN not in runner.calls[0].env
+
+
+def test_the_viewer_command_is_the_one_e10_always_used():
+    command = infra_experiments.viewer_command(VIEWER_PORT)
+
+    assert command == [
+        "python3",
+        "-I",
+        "-u",
+        "/factory/board/trace_server.py",
+        "--root",
+        "/workspace/repo",
+        "--bind",
+        "all",
+        "--port",
+        str(VIEWER_PORT),
+    ]

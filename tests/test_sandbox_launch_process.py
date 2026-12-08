@@ -95,3 +95,16 @@ def test_a_bundle_that_is_a_symbolic_link_is_refused(tmp_path, source_and_target
         launch.import_bundle(str(target), link, BRANCH)
 
     assert git(target, "branch", "--list", BRANCH) == ""
+
+
+def test_the_rescue_subcommand_starts_in_a_clean_interpreter_and_lists_its_run_id():
+    completed = subprocess.run(
+        [sys.executable, "-I", str(LAUNCH_SCRIPT), "rescatar", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_S,
+        check=False,
+    )
+
+    assert completed.returncode == 0
+    assert "run_id" in completed.stdout

@@ -1,22 +1,46 @@
 """Tests of the launcher (``sandbox/launch.py``): Docker, Claude and the host bundle steps are simulated.
 
-The host repository is a real temporary git repo (the pre-checks use real git); only the bundle
-verification and the ``fetch`` go through a fake git, so no test needs a real bundle here.
+The shared fakes live in ``launch_support``; the host repository is a real temporary git repo.
 """
 
 import json
-import subprocess
-from datetime import datetime
-from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import pytest
 
-import board
-import experiments
 import factory_experiments
 import launch
 import sandbox_config
+from launch_support import (  # noqa: F401 - ``project`` is a fixture used by name
+    BRANCH,
+    CONTAINER,
+    JOB_ID,
+    LATER_NOW,
+    OTHER_REQUEST_SLUG,
+    PLUGIN_SHA,
+    RUN_ID,
+    RUN_SCRIPT,
+    FakeGit,
+    LaunchRunner,
+    assert_in_order,
+    git_in,
+    is_branch_check,
+    is_bundle_create,
+    is_bundle_cp,
+    is_bundle_verify,
+    is_cleanup,
+    is_host_fetch,
+    is_identity,
+    is_plugin_sha,
+    is_remove,
+    is_stop,
+    is_tee,
+    is_traces_cp,
+    launch_main,
+    project,
+    result_json,
+    run_folder,
+)
 from sandbox_support import (
     CLAUDE_TOKEN,
     CLAUDE_VALUE,
@@ -24,215 +48,16 @@ from sandbox_support import (
     FIXED_NOW,
     GITHUB_TOKEN,
     GITHUB_VALUE,
-    Call,
     FakeRunner,
     is_archive,
     is_backup,
     is_clone,
-    is_exec,
     is_firewall,
     is_mkdir,
     is_run,
     is_tar,
-    seed_factory_events,
 )
 
-JOB_ID = "humo-directo"
-BRANCH = "feature/humo-directo"
-RUN_ID = "humo-directo-20261205-103015"
-CONTAINER = f"fabrica-{RUN_ID}"
-RUN_SCRIPT = "/factory/coordinator/run.py"
-REPORT = "Resultado: aceptada\nRama: feature/humo-directo"
-BUNDLE_BYTES = b"bundle-bytes"
-LATER_NOW = datetime(2026, 12, 5, 10, 30, 16)
-PLUGIN_SHA = "a" * 40
-OTHER_REQUEST_SLUG = "otro-pedido"
-
-
-def is_run_script(args: List[str]) -> bool:
-    return is_exec(args) and RUN_SCRIPT in args
-
-
-def is_identity(args: List[str]) -> bool:
-    return is_exec(args) and "user.name" in args
-
-
-def is_tee(args: List[str]) -> bool:
-    return is_exec(args) and "tee" in args
-
-
-def is_branch_check(args: List[str]) -> bool:
-    return is_exec(args) and "rev-parse" in args
-
-
-def is_bundle_create(args: List[str]) -> bool:
-    return is_exec(args) and "bundle" in args and "create" in args
-
-
-def is_cp(args: List[str]) -> bool:
-    return args[:2] == ["docker", "cp"]
-
-
-def is_bundle_cp(args: List[str]) -> bool:
-    return is_cp(args) and args[2].endswith("rama.bundle")
-
-
-def is_traces_cp(args: List[str]) -> bool:
-    return is_cp(args) and args[2].endswith("traces.db")
-
-
-def is_bundle_verify(args: List[str]) -> bool:
-    return args[:3] == ["git", "bundle", "verify"]
-
-
-def is_host_fetch(args: List[str]) -> bool:
-    return args[:1] == ["git"] and "fetch" in args
-
-
-def is_plugin_sha(args: List[str]) -> bool:
-    return args[:2] == ["git", "-C"] and args[2] == str(experiments.FACTORY_ROOT) and "rev-parse" in args
-
-
-def is_cleanup(args: List[str]) -> bool:
-    return is_exec(args) and "rm" in args and "-f" in args
-
-
-def is_stop(args: List[str]) -> bool:
-    return args[:2] == ["docker", "stop"]
-
-
-def is_remove(args: List[str]) -> bool:
-    return args[:2] == ["docker", "rm"]
-
-
-class LaunchRunner(FakeRunner):
-    """A fake process border that also answers the run of ``run.py`` and the branch of the clone."""
-
-    def __init__(
-        self,
-        run_code: int = 0,
-        run_stdout: str = REPORT,
-        branch_exists: bool = True,
-        interrupt: bool = False,
-        on_container_run: Optional[Callable[[], None]] = None,
-        raises: Optional[BaseException] = None,
-        **overrides: Any,
-    ) -> None:
-        def seed(conn: Any) -> None:
-            seed_factory_events(conn, JOB_ID)
-
-        overrides.setdefault("traces_seed", seed)
-        super().__init__(**overrides)
-        self.run_code = run_code
-        self.run_stdout = run_stdout
-        self.branch_exists = branch_exists
-        self.interrupt = interrupt
-        self.on_container_run = on_container_run
-        self.raises = raises
-
-    def copy_traces(self, destination: Path) -> None:
-        """Bring a bundle for ``rama.bundle`` and the seeded traces for anything else."""
-        if destination.name.endswith("rama.bundle"):
-            destination.write_bytes(BUNDLE_BYTES)
-        else:
-            super().copy_traces(destination)
-
-    def answer_other(self, arguments: List[str]) -> experiments.CommandOutput:
-        """Answer the coordinator run and the branch check; leave the rest to the base class."""
-        if is_run(arguments) and self.on_container_run is not None:
-            self.on_container_run()
-        if is_run_script(arguments):
-            if self.interrupt:
-                raise KeyboardInterrupt
-            if self.raises is not None:
-                raise self.raises
-            return experiments.CommandOutput(self.run_code, self.run_stdout, "")
-        if is_branch_check(arguments):
-            return experiments.CommandOutput(0 if self.branch_exists else 1, "", "")
-        return super().answer_other(arguments)
-
-
-class FakeGit:
-    """Records the bundle verification and the fetch in the runner log; real git for the rest."""
-
-    def __init__(self, runner: FakeRunner, fail_on: Optional[str] = None, plugin_fails: bool = False) -> None:
-        self.runner = runner
-        self.fail_on = fail_on
-        self.plugin_fails = plugin_fails
-
-    def __call__(self, root: str, args: List[str]) -> str:
-        if root == str(experiments.FACTORY_ROOT):
-            self.runner.calls.append(Call(["git", "-C", root, *args], None, None, {}))
-            if self.plugin_fails:
-                raise board.BoardError("simulated git failure")
-            return PLUGIN_SHA + "\n"
-        if "bundle" not in args and "fetch" not in args:
-            return board.run_git(root, args)
-        self.runner.calls.append(Call(["git", *args], None, None, {}))
-        if self.fail_on in args:
-            raise board.BoardError("simulated git failure")
-        return ""
-
-
-def git_in(path: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-        check=True,
-        capture_output=True,
-    )
-
-
-@pytest.fixture
-def project(tmp_path: Path) -> Path:
-    """A real host repo with one commit."""
-    root = tmp_path / "project"
-    root.mkdir()
-    git_in(root, "init", "-q", "-b", "main")
-    (root / "README.md").write_text("hello\n", encoding="utf-8")
-    git_in(root, "add", "README.md")
-    git_in(root, "commit", "-q", "-m", "first")
-    return root
-
-
-def write_request(tmp_path: Path, data: Optional[Dict[str, Any]] = None) -> Path:
-    path = tmp_path / "pedido.json"
-    path.write_text(json.dumps(factory_experiments.DIRECT_REQUEST if data is None else data), encoding="utf-8")
-    return path
-
-
-def launch_main(
-    tmp_path: Path,
-    project: Path,
-    runner: FakeRunner,
-    data: Optional[Dict[str, Any]] = None,
-    environ: Optional[Dict[str, str]] = None,
-    git: Optional[Callable[[str, List[str]], str]] = None,
-    now: datetime = FIXED_NOW,
-    extra: Sequence[str] = (),
-) -> int:
-    request_path = write_request(tmp_path, data)
-    return launch.main(
-        ["--repo", str(project), "--request", str(request_path), *extra],
-        runner=runner,
-        environ=ENVIRON if environ is None else environ,
-        now=lambda: now,
-        clock=lambda: 0.0,
-        git=FakeGit(runner) if git is None else git,
-    )
-
-
-def run_folder(project: Path) -> Path:
-    return project / ".harness" / "corridas" / RUN_ID
-
-
-def result_json(project: Path) -> Dict[str, Any]:
-    return json.loads((run_folder(project) / "resultado.json").read_text(encoding="utf-8"))
-
-
-def assert_in_order(runner: FakeRunner, predicates: Sequence[Callable[[List[str]], bool]]) -> None:
-    position = 0
-    for predicate in predicates:
-        position = runner.find(predicate, position) + 1
 
 
 def test_without_the_claude_token_it_exits_2_and_runs_nothing(tmp_path, project, capsys):
@@ -559,15 +384,16 @@ def test_the_plugin_sha_is_taken_before_the_container_starts(tmp_path, project):
     assert runner.find(is_plugin_sha) < runner.find(is_run)
 
 
-def test_the_manual_recovery_command_verifies_the_bundle_and_runs_in_the_project(tmp_path, project, capsys):
+def test_a_branch_that_could_not_come_back_points_to_the_rescue_command_not_to_a_manual_one(
+    tmp_path, project, capsys
+):
     runner = LaunchRunner()
 
     launch_main(tmp_path, project, runner, git=FakeGit(runner, fail_on="fetch"))
 
     out = capsys.readouterr().out
-    assert "git bundle verify" in out
-    assert "transfer.fsckObjects=true" in out
-    assert "carpeta del proyecto" in out
+    assert f"python3 sandbox/launch.py rescatar {RUN_ID}" in out
+    assert "docker cp" not in out
 
 
 def test_a_bundle_that_failed_verification_is_not_offered_for_a_manual_fetch(tmp_path, project, capsys):
