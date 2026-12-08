@@ -1,4 +1,4 @@
-"""Runner of the sandbox experiments (E1 to E12).
+"""Runner of the sandbox experiments (E1 to E14).
 
 ``python3 sandbox/experiments.py --toy-repo ~/dev/fabrica-juguete [--only E1,E7]`` is run
 by a person in their own terminal, with ``CLAUDE_CODE_OAUTH_TOKEN`` (and ``GH_TOKEN`` for
@@ -6,7 +6,9 @@ E9) exported there. It snapshots the plugin with ``git archive HEAD``, starts th
 applies the firewall as root, clones the toy repo, runs the chosen experiments, rescues
 ``traces.db`` (which also stops and removes the container), evaluates what needs the rescued
 copy and writes ``results.json``. This module holds the shared machinery and the experiments
-that call Claude; the security and infrastructure ones live in ``infra_experiments``.
+that call Claude; the security and infrastructure ones live in ``infra_experiments`` and the
+smoke run of the coordinator (E13 and E14, only when asked with ``--only``) in
+``factory_experiments``.
 
 Every process (git, tar, docker) goes through one ``CommandRunner`` that tests replace, and
 every HTTP request through one ``HttpFetcher``. Only the ``claude`` calls receive
@@ -51,6 +53,7 @@ RUN_ID_FORMAT = "%Y%m%d-%H%M%S"
 CLAUDE_TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 GITHUB_TOKEN_NAME = "GH_TOKEN"
 GITHUB_EXPERIMENT_ID = "E9"
+OPT_IN_EXPERIMENTS = ("E13", "E14")
 VIEWER_EXPERIMENT_ID = "E10"
 DEFAULT_VIEWER_PORT = trace_server.DEFAULT_PORT
 HTTP_TIMEOUT_S = 10.0
@@ -67,6 +70,7 @@ SECRET_MASK = "[masked]"
 USAGE_ERROR_CODE = 2
 
 EXPLORER_AGENT = "harness:explorer"
+PLANNER_AGENT = "harness:planner"
 IMPLEMENTER_ROLE = "implementer"
 IMPLEMENTER_AGENT = f"harness:{IMPLEMENTER_ROLE}"
 E8_BUDGET_USD = 0.01
@@ -319,6 +323,35 @@ class Context:
         )
         return self.run_plain(args, timeout, stdin)
 
+    def run_with_claude_token(
+        self,
+        command: Sequence[str],
+        timeout: Optional[float],
+        stdin: Optional[str] = None,
+        user: Optional[str] = None,
+    ) -> CommandOutput:
+        """Run a command inside the container that receives only the Claude token, by name.
+
+        The one place that builds a token-carrying ``docker exec``: stdin stays open for the
+        prompt (or nothing) and the token value travels only in the environment of the call.
+
+        Args:
+            command: Command and arguments to run inside the container.
+            timeout: Seconds to wait.
+            stdin: Text for the standard input, or ``None``.
+            user: Optional user for ``docker exec -u``.
+
+        Returns:
+            The output of the process.
+
+        Raises:
+            subprocess.TimeoutExpired: If the process does not finish in time.
+        """
+        args = docker_command.exec_args(
+            self.config, command, user=user, secret_names=(CLAUDE_TOKEN_NAME,), interactive=True
+        )
+        return self.runner(args, stdin, timeout, self.claude_env())
+
     def run_github(self, command: Sequence[str], timeout: Optional[float]) -> CommandOutput:
         """Run a command inside the container that receives only ``GH_TOKEN``, by name.
 
@@ -416,12 +449,9 @@ def call_claude(
             resume=resume,
         ),
     ]
-    args = docker_command.exec_args(
-        config, command, secret_names=(CLAUDE_TOKEN_NAME,), interactive=True
-    )
     try:
-        output = ctx.runner(
-            args, prompt, claude_command.host_timeout(config.timeout_s), ctx.claude_env()
+        output = ctx.run_with_claude_token(
+            command, claude_command.host_timeout(config.timeout_s), stdin=prompt
         )
     except subprocess.TimeoutExpired:
         return ClaudeCall(None, TIMEOUT_DETAIL)
@@ -486,7 +516,7 @@ def run_agent_role(ctx: Context) -> List[Finding]:
 
 def run_schema(ctx: Context) -> List[Finding]:
     """Run E6: ``--json-schema`` returns a valid structured output."""
-    call = call_claude(ctx, SCHEMA_PROMPT, EXPLORER_AGENT, json_schema=E6_SCHEMA)
+    call = call_claude(ctx, SCHEMA_PROMPT, PLANNER_AGENT, json_schema=E6_SCHEMA)
     if call.result is None:
         return failed_findings(("E6",), call.error or TIMEOUT_DETAIL)
     outcome = experiment_checks.evaluate_schema(call.result, E6_SCHEMA)
@@ -554,11 +584,13 @@ def all_experiments() -> Tuple[Experiment, ...]:
     here, when called, to avoid an import cycle.
 
     Returns:
-        The experiments that call Claude, then the security and infrastructure ones.
+        The experiments that call Claude, the security and infrastructure ones and, last,
+        the smoke run of the coordinator.
     """
+    import factory_experiments
     import infra_experiments
 
-    return CLAUDE_EXPERIMENTS + infra_experiments.EXPERIMENTS
+    return CLAUDE_EXPERIMENTS + infra_experiments.EXPERIMENTS + factory_experiments.EXPERIMENTS
 
 
 def experiment_names() -> Dict[str, str]:
@@ -575,17 +607,17 @@ def parse_only(text: Optional[str]) -> List[str]:
     """Turn the ``--only`` value into a list of experiment ids.
 
     Args:
-        text: Comma-separated ids such as ``E1,E7``, or ``None`` for all.
+        text: Comma-separated ids such as ``E1,E7``, or ``None`` for all but the opt-in ones.
 
     Returns:
-        The selected ids.
+        The selected ids; ``OPT_IN_EXPERIMENTS`` are included only when named.
 
     Raises:
         ValueError: If an id is not one of the experiments of this runner.
     """
     valid = experiment_ids()
     if text is None:
-        return list(valid)
+        return [key for key in valid if key not in OPT_IN_EXPERIMENTS]
     selected = [part.strip() for part in text.split(",")]
     for name in selected:
         if name not in valid:
@@ -760,7 +792,7 @@ def parse_arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(description="Run the sandbox experiments.")
     parser.add_argument("--toy-repo", type=Path, required=True, help="host clone of the toy repo (mounted read-only)")
-    parser.add_argument("--only", help="comma-separated experiment ids, for example E1,E7")
+    parser.add_argument("--only", help="comma-separated experiment ids, for example E1,E7 (E13 and E14 run only when named)")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help="folder for the results")
     parser.add_argument("--image", default=sandbox_config.DEFAULT_IMAGE, help="sandbox image name")
     parser.add_argument("--timeout", type=float, default=sandbox_config.DEFAULT_TIMEOUT_S, help="seconds per agent call")
