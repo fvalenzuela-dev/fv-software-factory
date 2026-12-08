@@ -1055,3 +1055,53 @@ def test_a_gate_reason_with_hostile_paths_stays_inside_its_data_block(tmp_path):
         briefs.LABEL_GATE_REASONS, briefs.ITEM_FORMAT.format(text=reason), briefs.GATE_REASONS_LIMIT
     )
     assert expected in cycle.prompt(1)
+
+
+# ---------------------------------------------------------------- literal values and ordering
+
+
+def test_the_words_of_the_outcome_have_their_literal_value():
+    assert review_cycle.IMPLEMENTER_AGENT == "implementer"
+    assert review_cycle.RESULT_NOT_ACCEPTED == "not_accepted"
+    assert review_cycle.REASON_GATE_FAILED == "gate_failed"
+    assert review_cycle.REASON_REVIEW_FAILED == "review_failed"
+    assert review_cycle.REASON_IMPLEMENTER_FAILED == "implementer_failed"
+
+
+def test_the_texts_a_person_reads_have_their_literal_value(tmp_path):
+    assert review_cycle.THREE_RETURNS_MESSAGE.format(count=3) == (
+        "El trabajo volvió 3 veces al implementer: se llegó al máximo."
+    )
+    assert review_cycle.DIFF_CHECK_FAILED_MESSAGE == "No se pudo medir el tamaño del cambio con board.py."
+    timeout = Cycle(tmp_path / "a", [process_outcome("", returncode=1, timed_out=True)])
+    assert timeout.run().detail == ("El implementer no entregó una respuesta usable: timeout",)
+    failure = Cycle(tmp_path / "b", [], launcher_override=FakeLauncher([launcher.Launch(None, None, None, "no vale")]))
+    assert failure.run().detail == ("El implementer no entregó una respuesta usable: no vale",)
+    session = Cycle(tmp_path / "c", [], launcher_override=FakeLauncher([launcher.Launch(agent_run_without_session(), None, None, None)]))
+    assert session.run().detail == (
+        "El implementer no entregó una respuesta usable: la respuesta no trae una sesión que reanudar",
+    )
+
+
+def test_check_implementation_takes_return_over_an_earlier_friction(tmp_path):
+    cycle = Cycle(tmp_path / "a", ["Informe"])
+    cycle.board.diff_result = {"files": 9, "lines": 900, "limits": {}, "exceeded": ["files"]}
+    cycle.measures.suite = evidence.SuiteReport(evidence.STATUS_RED, None, None, None)
+
+    check = review_cycle.check_implementation(cycle.setup, cycle.tools, 0, snapshot(), 1)
+
+    assert [item.outcome for item in check.gates][-2:] == [gates.OUTCOME_FRICTION, gates.OUTCOME_RETURN]
+    assert check.outcome == gates.OUTCOME_RETURN
+
+
+def test_check_implementation_without_tdd_measures_no_suite_and_is_frozen(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe"], tdd=False)
+    cycle.git.commit_list = [commit("docs{}: nota".format(COMPLETE_SCOPE), "README.md")]
+
+    check = review_cycle.check_implementation(cycle.setup, cycle.tools, 0, snapshot(), 1)
+
+    assert check.suite is None
+    assert check.red_green is None
+    assert check.outcome == gates.OUTCOME_PASS
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        check.outcome = gates.OUTCOME_FAIL
