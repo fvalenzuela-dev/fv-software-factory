@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="2" skipped="1" tests="5" time="0.024"><testcase classname="tests.test_a" name="test_ok" time="0.000" /><testcase classname="tests.test_a" name="test_assert" time="0.000"><failure message="assert 1 == 2">def test_assert():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+tests/test_a.py:10: AssertionError</failure></testcase><testcase classname="tests.test_a" name="test_attr" time="0.000"><failure message="AttributeError: module 'm' has no attribute 'f'">def test_attr():
+&gt;       m.f()
+E       AttributeError: module 'm' has no attribute 'f'
+
+tests/test_a.py:14: AttributeError</failure></testcase><testcase classname="tests.test_a" name="test_fixture" time="0.000"><error message="failed on setup with &quot;file /work/tests/test_a.py, line 17&#10;  def test_fixture(xyz):&#10;E       fixture 'xyz' not found&#10;&gt;       available fixtures: capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, cov, doctest_namespace, monkeypatch, no_cover, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory&#10;&gt;       use 'pytest --fixtures [testpath]' for help on them.&#10;&#10;/work/tests/test_a.py:17&quot;">file /work/tests/test_a.py, line 17
+  def test_fixture(xyz):
+E       fixture 'xyz' not found
+&gt;       available fixtures: capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, cov, doctest_namespace, monkeypatch, no_cover, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory
+&gt;       use 'pytest --fixtures [testpath]' for help on them.
+
+/work/tests/test_a.py:17</error></testcase><testcase classname="tests.test_a" name="test_skipped" time="0.000"><skipped type="pytest.skip" message="no">/work/tests/test_a.py:21: no</skipped></testcase></testsuite></testsuites>
