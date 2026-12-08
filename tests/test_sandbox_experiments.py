@@ -204,7 +204,7 @@ def test_selecting_only_e5_reports_only_e5(tmp_path: Path):
     assert sorted(results_by_id(tmp_path)) == ["E5"]
 
 
-@pytest.mark.parametrize("selection", ["E99", "E13", "E1,E99", "E1,,E7"])
+@pytest.mark.parametrize("selection", ["E99", "E15", "E1,E99", "E1,,E7"])
 def test_an_unknown_id_is_a_usage_error_and_nothing_runs(
     tmp_path: Path, selection: str, capsys: pytest.CaptureFixture
 ):
