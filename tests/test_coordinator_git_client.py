@@ -353,3 +353,29 @@ def test_push_branch_turns_a_value_error_of_the_runner_into_a_failed_push():
 
     assert result.pushed is False
     assert result.reason == "git push no pudo lanzarse: cwd is not a directory: /repo"
+
+
+def test_push_branch_cuts_the_stderr_at_exactly_three_hundred_characters():
+    runner = review_support.FakeRunner(push_outcome(returncode=1, stderr="x" * 1000))
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert result.reason == "git push falló (código 1): " + "x" * 300 + "…[recortado 700]"
+
+
+def test_push_branch_cuts_a_runner_error_at_exactly_three_hundred_characters():
+    runner = review_support.FakeRunner(push_outcome(), error=ValueError("z" * 1000))
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert result.reason == "git push no pudo lanzarse: " + "z" * 300 + "…[recortado 700]"
+
+
+def test_push_args_error_messages_are_the_expected_texts():
+    with pytest.raises(git_client.GitError) as malformed:
+        git_client.push_args(PUSH_ROOT, "-x")
+    with pytest.raises(git_client.GitError) as protected:
+        git_client.push_args(PUSH_ROOT, "main")
+
+    assert str(malformed.value) == "La rama '-x' no es un nombre válido para publicar."
+    assert str(protected.value) == "La rama 'main' es protegida o no es una rama de trabajo; no se publica."

@@ -453,3 +453,69 @@ def test_open_pull_request_never_launches_a_forbidden_token_whatever_the_text():
 
 def test_publish_timeout_is_two_minutes():
     assert closing.PUBLISH_TIMEOUT_S == 120
+
+
+# ---------------------------------------------------------------- the texts a person reads stay fixed
+
+
+def test_publish_checks_reasons_are_the_expected_texts():
+    git = make_git(head=OTHER_SHA, branch="main")
+    git.ancestry_result = git_client.Ancestry(rewritten=(), merges=(OTHER_SHA, "d" * 40))
+    git.errors["changed_paths"] = git_client.GitError("git roto")
+
+    result = checks(git, digest=None)
+
+    assert result.reasons == (
+        "La rama actual es 'main' y la del pedido es 'feature/campo-telefono'.",
+        "La rama actual 'main' es protegida.",
+        "No hay foto inicial de la configuración de git.",
+        "HEAD es ccccccc y se esperaba bbbbbbb.",
+        "No se pudo leer git: git roto",
+        "La rama tiene commits de merge: ccccccc, ddddddd.",
+    )
+    assert result.checked == "rama de trabajo, configuración de git, rutas prohibidas, merges y HEAD esperado"
+
+
+def test_publish_checks_says_when_the_configuration_changed():
+    result = checks(make_git(), digest="otra")
+
+    assert result.reasons == ("La configuración de git cambió desde el inicio de la corrida.",)
+
+
+def test_check_arguments_messages_are_the_expected_texts():
+    with pytest.raises(ValueError) as forbidden:
+        closing.check_arguments(["gh", "pr", "create", "--admin"])
+    with pytest.raises(ValueError) as wrong_command:
+        closing.check_arguments(["gh", "pr", "view", "12", "extra"])
+
+    assert str(forbidden.value) == "forbidden argument: --admin"
+    assert str(wrong_command.value) == "only 'gh pr create' is allowed, got: gh pr view"
+
+
+def test_pull_request_args_message_for_a_bad_base_is_the_expected_text():
+    with pytest.raises(ValueError) as error:
+        closing.pull_request_args(make_request(), "-x")
+
+    assert str(error.value) == "invalid base branch: La rama '-x' no es un nombre válido para publicar."
+
+
+def test_pull_request_footer_and_missing_url_texts_are_fixed():
+    assert closing.PR_FOOTER == "\n\nAbierto por la fábrica: revíselo y únalo a mano.\n"
+    assert closing.NO_URL_MESSAGE == "gh pr create no devolvió la URL del PR."
+
+
+def test_open_pull_request_cuts_the_stderr_at_exactly_three_hundred_characters():
+    runner = review_support.FakeRunner(outcome(returncode=1, stderr="x" * 1000))
+
+    _, problems = run_pr(runner)
+
+    assert problems == ("gh pr create falló (código 1): " + "x" * 300 + "…[recortado 700]",)
+
+
+def test_publish_checks_cuts_a_git_error_at_exactly_three_hundred_characters():
+    git = make_git()
+    git.errors["merges"] = git_client.GitError("y" * 1000)
+
+    result = checks(git)
+
+    assert result.reasons == ("No se pudo leer git: " + "y" * 300 + "…[recortado 700]",)
