@@ -581,3 +581,109 @@ def test_firewall_fails_when_example_answers():
 
 def test_firewall_fails_when_example_answers_even_if_github_does_not():
     assert experiment_checks.evaluate_firewall(0, 6).status == experiment_checks.FAILED
+
+
+FACTORY_JOB = "humo-directo"
+OTHER_JOB = "otro-trabajo"
+DIRECT_AGENTS = ("implementer", "reviewer")
+COMPLETE_AGENTS = ("planner", "implementer", "reviewer", "test-reviewer")
+
+
+def evaluate_factory(
+    connection: sqlite3.Connection,
+    exit_code: int = 0,
+    summary_present: bool = True,
+    expected: Any = DIRECT_AGENTS,
+) -> experiment_checks.Outcome:
+    """Evaluate a smoke run of the fixed job id."""
+    return experiment_checks.evaluate_factory_run(connection, FACTORY_JOB, exit_code, summary_present, expected)
+
+
+def test_an_accepted_run_with_all_its_evidence_passes_and_reports_the_spend(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, spent_usd=0.42)
+
+    outcome = evaluate_factory(conn)
+
+    assert outcome.status == experiment_checks.PASSED
+    assert "0.42" in outcome.detail
+
+
+def test_the_complete_path_passes_with_the_four_agents(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, COMPLETE_AGENTS)
+
+    assert evaluate_factory(conn, expected=COMPLETE_AGENTS).status == experiment_checks.PASSED
+
+
+def test_a_missing_agent_event_fails_and_names_the_agent(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, ("implementer", "reviewer", "test-reviewer"))
+
+    outcome = evaluate_factory(conn, expected=COMPLETE_AGENTS)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "planner" in outcome.detail
+
+
+def test_a_not_accepted_run_with_all_its_evidence_is_partial(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB)
+
+    assert evaluate_factory(conn, exit_code=1).status == experiment_checks.PARTIAL
+
+
+@pytest.mark.parametrize("code", [2, 3, 4])
+def test_the_other_exit_codes_fail_and_name_the_code(conn: sqlite3.Connection, code: int):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB)
+
+    outcome = evaluate_factory(conn, exit_code=code)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert str(code) in outcome.detail
+
+
+def test_a_missing_summary_fails(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB)
+
+    outcome = evaluate_factory(conn, summary_present=False)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "summary" in outcome.detail
+
+
+def test_missing_run_totals_fail(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, totals=False)
+
+    outcome = evaluate_factory(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "run_totals" in outcome.detail
+
+
+def test_a_missing_close_event_fails(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, closed=False)
+
+    outcome = evaluate_factory(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "close" in outcome.detail
+
+
+def test_the_events_of_another_job_do_not_count(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, OTHER_JOB)
+
+    assert evaluate_factory(conn).status == experiment_checks.FAILED
+
+
+@pytest.mark.parametrize("detail_json", ["{not json", "[1, 2]", "null", '{"agent": 7}'])
+def test_an_agent_event_with_a_broken_detail_is_ignored_without_raising(
+    conn: sqlite3.Connection, detail_json: str
+):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, ("implementer",))
+    conn.execute(
+        "INSERT INTO events (at, job_id, kind, detail_json) VALUES (?, ?, ?, ?)",
+        (sandbox_support.FACTORY_EVENT_AT, FACTORY_JOB, "agent_run", detail_json),
+    )
+    conn.commit()
+
+    outcome = evaluate_factory(conn)
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "reviewer" in outcome.detail
