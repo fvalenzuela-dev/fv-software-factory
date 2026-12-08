@@ -89,10 +89,6 @@ def setup_for(path="completo", with_test_reviewer=True, critical=False):
     )
 
 
-def timed_out_outcome():
-    return process_outcome(timed_out=True, returncode=-9)
-
-
 class Harness:
     """Real launcher, meter and log around the fake runner, control, trace, board and git."""
 
@@ -103,7 +99,7 @@ class Harness:
         self.clock = FakeClock()
         limits = request.Limits(budget_usd=5.0, agent_timeout_s=600, total_timeout_s=3600)
         meter = spending.RunMeter(limits, pricing.load_price_table(str(PRICES)), clock=self.clock)
-        outcomes = [timed_out_outcome() if text is None else process_outcome(claude_output(result=text)) for text in texts]
+        outcomes = [process_outcome(claude_output(result=text)) for text in texts]
         self.control = FakeControl()
         self.trace = FakeTrace()
         self.log = run_log.RunLog()
@@ -323,7 +319,7 @@ def test_an_unreadable_verdict_is_saved_but_not_registered(tmp_path):
     assert harness.agents() == ["harness:reviewer", "harness:test-reviewer"]
 
 
-def test_a_reviewer_that_times_out_leaves_no_file_and_the_next_one_runs(tmp_path):
+def test_a_reviewer_without_text_leaves_no_file_and_the_next_one_runs(tmp_path):
     harness = Harness(tmp_path, [None, TEST_APPROVED])
 
     result = harness.run()
@@ -691,11 +687,12 @@ def test_round_observations_split_blocking_and_minor_in_reviewer_order():
     assert "vuelve a declarar constantes" in blocking[0][1].text
     assert [(name, item.tag) for name, item in minor] == [
         (REVIEWER, verdicts.TAG_MINOR),
+        (REVIEWER, verdicts.TAG_MINOR),
         (TEST_REVIEWER, verdicts.TAG_MINOR),
         (TEST_REVIEWER, verdicts.TAG_MINOR),
     ]
     assert minor[0][1].text.startswith("Hueco de TDD")
-    assert minor[1][1].text.startswith("T-01")
+    assert minor[2][1].text.startswith("T-01")
 
 
 def test_round_observations_use_the_effective_verdict_and_skip_what_has_none():
