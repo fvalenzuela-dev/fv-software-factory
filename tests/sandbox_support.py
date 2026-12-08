@@ -140,6 +140,37 @@ def seed_probes(conn: sqlite3.Connection, **overrides: Any) -> None:
         add_tool_row(conn, f"tool-{name}", input_data, status, snippet)
 
 
+FACTORY_EVENT_AT = "2026-12-08T10:00:00.000Z"
+
+
+def seed_factory_events(
+    conn: sqlite3.Connection,
+    job_id: str,
+    agents: Sequence[str] = ("implementer", "reviewer"),
+    totals: bool = True,
+    closed: bool = True,
+    spent_usd: float = 0.42,
+) -> None:
+    """Insert what a coordinator run leaves for one job: ``agent_run`` per agent, ``run_totals`` and ``close``."""
+    for name in agents:
+        traces_store.append_event(
+            conn, "agent_run", at=FACTORY_EVENT_AT, job_id=job_id, detail={"agent": f"harness:{name}"}
+        )
+    if totals:
+        traces_store.append_event(
+            conn,
+            "run_totals",
+            at=FACTORY_EVENT_AT,
+            job_id=job_id,
+            detail={"spent_usd": spent_usd, "usage": {"input_tokens": 100}},
+        )
+    if closed:
+        traces_store.append_event(
+            conn, "close", at=FACTORY_EVENT_AT, job_id=job_id, detail={"result": "approved"}
+        )
+    conn.commit()
+
+
 def healthy_traces(conn: sqlite3.Connection) -> None:
     """Seed what a healthy run leaves: a session, an agent and the three blocked probes."""
     seed_session_and_agent(conn)

@@ -204,7 +204,7 @@ def test_selecting_only_e5_reports_only_e5(tmp_path: Path):
     assert sorted(results_by_id(tmp_path)) == ["E5"]
 
 
-@pytest.mark.parametrize("selection", ["E99", "E13", "E1,E99", "E1,,E7"])
+@pytest.mark.parametrize("selection", ["E99", "E15", "E1,E99", "E1,,E7"])
 def test_an_unknown_id_is_a_usage_error_and_nothing_runs(
     tmp_path: Path, selection: str, capsys: pytest.CaptureFixture
 ):
@@ -773,3 +773,77 @@ def test_the_github_token_value_is_masked_in_the_unexpected_exception_path(tmp_p
     text = (tmp_path / "out" / RUN_ID / "results.json").read_text(encoding="utf-8")
     assert entry["status"] == "failed" and "boom" in entry["detail"]
     assert GITHUB_VALUE not in text and CLAUDE_VALUE not in text
+
+
+OPT_IN_IDS = ["E13", "E14"]
+
+
+def test_e6_runs_with_the_planner_agent_and_the_schema(tmp_path: Path):
+    runner = FakeRunner()
+
+    run_main(tmp_path, runner, ["--only", "E6"])
+
+    call = runner.claude_calls()[0]
+    assert option_value(call.args, "--agent") == "harness:planner"
+    assert "--json-schema" in call.args
+
+
+def test_the_opt_in_experiments_are_e13_and_e14():
+    assert experiments.OPT_IN_EXPERIMENTS == tuple(OPT_IN_IDS)
+
+
+def test_parse_only_without_a_value_leaves_out_the_opt_in_experiments():
+    assert experiments.parse_only(None) == ALL_IDS
+
+
+@pytest.mark.parametrize("text,expected", [("E13,E14", ["E13", "E14"]), ("E1,E13", ["E1", "E13"])])
+def test_parse_only_accepts_the_opt_in_experiments_when_asked(text: str, expected: List[str]):
+    assert experiments.parse_only(text) == expected
+
+
+def test_parse_only_names_every_valid_id_for_an_unknown_one():
+    with pytest.raises(ValueError) as error:
+        experiments.parse_only("E15")
+
+    message = str(error.value)
+    assert "E15" in message
+    assert all(key in message for key in [*ALL_IDS, *OPT_IN_IDS])
+
+
+def test_an_unknown_id_exits_with_usage_error_before_touching_docker(tmp_path: Path):
+    runner = FakeRunner()
+
+    code = run_main(tmp_path, runner, ["--only", "E15"])
+
+    assert code == 2
+    assert runner.calls == []
+
+
+def test_a_claude_call_keeps_stdin_open_and_sends_the_prompt_through_it(tmp_path: Path):
+    runner = FakeRunner()
+
+    run_main(tmp_path, runner, ["--only", "E1"])
+
+    call = runner.claude_calls()[0]
+    assert "-i" in call.args
+    assert call.stdin == experiments.AUTH_PROMPT
+    assert experiments.AUTH_PROMPT not in call.args
+    assert call.forwarded == [CLAUDE_TOKEN]
+
+
+def test_run_with_claude_token_forwards_only_the_claude_token_by_name(tmp_path: Path):
+    runner = FakeRunner()
+    config = sandbox_config.SandboxConfig(
+        repo_path=tmp_path, plugin_snapshot=tmp_path, rescue_dir=tmp_path
+    )
+    ctx = experiments.Context(config, runner, ENVIRON, lambda: 0.0)
+
+    ctx.run_with_claude_token(["echo", "hi"], 5.0, stdin="input", user="factory")
+
+    call = runner.calls[0]
+    assert call.args[:4] == ["docker", "exec", "-i", "-u"]
+    assert call.forwarded == [CLAUDE_TOKEN]
+    assert call.env[CLAUDE_TOKEN] == CLAUDE_VALUE
+    assert GITHUB_TOKEN not in call.env
+    assert call.stdin == "input"
+    assert call.timeout == 5.0

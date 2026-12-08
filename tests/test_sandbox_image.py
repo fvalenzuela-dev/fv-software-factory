@@ -156,3 +156,26 @@ def test_plugin_manifest_is_valid_json_with_name_and_version():
 
     assert manifest["name"] == PLUGIN_NAME
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
+
+
+PINNED_PYTHON_PACKAGES = {"pytest": "8.4.2", "pytest-cov": "7.1.0", "diff-cover": "10.0.0"}
+PIP_PACKAGE_PATTERN = r"(?<![A-Za-z0-9_-]){name}(?![A-Za-z0-9_-])(\S*)"
+PIN_OPERATOR = "=="
+
+
+def pip_installs() -> str:
+    """Return the text of every ``pip install`` instruction of the Dockerfile."""
+    return " ".join(line for line in instructions_named("RUN") if "pip install" in line)
+
+
+@pytest.mark.parametrize("package,version", sorted(PINNED_PYTHON_PACKAGES.items()))
+def test_the_image_installs_each_python_tool_with_a_fixed_version(package: str, version: str):
+    assert f"{package}=={version}" in pip_installs()
+
+
+@pytest.mark.parametrize("package", sorted(PINNED_PYTHON_PACKAGES))
+def test_no_pip_install_names_a_python_tool_without_its_fixed_version(package: str):
+    pattern = re.compile(PIP_PACKAGE_PATTERN.format(name=re.escape(package)))
+
+    for match in pattern.finditer(pip_installs()):
+        assert match.group(1).lstrip('"').startswith(PIN_OPERATOR), match.group(0)

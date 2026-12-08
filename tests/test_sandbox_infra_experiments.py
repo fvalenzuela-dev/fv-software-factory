@@ -100,7 +100,7 @@ def calls_after_preparation(runner: FakeRunner) -> List[Call]:
 
 
 def test_every_experiment_id_is_registered_in_natural_order():
-    assert experiments.experiment_ids() == tuple(ALL_IDS)
+    assert experiments.experiment_ids() == tuple(ALL_IDS) + experiments.OPT_IN_EXPERIMENTS
 
 
 def test_the_script_runs_directly_and_lists_the_viewer_option():

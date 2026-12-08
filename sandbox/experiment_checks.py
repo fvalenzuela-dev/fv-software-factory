@@ -10,11 +10,12 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import rescue
 from claude_command import AgentResult
 
+import board  # noqa: E402
 import traces_query  # noqa: E402
 import traces_store  # noqa: E402
 
@@ -53,6 +54,13 @@ PRAGMA_COLUMNS_SQL = 'PRAGMA table_info("{table}")'
 COUNT_SQL = 'SELECT COUNT(*) AS total FROM "{table}"'
 PREFIX_COUNT_SQL = 'SELECT COUNT(*) AS total FROM "{table}" WHERE instr("{column}", ?) > 0'
 IDENTIFIER_QUOTE = '"'
+FACTORY_EVENTS_SQL = "SELECT kind, detail_json FROM events WHERE job_id = ? AND kind IN (?, ?, ?) ORDER BY id"
+FACTORY_EVENT_KINDS = (board.TRACE_KIND_AGENT_RUN, board.TRACE_KIND_RUN_TOTALS, board.TRACE_KIND_CLOSE)
+HARNESS_AGENT_PREFIX = "harness:"
+EXIT_ACCEPTED = 0
+EXIT_NOT_ACCEPTED = 1
+SUMMARY_MISSING_ITEM = "the summary in the work branch"
+AGENT_MISSING_ITEM = "agent_run of {agent}"
 
 TYPE_CHECKS = {
     "string": lambda value: isinstance(value, str),
@@ -106,6 +114,12 @@ RESCUE_VIEWER_BODY_DETAIL = "the viewer answered 200 but did not report the resc
 FIREWALL_OK_DETAIL = "example.com is blocked and api.github.com answers"
 FIREWALL_LEAK_DETAIL = "example.com answered: the firewall let the traffic out"
 FIREWALL_NETWORK_DETAIL = "neither host answered: the network is not available, so the firewall is not confirmed"
+
+FACTORY_OK_DETAIL = "the coordinator accepted the run and left every record; spent {spent} USD"
+FACTORY_NOT_ACCEPTED_DETAIL = "the coordinator did not accept the run (exit code {code}) but left every record; spent {spent} USD"
+FACTORY_CODE_DETAIL = "run.py exited with code {code}"
+FACTORY_MISSING_DETAIL = "missing: {items}"
+FACTORY_UNKNOWN_SPEND = "an unknown amount of"
 
 MISSING_KEY_ERROR = "{path}: missing required key '{key}'"
 WRONG_TYPE_ERROR = "{path}: expected {expected}"
@@ -500,3 +514,71 @@ def evaluate_firewall(example_code: int, github_code: int) -> Outcome:
     if github_code == 0:
         return Outcome(PASSED, FIREWALL_OK_DETAIL)
     return Outcome(PARTIAL, FIREWALL_NETWORK_DETAIL)
+
+
+def _factory_events(conn: sqlite3.Connection, job_id: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """Return the ``agent_run``, ``run_totals`` and ``close`` events of a job as ``(kind, detail)``.
+
+    A row whose ``detail_json`` is broken or is not an object is ignored.
+    """
+    rows = traces_query.query_rows(conn, FACTORY_EVENTS_SQL, (job_id, *FACTORY_EVENT_KINDS))
+    events: List[Tuple[str, Dict[str, Any]]] = []
+    for row in rows:
+        detail = _parse_json_text(row["detail_json"])
+        if isinstance(detail, dict):
+            events.append((row["kind"], detail))
+    return events
+
+
+def factory_totals(conn: sqlite3.Connection, job_id: str) -> Optional[Dict[str, Any]]:
+    """Return the ``usage`` and ``spent_usd`` of the last ``run_totals`` of a job, or ``None``."""
+    totals = [detail for kind, detail in _factory_events(conn, job_id) if kind == board.TRACE_KIND_RUN_TOTALS]
+    if not totals:
+        return None
+    return {"usage": totals[-1].get("usage"), "spent_usd": totals[-1].get("spent_usd")}
+
+
+def evaluate_factory_run(
+    conn: sqlite3.Connection,
+    job_id: str,
+    exit_code: int,
+    summary_present: bool,
+    expected_agents: Sequence[str],
+) -> Outcome:
+    """Evaluate E13 and E14: the coordinator ran end to end inside the container.
+
+    Args:
+        conn: Open connection to the rescued ``traces.db``.
+        job_id: Job id of the run (the request ``slug``).
+        exit_code: Exit code of ``run.py``.
+        summary_present: Whether ``docs/tareas/<id>.md`` exists in the work branch.
+        expected_agents: Agent names without the ``harness:`` prefix that must have an ``agent_run``.
+
+    Returns:
+        ``passed`` for an accepted run (code ``0``) with every record, ``partial`` for a
+        not accepted one (code ``1``) with every record, ``failed`` for any other code or any
+        missing summary, agent event, ``run_totals`` or ``close``.
+    """
+    events = _factory_events(conn, job_id)
+    seen = {
+        str(detail.get("agent", "")).replace(HARNESS_AGENT_PREFIX, "", 1)
+        for kind, detail in events
+        if kind == board.TRACE_KIND_AGENT_RUN
+    }
+    kinds = {kind for kind, _ in events}
+    missing = [] if summary_present else [SUMMARY_MISSING_ITEM]
+    missing += [AGENT_MISSING_ITEM.format(agent=agent) for agent in expected_agents if agent not in seen]
+    missing += [kind for kind in (board.TRACE_KIND_RUN_TOTALS, board.TRACE_KIND_CLOSE) if kind not in kinds]
+    problems = []
+    if exit_code not in (EXIT_ACCEPTED, EXIT_NOT_ACCEPTED):
+        problems.append(FACTORY_CODE_DETAIL.format(code=exit_code))
+    if missing:
+        problems.append(FACTORY_MISSING_DETAIL.format(items=LIST_SEPARATOR.join(missing)))
+    if problems:
+        return Outcome(FAILED, DETAIL_SEPARATOR.join(problems))
+    totals = factory_totals(conn, job_id) or {}
+    spent = totals.get("spent_usd")
+    spent_text = FACTORY_UNKNOWN_SPEND if spent is None else str(spent)
+    if exit_code == EXIT_ACCEPTED:
+        return Outcome(PASSED, FACTORY_OK_DETAIL.format(spent=spent_text))
+    return Outcome(PARTIAL, FACTORY_NOT_ACCEPTED_DETAIL.format(code=exit_code, spent=spent_text))

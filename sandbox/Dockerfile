@@ -20,8 +20,8 @@ RUN apt-get update \
 RUN npm install -g @anthropic-ai/claude-code@2.1.337 \
     && npm cache clean --force
 
-# Test runner for the toy project.
-RUN pip install --no-cache-dir "pytest>=7"
+# Test runner and coverage tools (fixed versions): the coordinator measures the suite and the diff coverage with them.
+RUN pip install --no-cache-dir "pytest==8.4.2" "pytest-cov==7.1.0" "diff-cover==10.0.0"
 
 # Drop the setuid and setgid bits of every file so nothing can raise privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
