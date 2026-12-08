@@ -564,8 +564,8 @@ def test_a_long_error_is_cut_to_the_limit_in_the_detail(tmp_path):
     flow.run()
 
     detail = flow.close_ending().detail[0]
-    assert "x" * run_flow.ERROR_LIMIT in detail
-    assert "x" * (run_flow.ERROR_LIMIT + 1) not in detail
+    assert "x" * 300 in detail
+    assert "x" * 301 not in detail
 
 
 def test_a_long_begin_error_is_cut_to_the_limit_in_the_detail(tmp_path):
@@ -576,8 +576,8 @@ def test_a_long_begin_error_is_cut_to_the_limit_in_the_detail(tmp_path):
 
     detail = flow.close_ending().detail[0]
     assert detail.startswith("No se pudo preparar el control de la corrida: ")
-    assert "y" * run_flow.ERROR_LIMIT in detail
-    assert "y" * (run_flow.ERROR_LIMIT + 1) not in detail
+    assert "y" * 300 in detail
+    assert "y" * 301 not in detail
 
 
 def test_a_failing_job_start_says_what_failed(tmp_path):

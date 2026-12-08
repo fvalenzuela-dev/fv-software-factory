@@ -740,8 +740,8 @@ def test_read_plan_cuts_the_value_of_the_id_it_quotes(tmp_path):
     reading = read(write_plan(tmp_path, plan_data(id="a" * 500)))
 
     joined = " | ".join(reading.errors)
-    assert "a" * planning.VALUE_LIMIT in joined
-    assert "a" * (planning.VALUE_LIMIT + 1) not in joined
+    assert "a" * 100 in joined
+    assert "a" * 101 not in joined
 
 
 def test_the_plan_dataclasses_are_frozen(tmp_path):
