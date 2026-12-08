@@ -954,6 +954,7 @@ def test_run_tests_builds_the_isolated_command(python_root, worktree_files):
     assert sha == HEAD_SHA
     assert args[1:3] == ["-m", "pytest"]
     assert "-p" in args and "no:cacheprovider" in args
+    assert "-q" in args
     assert "--continue-on-collection-errors" in args
     junit = [argument for argument in args if argument.startswith("--junitxml=")][0].split("=", 1)[1]
     assert not junit.startswith(worktree + os.sep)
