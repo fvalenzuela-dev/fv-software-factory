@@ -4,7 +4,6 @@ No agent runs: every case ends before the first launch. Git is real and local, i
 """
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
