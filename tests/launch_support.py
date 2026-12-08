@@ -44,6 +44,7 @@ PIDS_FILE = f"/workspace/repo/.harness/trabajos/{JOB_ID}/pids.json"
 STOP_NOT_RUNNING_CODE = 3
 PIDS_PRESENT_CODE = 0
 PIDS_GONE_CODE = 1
+MAX_CLOCK_CALLS = 1000
 OTHER_REQUEST_SLUG = "otro-pedido"
 
 
@@ -128,10 +129,13 @@ class FakeTime:
 
     def __init__(self, interrupt_on_sleep: bool = False) -> None:
         self.seconds = 0.0
+        self.clock_calls = 0
         self.sleeps: List[float] = []
         self.interrupt_on_sleep = interrupt_on_sleep
 
     def clock(self) -> float:
+        self.clock_calls += 1
+        assert self.clock_calls <= MAX_CLOCK_CALLS, "a wait loop does not advance the fake clock"
         return self.seconds
 
     def sleep(self, seconds: float) -> None:

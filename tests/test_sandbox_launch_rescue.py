@@ -241,6 +241,7 @@ def test_a_pids_file_that_never_goes_is_polled_up_to_the_cap_then_the_run_is_res
 
     assert code == launch.EXIT_STOPPED
     assert STOP_WAIT_CAP_S <= sum(ticker.sleeps) <= STOP_WAIT_CAP_S + STOP_POLL_S
+    assert len(runner.matching(is_pids_probe)) == int(STOP_WAIT_CAP_S / STOP_POLL_S)
     assert runner.has(is_host_fetch) and runner.has(is_backup)
     assert result_json(project)["stop"]["closed"] is False
     assert "120" in capsys.readouterr().out
@@ -695,3 +696,37 @@ def test_the_result_keys_copied_by_rescatar_are_kept_only_with_their_expected_ty
     for key in ("viewer_url", "image", "plugin_sha", "stopped_by", "run_exit_code"):
         assert result[key] is None
 
+
+
+def test_the_result_keys_copied_by_rescatar_keep_valid_values(project):
+    write_result_file(project, stopped_by="interrupt", run_exit_code=3, viewer_url=VIEWER_URL)
+
+    rescue_main(project, LaunchRunner())
+
+    result = result_json(project)
+    assert (result["stopped_by"], result["run_exit_code"], result["viewer_url"]) == ("interrupt", 3, VIEWER_URL)
+
+
+@pytest.mark.parametrize("run_id", ["../x", "a/b"])
+def test_rescatar_refuses_an_unsafe_run_id_even_if_a_valid_result_sits_at_that_path(project, capsys, run_id):
+    write_result_file(project, run_id=run_id, job_id="a", branch="feature/a")
+    runner = LaunchRunner()
+
+    code = rescue_main(project, runner, run_id=run_id)
+
+    assert code == launch.EXIT_USAGE
+    assert "run_id inválido" in capsys.readouterr().err
+    assert runner.calls == []
+
+
+def test_rescatar_refuses_a_job_that_is_not_the_one_of_the_branch_even_if_the_run_id_starts_with_it(
+    project, capsys
+):
+    write_result_file(project, job_id="humo")
+    runner = LaunchRunner()
+
+    code = rescue_main(project, runner)
+
+    assert code == launch.EXIT_USAGE
+    assert "no corresponde" in capsys.readouterr().err
+    assert runner.calls == []
