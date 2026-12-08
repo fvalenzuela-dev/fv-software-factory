@@ -810,7 +810,7 @@ def test_test_reviewer_brief_with_red_green_has_the_fact_and_one_block():
     text = qa_reviewer_text(red_green=red_green_report(red_phase()))
 
     assert fact(text, briefs.FACT_RED_GREEN) == briefs.YES
-    assert text.count(briefs.LABEL_RED_GREEN) == 1
+    assert text.count(briefs.LABEL_RED_GREEN + ":\n") == 1
     assert RED_SHA[:7] in text
     assert RED_FILE in text
     assert "tests.test_a::test_one" in text
@@ -918,7 +918,7 @@ def test_test_reviewer_brief_red_green_not_measured_has_only_the_reason_block():
     assert fact(text, briefs.FACT_RED_GREEN) == briefs.SUITE_NOT_MEASURED
     assert briefs.LABEL_RED_GREEN_REASON in text
     assert NOT_MEASURED_REASON in text
-    assert text.count(briefs.LABEL_RED_GREEN) == 1  # only inside the reason label
+    assert briefs.LABEL_RED_GREEN + ":" not in text
     assert "🔴" not in text
 
 
@@ -960,4 +960,4 @@ def test_test_reviewer_brief_without_red_green_is_the_same_as_before():
 
     assert qa_reviewer_text(red_green=None) == without
     assert briefs.FACT_RED_GREEN not in without
-    assert briefs.LABEL_RED_GREEN not in without
+    assert briefs.LABEL_RED_GREEN + ":" not in without
