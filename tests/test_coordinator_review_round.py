@@ -806,3 +806,46 @@ def test_answer_text_returns_the_final_text_of_a_clean_run():
 )
 def test_answer_text_is_none_without_a_usable_answer(made):
     assert review_round.answer_text(made) is None
+
+
+# ---------------------------------------------------------------- check_repo (public)
+
+
+def repo_tools(git, trace, log):
+    return review_round.RoundTools(None, trace, log, None, git, "/repo")
+
+
+def test_check_repo_returns_nothing_and_traces_the_gate_when_the_repo_is_as_it_was():
+    git = FakeGit(snapshot())
+    trace = FakeTrace()
+    log = run_log.RunLog()
+
+    reasons = review_round.check_repo(repo_tools(git, trace, log), BRANCH, 3, 4, snapshot())
+
+    assert reasons == ()
+    assert trace.gates[0]["name"] == gates.GATE_UNTOUCHED
+    assert trace.gates[0]["passed"] is True
+    assert trace.gates[0]["stage"] == 3
+    assert trace.gates[0]["iteration"] == 4
+    assert "compuerta untouched" in log.render()
+
+
+def test_check_repo_returns_the_reasons_of_a_failed_gate_with_the_stage_and_the_iteration():
+    git = FakeGit(snapshot(branch="feature/otra"))
+    trace = FakeTrace()
+
+    reasons = review_round.check_repo(repo_tools(git, trace, run_log.RunLog()), BRANCH, None, 7, snapshot())
+
+    assert reasons
+    assert gates.UNTOUCHED_BRANCH_MESSAGE.format(branch=BRANCH, current="feature/otra") in reasons
+    assert trace.gates[0]["passed"] is False
+    assert trace.gates[0]["stage"] is None
+    assert trace.gates[0]["iteration"] == 7
+
+
+def test_check_repo_fails_when_an_agent_that_must_not_commit_moved_head():
+    git = FakeGit(snapshot(head=OTHER_SHA))
+
+    reasons = review_round.check_repo(repo_tools(git, FakeTrace(), run_log.RunLog()), BRANCH, 1, 1, snapshot())
+
+    assert any(OTHER_SHA[: gates.SHORT_SHA_LENGTH] in reason for reason in reasons)

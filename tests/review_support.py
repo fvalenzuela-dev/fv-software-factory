@@ -179,6 +179,7 @@ class FakeBoard:
         self.combine_result = combine_result or {"action": "approve", "reasons": [], "reject": None}
         self.combine_queue: List[Dict[str, Any]] = []
         self.diff_result: Dict[str, Any] = {"files": 2, "lines": 30, "limits": {"files": 8}, "exceeded": []}
+        self.plan_file = os.path.join(root, ".harness", "planes", "campo-telefono-20261208.json")
 
     def _record(self, method: str, **arguments: Any) -> None:
         self.calls.append((method, arguments))
@@ -188,6 +189,14 @@ class FakeBoard:
     def named(self, method: str) -> List[Dict[str, Any]]:
         """Return the arguments of every call to ``method``."""
         return [arguments for name, arguments in self.calls if name == method]
+
+    def plan_path(self, branch, date) -> str:
+        self._record("plan_path", branch=branch, date=date)
+        return self.plan_file
+
+    def job_start(self, job_id, title, path, branch, plan=None, stages=()) -> None:
+        self._record("job_start", job_id=job_id, title=title, path=path, branch=branch, plan=plan,
+                     stages=list(stages))
 
     def review_start(self, job_id, iteration, base_sha, reviewers, stage=None) -> None:
         self._record("review_start", job_id=job_id, iteration=iteration, base_sha=base_sha,

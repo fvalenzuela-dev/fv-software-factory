@@ -7,9 +7,29 @@ from pathlib import Path
 
 import pytest
 
+import board
+import briefs
+import git_client
+import launcher
 import planning
+import pricing
 import request
+import review_round
+import run_log
 import schema_check
+import spending
+import summary
+from review_support import (
+    FakeBoard,
+    FakeClock,
+    FakeControl,
+    FakeGit,
+    FakeRunner,
+    FakeTrace,
+    board_error,
+    claude_output,
+    process_outcome,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAN_FIXTURE = ROOT / "tests" / "fixtures" / "plan_valid.json"
@@ -17,6 +37,17 @@ REQUEST_FIXTURE = ROOT / "tests" / "fixtures" / "request_valid.json"
 JOB_ID = "campo-telefono"
 BRANCH = "feature/campo-telefono"
 OLD_DIGEST = "0" * 64
+PRICES = ROOT / "tests" / "fixtures" / "prices_valid.json"
+EXPLORER_REPORT = (ROOT / "tests" / "fixtures" / "explorer" / "full.md").read_text(encoding="utf-8")
+SHORT_REPORT = (ROOT / "tests" / "fixtures" / "explorer" / "short.md").read_text(encoding="utf-8")
+PLUGIN_DIR = "/factory"
+BASE_SHA = "e7fed296efb88aeeaa3f3c6194033c7edf5da91b"
+OTHER_SHA = "89abcdef0123456789abcdef0123456789abcdef"
+OWN_REF = "refs/heads/" + BRANCH
+TODAY = "20261208"
+EXPLORER = "harness:explorer"
+PLANNER = "harness:planner"
+UNREADABLE_REPORT = "Respuesta sin las secciones obligatorias."
 
 
 def make_request():
@@ -310,3 +341,377 @@ def test_read_plan_with_an_unreadable_schema_says_it_is_not_available(tmp_path, 
 
     assert_invalid(reading, "esquema no disponible")
     assert len(reading.errors) == 1
+
+
+# ---------------------------------------------------------------- run_planning
+
+
+def snapshot(head=BASE_SHA, branch=BRANCH):
+    return git_client.RepoSnapshot(head=head, branch=branch, refs={OWN_REF: head}, config_digest="digest")
+
+
+class Phase:
+    """Real launcher, meter and log around the fake runner, control, trace, board and git.
+
+    ``steps`` has one item per launch: ``(output, hook)`` where ``output`` is the final text (or a
+    ready process outcome) and ``hook`` runs while the agent "works" (for example, writes the plan).
+    """
+
+    def __init__(self, tmp_path, steps, cost=0.1):
+        self.root = str(tmp_path / "repo")
+        os.makedirs(self.root)
+        self.clock = FakeClock()
+        limits = request.Limits(budget_usd=5.0, agent_timeout_s=600, total_timeout_s=3600)
+        self.meter = spending.RunMeter(limits, pricing.load_price_table(str(PRICES)), clock=self.clock)
+        outcomes = []
+        hooks = []
+        for index, (output, hook) in enumerate(steps):
+            if isinstance(output, str):
+                output = process_outcome(claude_output(result=output, session_id="sess-{}".format(index), cost=cost))
+            outcomes.append(output)
+            hooks.append(None if hook is None else (lambda hook=hook: hook(self)))
+        self.control = FakeControl()
+        self.trace = FakeTrace()
+        self.log = run_log.RunLog()
+        self.runner = FakeRunner(outcomes, self.clock, 0.0, hooks)
+        real = launcher.Launcher(self.meter, self.control, self.trace, self.log, PLUGIN_DIR, self.root,
+                                 runner=self.runner, clock=self.clock)
+        self.board = FakeBoard(self.root)
+        os.makedirs(os.path.dirname(self.board.plan_file))
+        self.git = FakeGit(snapshot())
+        self.tools = review_round.RoundTools(self.board, self.trace, self.log, real, self.git, self.root)
+
+    def run(self):
+        return planning.run_planning(make_request(), BASE_SHA, self.tools, TODAY)
+
+    def agents(self):
+        return [call["args"][call["args"].index("--agent") + 1] for call in self.runner.calls]
+
+    def resumes(self):
+        return [call["args"][call["args"].index("--resume") + 1] if "--resume" in call["args"] else None
+                for call in self.runner.calls]
+
+    def prompt(self, index):
+        return self.runner.calls[index]["stdin"]
+
+    def gate_names(self):
+        return [item["name"] for item in self.trace.gates]
+
+
+def writes_plan(**changes):
+    def hook(phase):
+        Path(phase.board.plan_file).write_text(json.dumps(plan_data(**changes)), encoding="utf-8")
+    return hook
+
+
+def writes_raw(text):
+    def hook(phase):
+        Path(phase.board.plan_file).write_text(text, encoding="utf-8")
+    return hook
+
+
+def moves_head(phase):
+    phase.git.move_head(OTHER_SHA)
+
+
+def leaves_dirty(phase):
+    phase.git.dirty = ["src/a.py"]
+
+
+def stops_the_run(phase):
+    phase.control.stopped = True
+
+
+def happy_steps(explorer=EXPLORER_REPORT):
+    return [(explorer, None), ("plan", writes_plan())]
+
+
+def test_planning_returns_the_plan_when_everything_goes_well(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+
+    outcome = phase.run()
+
+    assert outcome.ending is None
+    assert outcome.plan.stage_name == "Validar el correo"
+    assert outcome.plan.path == phase.board.plan_file
+    assert outcome.plan_path == phase.board.plan_file
+    assert phase.agents() == [EXPLORER, PLANNER]
+    assert phase.resumes() == [None, None]
+
+
+def test_planning_asks_board_for_the_plan_path_with_the_branch_and_the_date(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+
+    phase.run()
+
+    assert phase.board.named("plan_path") == [{"branch": BRANCH, "date": TODAY}]
+
+
+def test_planning_gives_the_findings_to_the_planner(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+
+    phase.run()
+
+    assert EXPLORER_REPORT.strip().splitlines()[0] in phase.prompt(1)
+    assert phase.board.plan_file in phase.prompt(1)
+    assert planning.PLAN_SCHEMA_PATH in phase.prompt(1)
+    assert planning.SCHEMA_CHECK_PATH in phase.prompt(1)
+
+
+def test_planning_registers_the_plan_and_its_stage_in_board(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+
+    phase.run()
+
+    req = make_request()
+    assert phase.board.named("job_start") == [
+        {"job_id": JOB_ID, "title": req.title, "path": "completo", "branch": BRANCH,
+         "plan": phase.board.plan_file, "stages": ["1|Validar el correo"]}
+    ]
+
+
+def test_planning_traces_the_phase_and_the_gates_in_order(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+
+    phase.run()
+
+    assert phase.trace.phases == [(board.PHASE_PLANNING, None, None)]
+    assert phase.gate_names() == ["untouched", "explorer", "untouched", "plan"]
+    assert all(item["stage"] is None and item["iteration"] is None for item in phase.trace.gates)
+    assert all(item["passed"] for item in phase.trace.gates)
+    assert "compuerta plan" in phase.log.render()
+
+
+def test_planning_retries_an_unreadable_explorer_report_once_with_resume(tmp_path):
+    steps = [(UNREADABLE_REPORT, None), (EXPLORER_REPORT, None), ("plan", writes_plan())]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, EXPLORER, PLANNER]
+    assert phase.resumes() == [None, "sess-0", None]
+    assert briefs.EXPLORER_RETRY_TITLE in phase.prompt(1)
+    assert EXPLORER_REPORT.strip().splitlines()[0] in phase.prompt(2)
+    assert outcome.ending is None
+
+
+def test_planning_goes_on_without_findings_when_the_explorer_is_unreadable_twice(tmp_path):
+    steps = [(UNREADABLE_REPORT, None), (UNREADABLE_REPORT, None), ("plan", writes_plan())]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, EXPLORER, PLANNER]
+    assert briefs.NO_FINDINGS_MESSAGE in phase.prompt(2)
+    assert outcome.ending is None
+    assert outcome.plan is not None
+
+
+def test_planning_goes_on_without_findings_when_the_explorer_fails_and_does_not_retry(tmp_path):
+    steps = [(process_outcome(returncode=127), None), ("plan", writes_plan())]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, PLANNER]
+    assert briefs.NO_FINDINGS_MESSAGE in phase.prompt(1)
+    assert outcome.plan is not None
+
+
+def test_planning_does_not_retry_an_explorer_without_a_usable_session(tmp_path):
+    steps = [(process_outcome("no es json"), None), ("plan", writes_plan())]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, PLANNER]
+    assert outcome.plan is not None
+
+
+def test_planning_retries_an_invalid_plan_once_with_resume_and_the_errors(tmp_path):
+    steps = [(EXPLORER_REPORT, None), ("plan", writes_plan(id="otro-id")), ("plan", writes_plan())]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, PLANNER, PLANNER]
+    assert phase.resumes() == [None, None, "sess-1"]
+    assert briefs.PLANNER_FIX_TITLE in phase.prompt(2)
+    assert "otro-id" in phase.prompt(2)
+    assert outcome.ending is None
+    assert outcome.plan is not None
+    assert phase.gate_names().count("plan") == 2
+    assert len(phase.board.named("job_start")) == 1
+
+
+def test_planning_ends_as_not_accepted_when_the_plan_is_invalid_twice(tmp_path):
+    steps = [(EXPLORER_REPORT, None), ("plan", writes_plan(id="otro-id")), ("plan", writes_plan(id="otro-id"))]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, PLANNER, PLANNER]
+    assert outcome.plan is None
+    ending = outcome.ending
+    assert ending.result == summary.RESULT_NOT_ACCEPTED
+    assert ending.reason == summary.REASON_PLAN_INVALID
+    assert "otro-id" in " ".join(ending.detail)
+    assert ending.head_sha == BASE_SHA
+    assert ending.review_rounds == 0
+    assert ending.returns == 0
+    assert ending.observations == ()
+    assert phase.board.named("job_start") == []
+
+
+def test_planning_ends_as_blocked_without_retry_when_the_plan_has_blockers(tmp_path):
+    steps = [(EXPLORER_REPORT, None), ("plan", writes_plan(blockers=["falta X"]))]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, PLANNER]
+    assert outcome.plan is None
+    assert outcome.ending.result == summary.RESULT_NOT_ACCEPTED
+    assert outcome.ending.reason == summary.REASON_PLAN_BLOCKED
+    assert "falta X" in " ".join(outcome.ending.detail)
+    assert phase.board.named("job_start") == []
+
+
+@pytest.mark.parametrize("failed", [process_outcome(returncode=127), process_outcome("no es json")])
+def test_planning_ends_when_the_planner_gives_nothing_usable(tmp_path, failed):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, None), (failed, None)])
+
+    outcome = phase.run()
+
+    assert outcome.plan is None
+    assert outcome.ending.reason == summary.REASON_PLANNER_FAILED
+    assert outcome.ending.result == summary.RESULT_NOT_ACCEPTED
+    assert outcome.ending.head_sha == BASE_SHA
+    assert phase.agents() == [EXPLORER, PLANNER]
+
+
+def test_planning_counts_an_old_plan_that_was_not_rewritten_as_invalid_and_retries(tmp_path):
+    steps = [(EXPLORER_REPORT, None), ("plan", None), ("plan", writes_plan(stage={**plan_data()["stage"], "name": "Nuevo"}))]
+    phase = Phase(tmp_path, steps)
+    writes_plan()(phase)
+
+    outcome = phase.run()
+
+    assert phase.agents() == [EXPLORER, PLANNER, PLANNER]
+    assert planning.NOT_REWRITTEN_MESSAGE.format(path=phase.board.plan_file) in phase.prompt(2)
+    assert outcome.plan.stage_name == "Nuevo"
+
+
+def test_planning_ends_as_invalid_when_the_planner_never_rewrites_an_old_plan(tmp_path):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, None), ("plan", None), ("plan", None)])
+    writes_plan()(phase)
+
+    outcome = phase.run()
+
+    assert outcome.plan is None
+    assert outcome.ending.reason == summary.REASON_PLAN_INVALID
+
+
+def test_planning_ends_as_board_failed_when_plan_path_fails_and_does_not_launch_the_planner(tmp_path):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, None)])
+    phase.board.errors["plan_path"] = board_error("plan-path")
+
+    outcome = phase.run()
+
+    assert outcome.ending.reason == summary.REASON_BOARD_FAILED
+    assert outcome.ending.result == summary.RESULT_NOT_ACCEPTED
+    assert phase.agents() == [EXPLORER]
+    assert len(phase.trace.board_errors) == 1
+
+
+def test_planning_ends_as_board_failed_when_the_final_job_start_fails(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+    phase.board.errors["job_start"] = board_error("job-start")
+
+    outcome = phase.run()
+
+    assert outcome.plan is None
+    assert outcome.ending.reason == summary.REASON_BOARD_FAILED
+    assert len(phase.trace.board_errors) == 1
+
+
+@pytest.mark.parametrize("change", [moves_head, leaves_dirty])
+def test_planning_fails_the_gate_when_the_explorer_touches_the_repo(tmp_path, change):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, change)])
+
+    outcome = phase.run()
+
+    assert outcome.ending.reason == summary.review_cycle.REASON_GATE_FAILED
+    assert outcome.ending.result == summary.RESULT_NOT_ACCEPTED
+    assert phase.agents() == [EXPLORER]
+    assert phase.trace.gates[-1]["name"] == "untouched"
+    assert phase.trace.gates[-1]["passed"] is False
+
+
+def test_planning_fails_the_gate_when_the_planner_touches_the_repo(tmp_path):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, None), ("plan", moves_head)])
+
+    outcome = phase.run()
+
+    assert outcome.ending.reason == summary.review_cycle.REASON_GATE_FAILED
+    assert outcome.plan is None
+    assert phase.board.named("job_start") == []
+
+
+def test_planning_the_plan_written_under_harness_does_not_dirty_the_repo(tmp_path):
+    phase = Phase(tmp_path, happy_steps())
+
+    phase.run()
+
+    assert phase.trace.gates[2]["name"] == "untouched"
+    assert phase.trace.gates[2]["passed"] is True
+
+
+@pytest.mark.parametrize("failing_snapshot", [0, 1, 2])
+def test_planning_ends_as_gate_failed_when_git_cannot_answer(tmp_path, failing_snapshot):
+    phase = Phase(tmp_path, happy_steps())
+    phase.git.fail_snapshot_at = failing_snapshot
+
+    outcome = phase.run()
+
+    assert outcome.plan is None
+    assert outcome.ending.reason == summary.review_cycle.REASON_GATE_FAILED
+    assert outcome.ending.result == summary.RESULT_NOT_ACCEPTED
+    assert outcome.ending.head_sha == BASE_SHA
+    assert review_round.GIT_FAILED_MESSAGE.format(detail="fake git failure") in outcome.ending.detail
+
+
+def test_planning_stops_when_the_stop_mark_is_up_before_the_explorer(tmp_path):
+    phase = Phase(tmp_path, [])
+    phase.control.stopped = True
+
+    outcome = phase.run()
+
+    assert outcome.ending.result == "stopped"
+    assert outcome.ending.reason == "cortada desde fuera"
+    assert outcome.ending.head_sha == BASE_SHA
+    assert phase.agents() == []
+
+
+def test_planning_stops_when_the_stop_mark_appears_during_the_explorer(tmp_path):
+    phase = Phase(tmp_path, [(EXPLORER_REPORT, stops_the_run)])
+
+    outcome = phase.run()
+
+    assert outcome.ending.result == "stopped"
+    assert outcome.ending.reason == "cortada desde fuera"
+    assert phase.agents() == [EXPLORER]
+
+
+def test_planning_a_spending_stop_in_the_planner_is_not_accepted_with_that_reason(tmp_path):
+    steps = [(process_outcome(claude_output(result=EXPLORER_REPORT, cost=0.1)), None),
+             (process_outcome(claude_output(result="plan", cost=50.0)), writes_plan())]
+    phase = Phase(tmp_path, steps)
+
+    outcome = phase.run()
+
+    assert outcome.plan is None
+    assert outcome.ending.result == summary.RESULT_NOT_ACCEPTED
+    assert outcome.ending.reason == spending.STOP_BUDGET
+    assert outcome.ending.head_sha == BASE_SHA
+    assert phase.board.named("job_start") == []

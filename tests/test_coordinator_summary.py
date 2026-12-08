@@ -644,3 +644,51 @@ def test_reason_constants_match_the_texts():
     assert summary.REASON_SETUP_FAILED == "setup_failed"
     assert summary.REASON_FLOW_ERROR == "flow_error"
     assert summary.INTERRUPTED == "interrumpida"
+
+
+# ---------------------------------------------------------------- early_ending
+
+
+def test_early_ending_of_a_not_accepted_run_keeps_its_reason_and_has_no_rounds():
+    ending = summary.early_ending(summary.RESULT_NOT_ACCEPTED, summary.REASON_PLAN_INVALID, ("uno", "dos"), BASE_SHA)
+
+    assert ending == summary.RunEnding(
+        result=summary.RESULT_NOT_ACCEPTED, reason="plan_invalid", detail=("uno", "dos"),
+        review_rounds=0, returns=0, head_sha=BASE_SHA, observations=(),
+    )
+
+
+@pytest.mark.parametrize("reason", [spending.STOP_BUDGET, spending.STOP_TIME])
+def test_early_ending_turns_a_spending_stop_into_not_accepted(reason):
+    ending = summary.early_ending(board.RESULT_STOPPED, reason, (), BASE_SHA)
+
+    assert ending.result == summary.RESULT_NOT_ACCEPTED
+    assert ending.reason == reason
+
+
+def test_early_ending_keeps_a_cut_from_outside_as_stopped():
+    ending = summary.early_ending(board.RESULT_STOPPED, run_control.STOP_EXTERNAL, (), BASE_SHA)
+
+    assert ending.result == board.RESULT_STOPPED
+    assert ending.reason == run_control.STOP_EXTERNAL
+
+
+def test_early_ending_keeps_a_stop_with_the_interrupted_reason_as_stopped():
+    ending = summary.early_ending(board.RESULT_STOPPED, summary.INTERRUPTED, (), BASE_SHA)
+
+    assert ending.result == board.RESULT_STOPPED
+
+
+def test_early_ending_makes_the_detail_a_tuple():
+    assert summary.early_ending(summary.RESULT_NOT_ACCEPTED, "x", ["a"], BASE_SHA).detail == ("a",)
+
+
+def test_ending_from_cycle_still_maps_a_spending_stop_to_not_accepted():
+    outcome = review_cycle.CycleOutcome(board.RESULT_STOPPED, spending.STOP_BUDGET, ("x",), 2, 1, HEAD_SHA, None)
+
+    ending = summary.ending_from_cycle(outcome)
+
+    assert ending.result == summary.RESULT_NOT_ACCEPTED
+    assert ending.review_rounds == 2
+    assert ending.returns == 1
+    assert ending.head_sha == HEAD_SHA
