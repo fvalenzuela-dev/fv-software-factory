@@ -931,6 +931,10 @@ def worktree_files(monkeypatch, tmp_path):
             target = path / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("", encoding="utf-8")
+        for name, target in state.get("links", {}).items():
+            link = path / name
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
         state["created"].append((sha, str(path)))
         yield str(path)
 
@@ -1174,3 +1178,79 @@ def test_red_green_evidence_reports_one_phase_per_pair(python_root, worktree_fil
     report = evidence_for(python_root, JunitRunner(), [pair(), pair("no_green")])
 
     assert [phase.green_mode for phase in report.phases] == ["covered_by_head", "no_green"]
+
+
+# ---------------------------------------------------------------- revisión 1: entities, test_id, symlinks
+
+ENTITY_BOMB = (
+    '<?xml version="1.0"?><!DOCTYPE bomb [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">'
+    '<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">]>'
+)
+
+
+def test_parse_junit_rejects_a_document_with_entity_declarations():
+    text = ENTITY_BOMB + '<testsuites><testsuite><testcase classname="&c;" name="x"/></testsuite></testsuites>'
+
+    assert evidence.parse_junit(text) is None
+
+
+def test_parse_junit_rejects_a_doctype_without_entities():
+    text = '<!DOCTYPE testsuites><testsuites><testsuite/></testsuites>'
+
+    assert evidence.parse_junit(text) is None
+
+
+def test_parse_junit_rejects_a_bare_entity_declaration():
+    text = '<!ENTITY a "b"><testsuites><testsuite/></testsuites>'
+
+    assert evidence.parse_junit(text) is None
+
+
+def test_parse_coverage_xml_rejects_a_document_with_entity_declarations():
+    text = ENTITY_BOMB + '<coverage line-rate="&c;" branch-rate="0.5"/>'
+
+    assert evidence.parse_coverage_xml(text) is None
+
+
+def test_parse_coverage_xml_rejects_a_doctype_even_with_valid_rates():
+    text = '<!DOCTYPE coverage><coverage line-rate="0.5" branch-rate="0.5"/>'
+
+    assert evidence.parse_coverage_xml(text) is None
+
+
+def test_parse_junit_masks_a_secret_in_the_test_id():
+    text = single_case("", f'classname="tests.t" name="test_{FAKE_TOKEN}"')
+
+    item = evidence.parse_junit(text)[0]
+
+    assert FAKE_TOKEN not in item.test_id
+
+
+def test_parse_junit_trims_a_very_long_test_id():
+    text = single_case("", f'classname="tests.t" name="{"n" * LONG_MESSAGE_LENGTH}"')
+
+    item = evidence.parse_junit(text)[0]
+
+    assert len(item.test_id) < LONG_MESSAGE_LENGTH
+
+
+def test_run_tests_leaves_out_a_symbolic_link(python_root, worktree_files, tmp_path):
+    outside = tmp_path / "outside_test.py"
+    outside.write_text("", encoding="utf-8")
+    worktree_files["files"] = ["tests/test_a.py"]
+    worktree_files["links"] = {"tests/test_link.py": outside}
+    runner = JunitRunner()
+
+    result = run(python_root, runner, ["tests/test_a.py", "tests/test_link.py"])
+
+    args = runner.pytest_calls()[0]["args"]
+    assert args[args.index("--") + 1:] == ["tests/test_a.py"]
+    assert result.status == "measured"
+
+
+def test_parse_junit_does_not_find_a_fixture_name_split_between_attribute_and_text():
+    text = single_case('<error message="setup: fixture \'ab">cd\' not found</error>')
+
+    item = evidence.parse_junit(text)[0]
+
+    assert item.message == "setup: fixture 'ab"

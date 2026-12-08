@@ -1194,3 +1194,12 @@ def test_phase_pairs_works_in_the_direct_scope_and_with_no_commits():
 
     assert pairs([], scope=direct) == []
     assert len(pairs([red(scope="x"), green(scope="x")], scope=direct)) == 1
+
+
+def test_phase_pairs_skips_a_commit_that_does_not_count_before_a_valid_red():
+    other = commit("9", "docs(otro-E1): notas", ("README.md",))
+    red_commit, green_commit = red(), green()
+
+    result = pairs([other, red_commit, green_commit])
+
+    assert result == [evidence.PhasePair(red_commit, green_commit, ())]
