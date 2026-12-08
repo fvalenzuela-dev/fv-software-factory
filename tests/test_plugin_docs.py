@@ -705,3 +705,22 @@ def test_python_requirements_pattern_is_the_one_of_the_python_row_of_coding_stan
     assert evidence.PYTHON_REQUIREMENTS_PATTERN.fullmatch("requirements-dev.txt")
     assert evidence.PYTHON_REQUIREMENTS_PATTERN.fullmatch("requirements.txt")
     assert not evidence.PYTHON_REQUIREMENTS_PATTERN.fullmatch("requirements")
+
+
+def red_green_phrases():
+    """Return the phrases of the red/green evidence brief that the prompt of the test-reviewer must quote."""
+    return [
+        briefs.FACT_RED_GREEN,
+        briefs.LABEL_RED_GREEN,
+        briefs.LABEL_RED_GREEN_REASON,
+        *briefs.RED_CLASS_LABELS.values(),
+        briefs.GREEN_COVERED_TEXT,
+        briefs.GREEN_NONE_TEXT,
+    ]
+
+
+def test_test_reviewer_prompt_has_the_phrases_of_the_red_green_evidence():
+    text = read_repo_file(TEST_REVIEWER_FILE).lower()
+
+    for phrase in red_green_phrases():
+        assert phrase.lower() in text
