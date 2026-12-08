@@ -1,5 +1,6 @@
 """Unit tests for ``coordinator/launcher.py``: fake runner, clock, control and trace."""
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,7 @@ def test_agent_id_prefixes_the_plugin_name():
 
 def test_launch_happy_path_runs_claude_with_the_allowance_and_registers_everything():
     setup = ok_setup(elapsed_s=12.5)
+    setup.clock.now = 100.0
 
     result = setup.launcher.launch(NAME, PROMPT, stage=1, iteration=2)
 
@@ -71,6 +73,8 @@ def test_launch_happy_path_runs_claude_with_the_allowance_and_registers_everythi
     assert call["cwd"] == CWD
     assert PROMPT not in call["args"]
     assert result.run.session_id == SESSION_ID
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.stop = "x"
     assert result.allowance == spending.Allowance(BUDGET, AGENT_TIMEOUT)
     assert result.stop is None
     assert result.failure is None
@@ -115,7 +119,7 @@ def test_launch_with_an_option_like_resume_fails_without_running_or_charging():
     assert setup.trace.agents == []
     assert setup.control.finished == 1
     assert [(entry.actor, entry.text) for entry in setup.log.entries] == [
-        (FULL_NAME, launcher.LAUNCH_FAILED_TEXT.format(reason=result.failure))
+        (FULL_NAME, "no se lanzó, argumento inválido: " + result.failure)
     ]
 
 
@@ -125,8 +129,10 @@ def test_launch_failure_text_is_clean_and_bounded():
 
     result = setup.launcher.launch(NAME, PROMPT, resume=hostile)
 
+    with pytest.raises(ValueError) as raised:
+        claude_command.claude_args(FULL_NAME, PLUGIN_DIR, BUDGET, AGENT_TIMEOUT, None, hostile)
     assert "\x00" not in result.failure
-    assert len(result.failure) < 2 * launcher.FAILURE_LIMIT
+    assert result.failure == run_log.clean_text(str(raised.value), 300)
 
 
 def test_launch_with_a_stop_mark_does_not_run():
@@ -138,7 +144,7 @@ def test_launch_with_a_stop_mark_does_not_run():
     assert setup.runner.calls == []
     assert setup.control.finished == 0
     assert [(entry.actor, entry.text) for entry in setup.log.entries] == [
-        (FULL_NAME, launcher.NOT_LAUNCHED_TEXT.format(reason=run_control.STOP_EXTERNAL))
+        (FULL_NAME, "no se lanzó: cortada desde fuera")
     ]
 
 
@@ -163,7 +169,7 @@ def test_launch_with_no_budget_left_does_not_run():
     assert result.stop == spending.STOP_BUDGET
     assert setup.runner.calls == []
     assert [(entry.actor, entry.text) for entry in setup.log.entries] == [
-        (FULL_NAME, launcher.NOT_LAUNCHED_TEXT.format(reason=spending.STOP_BUDGET))
+        (FULL_NAME, "no se lanzó: tope de gasto")
     ]
 
 
