@@ -405,12 +405,6 @@ def writes_plan(**changes):
     return hook
 
 
-def writes_raw(text):
-    def hook(phase):
-        Path(phase.board.plan_file).write_text(text, encoding="utf-8")
-    return hook
-
-
 def moves_head(phase):
     phase.git.move_head(OTHER_SHA)
 
@@ -815,3 +809,19 @@ def test_the_plan_path_is_the_one_in_the_planner_brief_and_the_retry_brief(tmp_p
         assert "- Ruta del plan: " + phase.board.plan_file in phase.prompt(index)
         assert planning.PLAN_SCHEMA_PATH in phase.prompt(index)
         assert planning.SCHEMA_CHECK_PATH in phase.prompt(index)
+
+
+def test_file_digest_of_a_file_that_grew_after_the_size_check_is_none(tmp_path, monkeypatch):
+    path = tmp_path / "plan.json"
+    path.write_bytes(b"a" * (planning.MAX_PLAN_BYTES + 1))
+    monkeypatch.setattr(planning, "_regular_size", lambda target: 1)
+
+    assert planning.file_digest(str(path)) is None
+
+
+def test_file_digest_of_a_file_that_grew_far_past_the_limit_is_none(tmp_path, monkeypatch):
+    path = tmp_path / "plan.json"
+    path.write_bytes(b"a" * (planning.MAX_PLAN_BYTES + 2))
+    monkeypatch.setattr(planning, "_regular_size", lambda target: 1)
+
+    assert planning.file_digest(str(path)) is None
