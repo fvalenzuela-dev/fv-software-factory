@@ -271,3 +271,68 @@ def test_agent_costs_keeps_a_zero_as_a_measured_value(conn):
     assert row["duration_seconds"] == 0
     assert row["input_tokens"] == 0
     assert row["output_tokens"] is None
+
+
+HUGE = 10**308
+
+
+def test_agent_costs_returns_floats_for_every_measured_number(conn):
+    agent_run(conn, 1, cost_usd=HUGE, duration_s=3, usage={"input": 7})
+
+    [row] = traces_query.agent_costs(events_of(conn))
+
+    assert isinstance(row["cost_usd"], float)
+    assert isinstance(row["duration_seconds"], float)
+    assert isinstance(row["input_tokens"], float)
+
+
+def test_run_cost_mixes_a_huge_integer_with_floats_without_failing(conn):
+    agent_run(conn, 1, cost_usd=HUGE)
+    agent_run(conn, 2, cost_usd=0.5)
+
+    _, total = costs_of(conn)
+
+    assert total["cost_usd"] == 1e308
+
+
+def test_run_cost_is_none_when_the_sum_overflows(conn):
+    agent_run(conn, 1, cost_usd=HUGE, usage={"input": HUGE})
+    agent_run(conn, 2, cost_usd=1.7e308, usage={"input": 1.7e308})
+
+    _, total = costs_of(conn)
+
+    assert total["cost_usd"] is None
+    assert total["input_tokens"] is None
+    assert total["output_tokens"] == 40
+
+
+def test_list_jobs_gives_none_when_the_cost_overflows(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+    agent_run(conn, 1, cost_usd=HUGE)
+    agent_run(conn, 2, cost_usd=HUGE)
+
+    [job] = traces_query.list_jobs(conn)
+
+    assert job["cost_usd"] is None
+
+
+def test_overall_stats_gives_none_when_the_costs_overflow(conn):
+    for job in (JOB, OTHER_JOB):
+        add_event(conn, "job_start", 0, job, detail={"title": "T"})
+        run_totals(conn, 1, job=job, spent_usd=HUGE)
+
+    stats = traces_stats.overall_stats(conn)
+
+    assert stats["cost_usd"] is None
+    assert stats["avg_job_cost_usd"] is None
+
+
+def test_overall_stats_with_two_huge_jobs_below_the_limit_still_adds_up(conn):
+    for job, spent in ((JOB, HUGE), (OTHER_JOB, 0.5)):
+        add_event(conn, "job_start", 0, job, detail={"title": "T"})
+        run_totals(conn, 1, job=job, spent_usd=spent)
+
+    stats = traces_stats.overall_stats(conn)
+
+    assert stats["cost_usd"] == 1e308
+    assert stats["avg_job_cost_usd"] == 5e307
