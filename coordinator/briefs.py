@@ -262,7 +262,7 @@ def _request_and_criteria_blocks(request: request_module.Request) -> List[str]:
     return _request_blocks(request) + [_criteria_block(request)]
 
 
-def _scope(request: request_module.Request) -> str:
+def commit_scope(request: request_module.Request) -> str:
     """Return the commit scope of the work: ``(<id>)`` in the direct path, ``(<id>-E1)`` in the complete one."""
     if _is_direct(request):
         return board.DIRECT_SCOPE_TEMPLATE.format(job_id=request.id)
@@ -395,7 +395,7 @@ def implementer_brief(
         raise ValueError(COMPLETE_WITHOUT_TDD_ERROR)
     common = [
         (FACT_ID, request.id),
-        (FACT_SCOPE, _scope(request)),
+        (FACT_SCOPE, commit_scope(request)),
         (FACT_BRANCH, request.branch),
         (FACT_BASE_SHA, base_sha),
     ]
@@ -447,7 +447,7 @@ def implementer_fix_brief(
         raise ValueError(INVALID_ROUND_ERROR)
     facts = [
         (FACT_ROUND, str(k)),
-        (FACT_COMMIT_FORM, COMMIT_FORM_FORMAT.format(scope=_scope(request), k=k)),
+        (FACT_COMMIT_FORM, COMMIT_FORM_FORMAT.format(scope=commit_scope(request), k=k)),
         (FACT_HEAD, head_sha),
         (FACT_PLAN_CHANGED, NO),
     ] + [(FACT_VERDICT_FILE, path) for path in verdict_paths]

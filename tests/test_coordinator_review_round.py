@@ -6,6 +6,7 @@ Only the borders are faked: the Claude process, ``board.py`` and git.
 import dataclasses
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ import pytest
 import agent_runner
 import board
 import briefs
+import claude_command
 import evidence
 import gates
 import git_client
@@ -765,3 +767,42 @@ def test_the_failure_messages_a_person_reads():
     )
     assert review_round.VERDICT_WRITE_FAILED_MESSAGE.format(reviewer="r") == "No se pudo guardar el veredicto de r."
     assert review_round.COMBINE_FAILED_MESSAGE == "No se pudo combinar los veredictos de la ronda con board.py."
+
+
+# ---------------------------------------------------------------- setup validation and answer_text
+
+
+def test_direct_setup_with_test_reviewer_is_rejected_when_built():
+    with pytest.raises(ValueError, match=re.escape(briefs.DIRECT_WITH_TEST_REVIEWER_ERROR)):
+        setup_for("directo", with_test_reviewer=True)
+
+
+@pytest.mark.parametrize(("path", "with_test_reviewer"), [("directo", False), ("completo", True), ("completo", False)])
+def test_other_setups_are_built(path, with_test_reviewer):
+    assert setup_for(path, with_test_reviewer).with_test_reviewer is with_test_reviewer
+
+
+def agent_run(error=None, result=True):
+    parsed = None
+    if result:
+        parsed = claude_command.parse_result(claude_output(result="Texto final"))
+    return agent_runner.AgentRun("harness:implementer", parsed, 1, 0, False, error)
+
+
+def test_answer_text_returns_the_final_text_of_a_clean_run():
+    text = review_round.answer_text(launcher.Launch(agent_run(), None, None, None))
+
+    assert text == "Texto final"
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        launcher.Launch(None, None, None, None),
+        launcher.Launch(agent_run(error=agent_runner.ERROR_TIMEOUT), None, None, None),
+        launcher.Launch(agent_run(result=False), None, None, None),
+    ],
+    ids=["no run", "run with error (even with result)", "run without result"],
+)
+def test_answer_text_is_none_without_a_usable_answer(made):
+    assert review_round.answer_text(made) is None

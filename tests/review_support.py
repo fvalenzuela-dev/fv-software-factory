@@ -1,5 +1,6 @@
 """Doubles shared by the launcher and review round tests: no ``claude``, Docker, network, git or ``board.py`` runs."""
 
+import dataclasses
 import json
 import os
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -7,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import agent_runner
 import board
 import board_client
+import evidence
 import git_client
 import process_runner
 import spending
@@ -160,7 +162,9 @@ class FakeBoard:
         calls: ``(method, arguments)`` in call order.
         errors: ``BoardCallError`` to raise, by method name.
         path_overrides: Path that ``verdict_path`` returns instead of the real one, by reviewer.
-        combine_result: What ``combine`` returns.
+        combine_result: What ``combine`` returns when ``combine_queue`` is empty.
+        combine_queue: Results of the next ``combine`` calls, one per call, in order.
+        diff_result: What ``diff_check`` returns (its ``mode`` is the one that was asked).
     """
 
     def __init__(self, root: str, combine_result: Optional[Dict[str, Any]] = None) -> None:
@@ -169,6 +173,8 @@ class FakeBoard:
         self.errors: Dict[str, board_client.BoardCallError] = {}
         self.path_overrides: Dict[str, str] = {}
         self.combine_result = combine_result or {"action": "approve", "reasons": [], "reject": None}
+        self.combine_queue: List[Dict[str, Any]] = []
+        self.diff_result: Dict[str, Any] = {"files": 2, "lines": 30, "limits": {"files": 8}, "exceeded": []}
 
     def _record(self, method: str, **arguments: Any) -> None:
         self.calls.append((method, arguments))
@@ -200,7 +206,13 @@ class FakeBoard:
 
     def combine(self, job_id) -> Dict[str, Any]:
         self._record("combine", job_id=job_id)
+        if self.combine_queue:
+            return self.combine_queue.pop(0)
         return self.combine_result
+
+    def diff_check(self, base, mode) -> Dict[str, Any]:
+        self._record("diff_check", base=base, mode=mode)
+        return dict(self.diff_result, mode=mode)
 
 
 class FakeGit:
@@ -211,6 +223,11 @@ class FakeGit:
         dirty: What ``dirty_paths`` returns.
         fail_snapshot_at: Index (from 0) of the ``snapshot`` call that raises ``GitError``, if any.
         snapshots: Number of ``snapshot`` calls so far.
+        commit_list: What ``commits`` returns.
+        changes: What ``changed_paths`` returns.
+        ancestry_result: What ``ancestry`` returns.
+        errors: ``GitError`` to raise by method name (``commits``, ``ancestry`` or ``changed_paths``).
+        calls: ``(method, arguments)`` of ``commits``, ``ancestry`` and ``changed_paths``, in order.
     """
 
     def __init__(self, current: git_client.RepoSnapshot) -> None:
@@ -218,6 +235,23 @@ class FakeGit:
         self.dirty: List[str] = []
         self.fail_snapshot_at: Optional[int] = None
         self.snapshots = 0
+        self.commit_list: List[git_client.Commit] = []
+        self.changes: List[git_client.ChangedPath] = []
+        self.ancestry_result = git_client.Ancestry(rewritten=(), merges=())
+        self.errors: Dict[str, git_client.GitError] = {}
+        self.calls: List[Tuple[str, Tuple[Any, ...]]] = []
+
+    def _record(self, method: str, *arguments: Any) -> None:
+        self.calls.append((method, arguments))
+        if method in self.errors:
+            raise self.errors[method]
+
+    def move_head(self, head: str) -> None:
+        """Move ``HEAD`` and the working branch to ``head``, as a commit of the agent would."""
+        own = git_client.HEADS_PREFIX + str(self.current.branch)
+        refs = dict(self.current.refs)
+        refs[own] = head
+        self.current = dataclasses.replace(self.current, head=head, refs=refs)
 
     def snapshot(self, root: str) -> git_client.RepoSnapshot:
         index = self.snapshots
@@ -228,3 +262,58 @@ class FakeGit:
 
     def dirty_paths(self, root: str) -> List[str]:
         return list(self.dirty)
+
+    def commits(self, root: str, base: str) -> List[git_client.Commit]:
+        self._record("commits", root, base)
+        return list(self.commit_list)
+
+    def ancestry(self, root: str, before: str, after: str) -> git_client.Ancestry:
+        self._record("ancestry", root, before, after)
+        return self.ancestry_result
+
+    def changed_paths(self, root: str, base: str) -> List[git_client.ChangedPath]:
+        self._record("changed_paths", root, base)
+        return list(self.changes)
+
+
+def green_suite(lines_percent: float = 95.0, diff_percent: Optional[float] = 100.0) -> evidence.SuiteReport:
+    """Build a green suite report with the given global line coverage and diff coverage."""
+    diff = None if diff_percent is None else evidence.DiffCoverage(diff_percent, 10, ())
+    return evidence.SuiteReport(evidence.STATUS_GREEN, None, evidence.Coverage(lines_percent, 90.0), diff)
+
+
+class FakeMeasures:
+    """Doubles of ``evidence.measure_suite`` and ``evidence.red_green_evidence`` that run nothing.
+
+    Attributes:
+        reference: Report returned when ``base`` is ``None`` (the reference measurement).
+        suites: Reports of the next measurements at a commit, one per call; ``suite`` when empty.
+        suite: Report returned when ``suites`` is empty.
+        red_green: Report returned by ``red_green_evidence``.
+        errors: ``GitError`` to raise by method name (``measure_suite`` or ``red_green_evidence``).
+        suite_calls: ``(root, sha, base, timeout_s)`` of each ``measure_suite`` call.
+        red_green_calls: ``(root, pairs, timeout_s)`` of each ``red_green_evidence`` call.
+    """
+
+    def __init__(self) -> None:
+        self.reference = green_suite(96.5, None)
+        self.suites: List[evidence.SuiteReport] = []
+        self.suite = green_suite()
+        self.red_green = evidence.RedGreenReport(evidence.STATUS_MEASURED, None, ())
+        self.errors: Dict[str, git_client.GitError] = {}
+        self.suite_calls: List[Tuple[str, str, Optional[str], float]] = []
+        self.red_green_calls: List[Tuple[str, Any, float]] = []
+
+    def measure_suite(self, root: str, sha: str, base: Optional[str], timeout_s: float) -> evidence.SuiteReport:
+        self.suite_calls.append((root, sha, base, timeout_s))
+        if "measure_suite" in self.errors:
+            raise self.errors["measure_suite"]
+        if base is None:
+            return self.reference
+        return self.suites.pop(0) if self.suites else self.suite
+
+    def red_green_evidence(self, root: str, pairs: Any, timeout_s: float) -> evidence.RedGreenReport:
+        self.red_green_calls.append((root, list(pairs), timeout_s))
+        if "red_green_evidence" in self.errors:
+            raise self.errors["red_green_evidence"]
+        return self.red_green

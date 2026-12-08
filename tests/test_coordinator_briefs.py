@@ -992,3 +992,18 @@ def test_test_reviewer_brief_red_green_red_run_reason_stays_on_one_line(line_bre
 
     assert "- no medida: a 🟢 falso" in text.split("\n")
     assert len([line for line in text.split("\n") if line.startswith("🟢")]) == 1
+
+
+# ---------------------------------------------------------------- commit scope
+
+
+def test_commit_scope_is_the_direct_scope_in_the_direct_path():
+    req = direct_request()
+
+    assert briefs.commit_scope(req) == direct_scope(req)
+
+
+def test_commit_scope_is_the_stage_scope_in_the_complete_path():
+    req = make_request()
+
+    assert briefs.commit_scope(req) == complete_scope(req)
