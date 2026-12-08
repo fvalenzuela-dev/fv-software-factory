@@ -4,6 +4,8 @@ import pytest
 
 import board
 import git_client
+import process_runner
+import review_support
 
 NUL = "\x00"
 SHA_1 = "1" * 40
@@ -178,8 +180,11 @@ def test_commit_file_adds_and_commits_only_that_path_and_returns_the_new_sha(mon
 
     assert sha == NEW_SHA
     assert calls.calls == [
-        (COMMIT_ROOT, ["add", "--", COMMIT_PATH]),
-        (COMMIT_ROOT, ["-c", "commit.gpgsign=false", "commit", "--only", f"--message={COMMIT_MESSAGE}", "--", COMMIT_PATH]),
+        (COMMIT_ROOT, ["--literal-pathspecs", "add", "--", COMMIT_PATH]),
+        (
+            COMMIT_ROOT,
+            ["--literal-pathspecs", "-c", "commit.gpgsign=false", "commit", "--only", f"--message={COMMIT_MESSAGE}", "--", COMMIT_PATH],
+        ),
         (COMMIT_ROOT, ["rev-parse", "HEAD"]),
     ]
 
@@ -209,3 +214,142 @@ def test_commit_file_keeps_a_message_that_looks_like_an_option_as_one_argument(m
     git_client.commit_file(COMMIT_ROOT, COMMIT_PATH, "--amend\nx")
 
     assert "--message=--amend\nx" in calls.calls[1][1]
+
+
+def test_commit_file_marks_the_path_as_literal_before_each_subcommand(monkeypatch):
+    calls = GitCalls()
+    monkeypatch.setattr(board, "run_git", calls)
+
+    git_client.commit_file(COMMIT_ROOT, "docs/a[b].md", COMMIT_MESSAGE)
+
+    add_call, commit_call = calls.calls[0][1], calls.calls[1][1]
+    assert add_call[0] == git_client.LITERAL_PATHSPECS
+    assert commit_call[0] == git_client.LITERAL_PATHSPECS
+    assert git_client.LITERAL_PATHSPECS == "--literal-pathspecs"
+
+
+# ---------------------------------------------------------------- push_args and push_branch
+
+PUSH_ROOT = "/repo"
+PUSH_BRANCH = "feature/x"
+FORBIDDEN_PUSH_TOKENS = ("HEAD", "--force", "-f", "--mirror", "--all", "--tags", "--delete")
+SECRET_TOKEN = "ghp_" + "a" * 36
+
+
+def push_outcome(returncode=0, stderr="", timed_out=False, stdout=""):
+    return process_runner.ProcessOutcome(returncode=returncode, stdout=stdout, stderr=stderr, pid=1, timed_out=timed_out)
+
+
+def test_push_args_builds_the_exact_command_with_an_explicit_refspec():
+    args = git_client.push_args(PUSH_ROOT, PUSH_BRANCH)
+
+    assert args == [
+        "git", "-C", PUSH_ROOT, *board.GIT_HARDENING_ARGS,
+        "-c", "push.followTags=false", "-c", "protocol.ext.allow=never",
+        "push", "--porcelain", "--no-verify", "origin", "refs/heads/feature/x:refs/heads/feature/x",
+    ]
+
+
+def test_push_args_never_carries_a_forbidden_token():
+    args = git_client.push_args(PUSH_ROOT, "feature/merge-lists")
+
+    assert not set(args) & set(FORBIDDEN_PUSH_TOKENS)
+    assert "refs/heads/feature/merge-lists:refs/heads/feature/merge-lists" in args
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "main", "master", "develop", "qa", "feature/../main", "feature/main", "fix/qa", "main/x", "-x", "--force",
+        "feature/a:b", "feature/a b", "feature/a*", "feature/a^", "feature/a~1", "feature/a?", "feature/a[0]",
+        "feature/a\\b", "feature/a\nb", "feature/a@{1}", "feature/a..b", "",
+    ],
+)
+def test_push_args_rejects_protected_or_malformed_branches(branch):
+    with pytest.raises(git_client.GitError):
+        git_client.push_args(PUSH_ROOT, branch)
+
+
+def test_check_branch_name_accepts_a_protected_name_because_only_its_shape_is_checked():
+    git_client.check_branch_name("main")
+    git_client.check_branch_name("feature/merge-x")
+    with pytest.raises(git_client.GitError):
+        git_client.check_branch_name("-x")
+    with pytest.raises(git_client.GitError):
+        git_client.check_branch_name("")
+    with pytest.raises(git_client.GitError):
+        git_client.check_branch_name("a..b")
+
+
+def test_push_branch_does_not_launch_anything_for_a_protected_branch():
+    runner = review_support.FakeRunner(push_outcome())
+
+    with pytest.raises(git_client.GitError):
+        git_client.push_branch(PUSH_ROOT, "main", 120, runner=runner)
+
+    assert runner.calls == []
+
+
+def test_push_branch_runs_the_command_in_the_repo_with_the_inherited_environment():
+    runner = review_support.FakeRunner(push_outcome())
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 77, runner=runner)
+
+    assert result == git_client.PushResult(pushed=True, reason=None)
+    assert len(runner.calls) == 1
+    call = runner.calls[0]
+    assert call["args"] == git_client.push_args(PUSH_ROOT, PUSH_BRANCH)
+    assert call["cwd"] == PUSH_ROOT
+    assert call["timeout_s"] == 77
+    assert call["env"] is None
+    assert call.get("stdin") is None
+
+
+def test_push_branch_turns_a_failure_into_one_masked_line_with_a_limit():
+    stderr = f"remote: denied\n{SECRET_TOKEN}\n" + "x" * 1000
+    runner = review_support.FakeRunner(push_outcome(returncode=1, stderr=stderr))
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert result.pushed is False
+    assert "\n" not in result.reason
+    assert SECRET_TOKEN not in result.reason
+    assert result.reason.startswith("git push falló (código 1): remote: denied")
+    detail = result.reason[len("git push falló (código 1): "):]
+    assert detail.startswith("remote: denied")
+    assert len(detail) < git_client.PUSH_ERROR_LIMIT + 40
+    assert len(detail) > git_client.PUSH_ERROR_LIMIT
+    assert git_client.PUSH_ERROR_LIMIT == 300
+
+
+def test_push_branch_keeps_a_short_error_whole():
+    runner = review_support.FakeRunner(push_outcome(returncode=128, stderr="fatal: no remote"))
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert result == git_client.PushResult(pushed=False, reason="git push falló (código 128): fatal: no remote")
+
+
+def test_push_branch_reports_a_missing_git():
+    runner = review_support.FakeRunner(push_outcome(returncode=127, stderr="no such file"))
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert result == git_client.PushResult(pushed=False, reason="git no está disponible.")
+
+
+def test_push_branch_reports_a_timeout_even_with_a_zero_code():
+    runner = review_support.FakeRunner(push_outcome(returncode=0, timed_out=True))
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert result == git_client.PushResult(pushed=False, reason="Se agotó el tiempo del push.")
+
+
+def test_push_branch_turns_a_value_error_of_the_runner_into_a_failed_push():
+    runner = review_support.FakeRunner(push_outcome(), error=ValueError("cwd is not a directory: /repo"))
+
+    result = git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert result.pushed is False
+    assert result.reason == "git push no pudo lanzarse: cwd is not a directory: /repo"

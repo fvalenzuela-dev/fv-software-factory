@@ -453,3 +453,76 @@ def test_commit_file_fails_when_the_file_has_nothing_to_commit(repo):
 
     with pytest.raises(git_client.GitError):
         git_client.commit_file(str(repo), "base.txt", "docs(demo): nada")
+
+
+def test_commit_file_treats_a_path_with_pattern_characters_as_literal(repo):
+    configure_identity(repo)
+    (repo / "ab.md").write_text("v1\n", encoding="utf-8")
+    git(repo, "add", "ab.md")
+    git(repo, "commit", "-q", "-m", "docs: ab")
+    (repo / "ab.md").write_text("v2\n", encoding="utf-8")
+    (repo / "a[b].md").write_text("new\n", encoding="utf-8")
+
+    git_client.commit_file(str(repo), "a[b].md", "docs(demo): literal")
+
+    assert git(repo, "show", "--name-only", "--format=", "HEAD") == "a[b].md"
+    assert git(repo, "status", "--porcelain", "--untracked-files=no") == "M ab.md"
+
+
+# ---------------------------------------------------------------- push_branch (a local bare remote only)
+
+PUSH_BRANCH = "feature/x"
+
+
+@pytest.fixture
+def pushable(repo, tmp_path_factory):
+    bare = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", DEFAULT_BRANCH, str(bare)], check=True)
+    git(repo, "remote", "add", "origin", bare.as_uri())
+    git(repo, "push", "-q", "origin", DEFAULT_BRANCH)
+    git(repo, "switch", "-q", "-c", PUSH_BRANCH)
+    commit(repo, "feat: work", {"work.txt": "w"})
+    return repo, bare
+
+
+def remote_refs(bare):
+    return subprocess.run(
+        ["git", "-C", str(bare), "for-each-ref", "--format=%(refname) %(objectname)"],
+        check=True, capture_output=True, text=True,
+    ).stdout.splitlines()
+
+
+def test_push_branch_publishes_only_the_working_branch(pushable):
+    repo, bare = pushable
+    main_before = git(bare, "rev-parse", DEFAULT_BRANCH)
+    git(repo, "tag", "v1")
+    git(repo, "branch", "-f", DEFAULT_BRANCH, "HEAD")
+
+    result = git_client.push_branch(str(repo), PUSH_BRANCH, 60)
+
+    assert result == git_client.PushResult(pushed=True, reason=None)
+    head = git(repo, "rev-parse", "HEAD")
+    assert sorted(remote_refs(bare)) == sorted([
+        f"refs/heads/{DEFAULT_BRANCH} {main_before}", f"refs/heads/{PUSH_BRANCH} {head}",
+    ])
+
+
+def test_push_branch_reports_a_remote_that_does_not_exist(pushable):
+    repo, bare = pushable
+    git(repo, "remote", "set-url", "origin", (bare.parent / "missing.git").as_uri())
+
+    result = git_client.push_branch(str(repo), PUSH_BRANCH, 60)
+
+    assert result.pushed is False
+    assert result.reason.startswith("git push falló (código ")
+
+
+def test_push_branch_never_runs_the_command_of_an_ext_url(pushable, tmp_path):
+    repo, _ = pushable
+    marker = tmp_path / "marker"
+    git(repo, "remote", "set-url", "origin", f"ext::sh -c 'touch {marker}'")
+
+    result = git_client.push_branch(str(repo), PUSH_BRANCH, 60)
+
+    assert result.pushed is False
+    assert not marker.exists()

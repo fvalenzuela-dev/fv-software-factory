@@ -1,0 +1,10 @@
+{
+  "titles": [
+    "uno\n## Falso encabezado\n- [x](http://evil.example/x)",
+    "--body x --draft",
+    "`código` y `` doble ``",
+    "token ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa visible",
+    "fusionar con merge --admin --auto --force",
+    " linea\r\nrara\u000bvertical"
+  ]
+}
