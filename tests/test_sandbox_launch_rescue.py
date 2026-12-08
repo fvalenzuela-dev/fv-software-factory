@@ -604,3 +604,45 @@ def test_a_free_port_is_a_number_inside_the_allowed_range():
     port = launch.pick_free_port()
 
     assert sandbox_config.MIN_PORT <= port <= sandbox_config.MAX_PORT
+
+
+def test_rescatar_with_the_traces_saved_but_the_branch_failing_keeps_the_container(project):
+    folder = write_result_file(project)
+    (folder / "traces.db").write_bytes(b"already rescued")
+    runner = LaunchRunner(fail_when=is_bundle_create)
+
+    code = rescue_main(project, runner)
+
+    assert code == launch.EXIT_INFRA
+    assert not runner.has(is_stop) and not runner.has(is_remove) and not runner.has(is_backup)
+
+
+def test_a_pids_probe_that_fails_ends_the_wait_without_closing_and_the_rescue_goes_on(tmp_path, project):
+    runner = LaunchRunner(interrupt=True, fail_when=is_pids_probe)
+
+    code = launch_main(tmp_path, project, runner)
+
+    assert code == launch.EXIT_STOPPED
+    assert len(runner.matching(is_pids_probe)) == 1
+    assert result_json(project)["stop"]["closed"] is False
+    assert runner.has(is_host_fetch) and runner.has(is_backup)
+
+
+def test_a_result_file_that_cannot_be_written_is_a_warning_and_the_run_goes_on(tmp_path, project, capsys):
+    (run_folder(project) / "resultado.json").mkdir(parents=True)
+
+    code = launch_main(tmp_path, project, LaunchRunner())
+
+    assert code == 0
+    assert "no se pudo escribir" in capsys.readouterr().err
+
+
+def test_a_third_ctrl_c_during_rescatar_leaves_the_container_alive_and_names_the_command(project, capsys):
+    write_result_file(project)
+    runner = LaunchRunner(interrupt_when=is_backup)
+
+    code = rescue_main(project, runner)
+
+    assert code == launch.EXIT_STOPPED
+    assert not runner.has(is_remove)
+    assert f"rescatar {RUN_ID}" in capsys.readouterr().out

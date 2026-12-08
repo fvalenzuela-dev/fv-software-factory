@@ -225,3 +225,12 @@ def test_the_runs_folder_is_one_constant_shared_with_the_sandbox():
     import sandbox_config
 
     assert Path(board.RUNS_DIR) == sandbox_config.RESCUE_SUBDIR
+
+
+def test_dashboard_with_a_file_where_the_harness_folder_should_be_exits_2(tmp_path, capsys):
+    (tmp_path / ".harness").write_text("not a folder", encoding="utf-8")
+
+    exit_code = run(tmp_path, "dashboard")
+
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    assert ".harness" in capsys.readouterr().err
