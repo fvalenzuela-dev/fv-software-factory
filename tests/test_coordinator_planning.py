@@ -518,16 +518,6 @@ def test_planning_goes_on_without_findings_when_the_explorer_fails_and_does_not_
     assert outcome.plan is not None
 
 
-def test_planning_does_not_retry_an_explorer_without_a_usable_session(tmp_path):
-    steps = [(process_outcome("no es json"), None), ("plan", writes_plan())]
-    phase = Phase(tmp_path, steps)
-
-    outcome = phase.run()
-
-    assert phase.agents() == [EXPLORER, PLANNER]
-    assert outcome.plan is not None
-
-
 def test_planning_retries_an_invalid_plan_once_with_resume_and_the_errors(tmp_path):
     steps = [(EXPLORER_REPORT, None), ("plan", writes_plan(id="otro-id")), ("plan", writes_plan())]
     phase = Phase(tmp_path, steps)

@@ -13,6 +13,7 @@ import pytest
 
 import agent_runner
 import board
+import claude_command
 import briefs
 import evidence
 import gates
@@ -1117,7 +1118,7 @@ def make_launch(run, failure=None):
 def agent_run(error=None, with_session=True):
     result = None
     if with_session:
-        result = agent_runner.parse_result(claude_output_text("Hecho"))
+        result = claude_command.parse_result(claude_output_text("Hecho"))
     return agent_runner.AgentRun("harness:implementer", result, 1, 0, False, error)
 
 
