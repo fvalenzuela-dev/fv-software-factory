@@ -37,6 +37,7 @@ BRANCH_EXISTS_MESSAGE = "La rama '{branch}' ya existe; una corrida nueva no reut
 MALFORMED_DIFF_MESSAGE = "La salida de git diff no tiene el formato esperado: {detail}."
 MALFORMED_REFS_MESSAGE = "La salida de git for-each-ref no tiene el formato esperado: {detail}."
 PATH_LIST_SEPARATOR = ", "
+COMMIT_ARGUMENTS = ["-c", "commit.gpgsign=false", "commit", "--only"]
 WORKTREE_DIR_NAME = "wt"
 WORKTREE_TEMP_PREFIX = "factory-worktree-"
 
@@ -270,6 +271,28 @@ def changed_paths(root: str, base: str) -> List[ChangedPath]:
     base_sha = _resolve(root, base)
     output = _git(root, ["diff", "--raw", "-z", "--no-abbrev", *board.DIFF_SAFE_ARGUMENTS, base_sha, "HEAD"])
     return parse_raw_diff(output)
+
+
+def commit_file(root: str, relative_path: str, message: str) -> str:
+    """Commit one file, and only that file, on the current branch.
+
+    The identity is the one configured in the repository (the same the ``implementer`` uses) and
+    signing is off, so a missing identity is a ``GitError`` and never a prompt.
+
+    Args:
+        root: Repository root.
+        relative_path: File to commit, relative to ``root``.
+        message: Full commit message, passed as one argument (never read as an option).
+
+    Returns:
+        The full sha of the new commit.
+
+    Raises:
+        GitError: If git cannot add or commit the file (nothing to commit, no identity, an ignored path).
+    """
+    _git(root, ["add", "--", relative_path])
+    _git(root, [*COMMIT_ARGUMENTS, f"--message={message}", "--", relative_path])
+    return _git(root, ["rev-parse", DETACHED_HEAD]).strip()
 
 
 def _discard_worktree(root: str, worktree: str, temp_dir: str) -> None:

@@ -36,6 +36,37 @@ def agent_run(error=None):
     )
 
 
+# ---------------------------------------------------------------- one_line
+
+
+def test_one_line_turns_line_breaks_into_spaces():
+    assert run_log.one_line("a\nb\r\nc d", 300) == "a b c d"
+
+
+def test_one_line_collapses_whitespace_and_strips_the_edges():
+    assert run_log.one_line("  a \t\t b  \n", 300) == "a b"
+
+
+def test_one_line_cuts_to_the_limit_and_keeps_the_trim_marker_on_the_line():
+    result = run_log.one_line("x" * 50 + "\n" + "y" * 50, 20)
+
+    assert result == "x" * 20 + marker(81)
+    assert "\n" not in result
+
+
+def test_one_line_masks_secrets():
+    secret = "ghp_" + "a" * 36
+
+    result = run_log.one_line(f"token\n{secret}", 300)
+
+    assert secret not in result
+    assert traces_redact.REDACTED in result
+
+
+def test_one_line_of_nothing_is_empty():
+    assert run_log.one_line(None, 300) == ""
+
+
 # ---------------------------------------------------------------- clean_text
 
 

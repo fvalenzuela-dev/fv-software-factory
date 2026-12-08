@@ -405,3 +405,51 @@ def test_temporary_worktree_never_runs_a_repository_hook(repo):
         pass
 
     assert not marker.exists()
+
+
+# ---------------------------------------------------------------- commit_file
+
+
+def configure_identity(repo):
+    git(repo, "config", "user.name", "factory")
+    git(repo, "config", "user.email", "factory@example.com")
+
+
+def test_commit_file_commits_only_that_file_and_leaves_other_changes_uncommitted(repo):
+    configure_identity(repo)
+    git_client.start_branch(str(repo), BRANCH)
+    (repo / "docs" / "tareas").mkdir(parents=True)
+    (repo / "docs" / "tareas" / "demo.md").write_text("# demo\n", encoding="utf-8")
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+
+    sha = git_client.commit_file(str(repo), "docs/tareas/demo.md", "docs(demo): resumen de la tarea")
+
+    assert sha == git(repo, "rev-parse", "HEAD")
+    assert git(repo, "log", "-1", "--format=%s") == "docs(demo): resumen de la tarea"
+    assert git(repo, "show", "--name-only", "--format=", "HEAD") == "docs/tareas/demo.md"
+    assert git(repo, "status", "--porcelain", "--untracked-files=no") == "M src/a.py"
+
+
+def test_commit_file_fails_without_a_configured_identity(repo, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    git(repo, "config", "user.useConfigOnly", "true")
+    (repo / "nuevo.md").write_text("x\n", encoding="utf-8")
+    head = git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(git_client.GitError):
+        git_client.commit_file(str(repo), "nuevo.md", "docs(demo): x")
+
+    assert git(repo, "rev-parse", "HEAD") == head
+
+
+def test_commit_file_fails_when_the_file_has_nothing_to_commit(repo):
+    configure_identity(repo)
+
+    with pytest.raises(git_client.GitError):
+        git_client.commit_file(str(repo), "base.txt", "docs(demo): nada")

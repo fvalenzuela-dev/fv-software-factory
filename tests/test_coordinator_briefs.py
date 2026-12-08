@@ -43,6 +43,38 @@ def fence_lines(text):
     return [line for line in text.split("\n") if re.fullmatch(r"`{3,}", line)]
 
 
+# ---------------------------------------------------------------- fence_length
+
+
+@pytest.mark.parametrize(
+    ("text", "minimum", "expected"),
+    [
+        ("x ``` y", None, 4),
+        ("sin comillas", None, 3),
+        ("", None, 3),
+        ("a `` b", None, 3),
+        ("a ` b", None, 3),
+        ("`" * 5, None, 6),
+        ("a `` b ` c", 1, 3),
+        ("sin comillas", 1, 1),
+        ("a ` b", 1, 2),
+        ("x ``` y", 5, 5),
+    ],
+)
+def test_fence_length_is_one_more_than_the_longest_run_with_a_minimum(text, minimum, expected):
+    length = briefs.fence_length(text) if minimum is None else briefs.fence_length(text, minimum)
+
+    assert length == expected
+
+
+def test_fence_length_keeps_the_fence_of_data_block_the_same():
+    text = "antes ```` después"
+
+    block = briefs.data_block("Pedido", text, 100)
+
+    assert block == "Pedido:\n" + "`" * briefs.fence_length(text) + "\n" + text + "\n" + "`" * 5
+
+
 # ---------------------------------------------------------------- data_block
 
 

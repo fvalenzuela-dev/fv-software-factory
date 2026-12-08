@@ -2,6 +2,7 @@
 
 import pytest
 
+import board
 import git_client
 
 NUL = "\x00"
@@ -145,3 +146,66 @@ def test_parse_status_skips_the_harness_folder_whatever_its_case():
     output = status_entry(" M", ".Harness/board.json") + status_entry(" M", "src/a.py")
 
     assert git_client.parse_status(output) == ["src/a.py"]
+
+
+# ---------------------------------------------------------------- commit_file
+
+COMMIT_ROOT = "/repo"
+COMMIT_PATH = "docs/tareas/demo.md"
+COMMIT_MESSAGE = "docs(demo): resumen de la tarea"
+NEW_SHA = "c" * 40
+
+
+class GitCalls:
+    """Records every call to ``board.run_git`` and answers ``rev-parse`` with a sha."""
+
+    def __init__(self, fail_on=None):
+        self.calls = []
+        self.fail_on = fail_on
+
+    def __call__(self, root, args):
+        self.calls.append((root, list(args)))
+        if self.fail_on is not None and self.fail_on in args:
+            raise board.BoardError("git falló")
+        return NEW_SHA + "\n" if "rev-parse" in args else ""
+
+
+def test_commit_file_adds_and_commits_only_that_path_and_returns_the_new_sha(monkeypatch):
+    calls = GitCalls()
+    monkeypatch.setattr(board, "run_git", calls)
+
+    sha = git_client.commit_file(COMMIT_ROOT, COMMIT_PATH, COMMIT_MESSAGE)
+
+    assert sha == NEW_SHA
+    assert calls.calls == [
+        (COMMIT_ROOT, ["add", "--", COMMIT_PATH]),
+        (COMMIT_ROOT, ["-c", "commit.gpgsign=false", "commit", "--only", f"--message={COMMIT_MESSAGE}", "--", COMMIT_PATH]),
+        (COMMIT_ROOT, ["rev-parse", "HEAD"]),
+    ]
+
+
+@pytest.mark.parametrize("failing", ["add", "commit", "rev-parse"])
+def test_commit_file_turns_a_git_failure_into_a_git_error(monkeypatch, failing):
+    monkeypatch.setattr(board, "run_git", GitCalls(fail_on=failing))
+
+    with pytest.raises(git_client.GitError, match="git falló"):
+        git_client.commit_file(COMMIT_ROOT, COMMIT_PATH, COMMIT_MESSAGE)
+
+
+def test_commit_file_stops_at_the_first_failure(monkeypatch):
+    calls = GitCalls(fail_on="add")
+    monkeypatch.setattr(board, "run_git", calls)
+
+    with pytest.raises(git_client.GitError):
+        git_client.commit_file(COMMIT_ROOT, COMMIT_PATH, COMMIT_MESSAGE)
+
+    assert len(calls.calls) == 1
+
+
+def test_commit_file_keeps_a_message_that_looks_like_an_option_as_one_argument(monkeypatch):
+    calls = GitCalls()
+    monkeypatch.setattr(board, "run_git", calls)
+
+    git_client.commit_file(COMMIT_ROOT, COMMIT_PATH, "--amend\nx")
+
+    assert "--message=--amend\nx" in calls.calls[1][1]

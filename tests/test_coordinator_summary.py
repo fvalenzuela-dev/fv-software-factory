@@ -1,0 +1,616 @@
+"""Unit tests for ``coordinator/summary.py``: the summary of a run, written for every ending."""
+
+import dataclasses
+import json
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+import agent_runner
+import board
+import gates
+import git_client
+import pricing
+import request
+import review_cycle
+import review_round
+import run_control
+import spending
+import summary
+import traces_redact
+import verdicts
+from claude_command import AgentResult
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = ROOT / "tests" / "fixtures" / "request_valid.json"
+PRICES = ROOT / "tests" / "fixtures" / "prices_valid.json"
+BASE_SHA = "a" * 40
+HEAD_SHA = "b" * 40
+SECRET = "ghp_" + "a" * 36
+HOSTILE = "uno\n## Falso encabezado\n- [x](http://evil.example/x) ![](http://evil.example/p.png) <img src=x> `código` # no"
+OWN_HEADINGS_APPROVED = ["# campo-telefono", "## Qué se pidió", "## Qué se hizo", "## Archivos", "## Cómo verificarlo", "## Costo"]
+
+
+def make_request(**overrides):
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    data.update(overrides)
+    return request.parse_request(data)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def make_meter(costs=(), budget=5.0, elapsed=0.0):
+    clock = Clock()
+    limits = request.Limits(budget_usd=budget, agent_timeout_s=600, total_timeout_s=3600)
+    meter = spending.RunMeter(limits, pricing.load_price_table(str(PRICES)), clock=clock)
+    allowance = spending.Allowance(budget_usd=budget, timeout_s=600)
+    for cost in costs:
+        result = AgentResult(
+            session_id="s", is_error=False, subtype=None, result="ok", input_tokens=1, output_tokens=1,
+            cache_read_tokens=0, cache_write_tokens=0, total_cost_usd=cost, structured_output=None, model_usage=(),
+        )
+        run = agent_runner.AgentRun(agent="implementer", result=result, pid=1, returncode=0, timed_out=False, error=None)
+        meter.charge(run, allowance)
+    clock.now = elapsed
+    return meter
+
+
+def ending(result=board.RESULT_APPROVED, reason=None, detail=(), rounds=1, returns=0, observations=()):
+    return summary.RunEnding(result, reason, tuple(detail), rounds, returns, HEAD_SHA, tuple(observations))
+
+
+def commit(subject, sha="c" * 40):
+    return git_client.Commit(sha=sha, subject=subject, files=("a.py",))
+
+
+def change(path, deleted=False):
+    return git_client.ChangedPath(path=path, mode="000000" if deleted else "100644", deleted=deleted)
+
+
+def render(end=None, req=None, commits=None, changes=None, verification=("Corra pytest",), meter=None):
+    return summary.render_summary(
+        req or make_request(), end or ending(), BASE_SHA,
+        [commit("feat: algo")] if commits is None else commits,
+        [change("src/a.py")] if changes is None else changes,
+        verification, meter or make_meter([0.37], elapsed=12),
+    )
+
+
+def headings(text):
+    return [line for line in text.split("\n") if line.startswith("#")]
+
+
+def lines(text):
+    return text.split("\n")
+
+
+# ---------------------------------------------------------------- inline_code
+
+
+def test_inline_code_wraps_simple_text_in_single_backticks():
+    assert summary.inline_code("texto", 100) == "`texto`"
+
+
+def test_inline_code_uses_a_fence_longer_than_any_run_of_the_text():
+    assert summary.inline_code("a `` b", 100) == "```a `` b```"
+
+
+@pytest.mark.parametrize("text", ["`abre", "cierra`", "`ambos`"])
+def test_inline_code_pads_with_spaces_when_the_text_starts_or_ends_with_a_backtick(text):
+    result = summary.inline_code(text, 100)
+
+    assert result == "`` " + text + " ``"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[x](http://evil.example)", "![](http://evil.example/p.png)", "<script>alert(1)</script>", "# Título", "- viñeta"],
+)
+def test_inline_code_keeps_links_images_html_and_headings_inside_the_code(text):
+    result = summary.inline_code(text, 100)
+
+    assert result == f"`{text}`"
+    assert not result.startswith("#")
+
+
+def test_inline_code_turns_line_breaks_into_spaces():
+    assert summary.inline_code("a\nb\r\n## c", 100) == "`a b ## c`"
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "\n\t"])
+def test_inline_code_marks_an_empty_value(value):
+    assert summary.inline_code(value, 100) == summary.EMPTY_VALUE
+
+
+def test_inline_code_masks_secrets():
+    result = summary.inline_code(f"clave {SECRET}", 100)
+
+    assert SECRET not in result
+    assert "[REDACTADO]" in result
+
+
+def test_inline_code_cuts_to_the_limit():
+    result = summary.inline_code("x" * 500, 20)
+
+    assert result.startswith("`" + "x" * 20)
+    assert len(result) < 80
+
+
+def test_inline_code_survives_a_lone_surrogate():
+    result = summary.inline_code("a\udc80b", 100)
+
+    assert result.startswith("`a") and result.endswith("b`")
+
+
+# ---------------------------------------------------------------- render_summary
+
+
+def test_an_approved_run_says_so_and_has_no_section_about_why_not():
+    minor = ("reviewer", verdicts.Observation(verdicts.TAG_MINOR, "mejorar nombre"))
+
+    text = render(ending(observations=[minor]))
+
+    assert headings(text) == OWN_HEADINGS_APPROVED[:5] + ["## Observaciones menores", "## Costo"]
+    assert "- Resultado: aceptada" in lines(text)
+    assert "## Por qué no se aceptó" not in text
+    assert "- `reviewer`: `mejorar nombre`" in lines(text)
+
+
+def test_the_header_has_the_facts_of_the_run():
+    req = make_request()
+
+    text = render(ending(rounds=2, returns=1), req=req)
+
+    assert lines(text)[0] == "# campo-telefono"
+    assert f"- Rama: `{req.branch}`" in lines(text)
+    assert "- Camino: `completo`" in lines(text)
+    assert f"- SHA base: `{BASE_SHA}`" in lines(text)
+    assert f"- HEAD: `{HEAD_SHA}`" in lines(text)
+    assert "- Rondas de revisión: 2" in lines(text)
+    assert "- Devoluciones: 1" in lines(text)
+
+
+def test_an_approved_run_has_no_reason_line():
+    assert not [line for line in lines(render()) if line.startswith("- Motivo:")]
+
+
+def test_the_request_section_has_title_description_and_criteria():
+    req = make_request()
+
+    text = render(req=req)
+
+    assert f"- Título: `{req.title}`" in lines(text)
+    assert f"- Descripción: `{req.description}`" in lines(text)
+    assert f"- Criterio 1: `{req.acceptance[0]}`" in lines(text)
+    assert f"- Criterio 2: `{req.acceptance[1]}`" in lines(text)
+
+
+def test_the_description_is_cut_to_a_thousand_characters():
+    text = render(req=make_request(description="d" * 3000))
+
+    line = [item for item in lines(text) if item.startswith("- Descripción:")][0]
+    assert line == "- Descripción: `" + "d" * 1000 + traces_redact.TRUNCATION_MARKER.format(count=2000) + "`"
+
+
+def test_commits_files_and_verification_are_listed_one_per_bullet():
+    text = render(
+        commits=[commit("test: rojo"), commit("feat: verde")],
+        changes=[change("src/a.py"), change("src/b.py", deleted=True)],
+        verification=("Corra pytest", "Revise el formulario"),
+    )
+
+    assert "- `test: rojo`" in lines(text)
+    assert "- `feat: verde`" in lines(text)
+    assert lines(text).index("- `test: rojo`") < lines(text).index("- `feat: verde`")
+    assert "- cambiado: `src/a.py`" in lines(text)
+    assert "- borrado: `src/b.py`" in lines(text)
+    assert "- `Corra pytest`" in lines(text)
+    assert "- `Revise el formulario`" in lines(text)
+
+
+def test_without_commits_it_says_so():
+    assert "- Sin commits." in lines(render(commits=[]))
+
+
+def test_without_files_it_says_so():
+    assert "- Sin archivos cambiados." in lines(render(changes=[]))
+
+
+def test_without_verification_steps_it_says_so():
+    assert "- Sin pasos de verificación." in lines(render(verification=()))
+
+
+def test_unreadable_git_data_is_said_and_the_summary_goes_on():
+    text = summary.render_summary(make_request(), ending(), BASE_SHA, None, None, ("v",), make_meter())
+
+    assert "- No se pudo leer el historial de git." in lines(text)
+    assert "- No se pudo leer la lista de archivos." in lines(text)
+    assert "## Costo" in lines(text)
+
+
+def test_sixty_commits_list_fifty_and_count_the_rest():
+    text = render(commits=[commit(f"feat: n{index}") for index in range(60)])
+
+    listed = [line for line in lines(text) if line.startswith("- `feat: n")]
+    assert len(listed) == 50
+    assert "- `feat: n49`" in listed
+    assert "- y 10 más" in lines(text)
+
+
+def test_exactly_fifty_commits_have_no_remainder_line():
+    text = render(commits=[commit(f"feat: n{index}") for index in range(50)])
+
+    assert not [line for line in lines(text) if line.startswith("- y ")]
+
+
+def test_a_hundred_and_fifty_files_list_a_hundred_and_count_the_rest():
+    text = render(changes=[change(f"src/f{index}.py") for index in range(150)])
+
+    listed = [line for line in lines(text) if line.startswith("- cambiado: ")]
+    assert len(listed) == 100
+    assert "- y 50 más" in lines(text)
+
+
+def test_exactly_a_hundred_files_have_no_remainder_line():
+    text = render(changes=[change(f"src/f{index}.py") for index in range(100)])
+
+    assert not [line for line in lines(text) if line.startswith("- y ")]
+
+
+@pytest.mark.parametrize(
+    ("reason", "phrase"),
+    [
+        (board.REASON_THREE_REJECTIONS, "Tres devoluciones al implementer sin llegar a la aprobación."),
+        (board.REASON_MANUAL_REVIEW, "Un revisor pidió revisión manual."),
+        (board.REASON_LOW_CONFIDENCE, "Un revisor dudó (confianza menor que 0.7) o no respondió."),
+        (review_cycle.REASON_GATE_FAILED, "Una compuerta del coordinador falló."),
+        (review_cycle.REASON_REVIEW_FAILED, "La ronda de revisión no pudo completarse."),
+        (review_cycle.REASON_IMPLEMENTER_FAILED, "El implementer no entregó un resultado legible."),
+        (spending.STOP_BUDGET, "Se superó el tope de gasto de la corrida."),
+        (spending.STOP_TIME, "Se superó el tope de tiempo de la corrida."),
+    ],
+)
+def test_a_not_accepted_run_says_why_in_spanish_with_the_detail_and_the_blocking_observations(reason, phrase):
+    end = ending(
+        review_cycle.RESULT_NOT_ACCEPTED, reason, detail=("Falló la suite",),
+        observations=[("reviewer", verdicts.Observation(verdicts.TAG_BLOCKING, "arreglar esto"))],
+    )
+
+    text = render(end)
+
+    assert "- Resultado: no aceptada" in lines(text)
+    assert f"- Motivo: {phrase}" in lines(text)
+    assert "## Por qué no se aceptó" in lines(text)
+    assert "- Detalle: `Falló la suite`" in lines(text)
+    assert "- `reviewer`: `arreglar esto`" in lines(text)
+    assert "## Observaciones menores" not in lines(text)
+
+
+def test_a_run_cut_from_outside_says_cut():
+    text = render(ending(board.RESULT_STOPPED, run_control.STOP_EXTERNAL))
+
+    assert "- Resultado: cortada" in lines(text)
+    assert "- Motivo: Una persona cortó la corrida." in lines(text)
+
+
+def test_an_unknown_reason_is_shown_as_inline_code():
+    text = render(ending(review_cycle.RESULT_NOT_ACCEPTED, "razón\nrara"))
+
+    assert "- Motivo: `razón rara`" in lines(text)
+
+
+def test_not_accepted_without_reason_has_no_reason_line():
+    text = render(ending(review_cycle.RESULT_NOT_ACCEPTED, None))
+
+    assert not [line for line in lines(text) if line.startswith("- Motivo:")]
+
+
+def test_minor_observations_are_listed_in_an_approved_run_and_blocking_ones_are_not():
+    text = render(ending(observations=[
+        ("reviewer", verdicts.Observation(verdicts.TAG_BLOCKING, "bloqueante x")),
+        ("test-reviewer", verdicts.Observation(verdicts.TAG_MINOR, "menor y")),
+    ]))
+
+    assert "- `test-reviewer`: `menor y`" in lines(text)
+    assert "bloqueante x" not in text
+
+
+def test_cost_shows_spent_budget_time_and_agents():
+    text = render(meter=make_meter([0.37, 0.5], budget=5.0, elapsed=75))
+
+    assert "- Gasto: 0.87 USD de 5.00 USD" in lines(text)
+    assert "- Tiempo: 75 s" in lines(text)
+    assert "- Agentes: 2" in lines(text)
+
+
+def test_hostile_text_never_starts_a_heading_or_a_bullet_of_its_own():
+    req = make_request(title=HOSTILE, description=HOSTILE, acceptance=[HOSTILE])
+    end = ending(
+        review_cycle.RESULT_NOT_ACCEPTED, board.REASON_THREE_REJECTIONS, detail=(HOSTILE,),
+        observations=[(HOSTILE, verdicts.Observation(verdicts.TAG_BLOCKING, HOSTILE)),
+                      (HOSTILE, verdicts.Observation(verdicts.TAG_MINOR, HOSTILE))],
+    )
+
+    text = render(end, req=req, commits=[commit("# x\n## y"), commit(HOSTILE)], changes=[change(HOSTILE)], verification=(HOSTILE,))
+
+    assert headings(text) == [
+        "# campo-telefono", "## Qué se pidió", "## Qué se hizo", "## Archivos", "## Cómo verificarlo",
+        "## Por qué no se aceptó", "## Observaciones menores", "## Costo",
+    ]
+    for line in lines(text):
+        assert line == "" or line.startswith(("#", "- "))
+    assert "Falso encabezado" in text
+    assert len(re.findall(r"\n## Falso", text)) == 0
+
+
+def test_secrets_in_any_value_are_masked():
+    req = make_request(title=f"t {SECRET}")
+    end = ending(review_cycle.RESULT_NOT_ACCEPTED, board.REASON_LOW_CONFIDENCE, detail=(SECRET,))
+
+    text = render(end, req=req, commits=[commit(SECRET)], changes=[change(SECRET)], verification=(SECRET,))
+
+    assert SECRET not in text
+
+
+def test_the_document_never_goes_over_the_limit_and_says_it_was_cut():
+    observations = [("reviewer", verdicts.Observation(verdicts.TAG_MINOR, "m" * 900)) for _ in range(200)]
+
+    text = render(ending(observations=observations))
+
+    assert len(text) <= summary.SUMMARY_LIMIT
+    assert lines(text)[-1] == summary.CUT_MESSAGE
+    assert text.count("\n- `reviewer`: `") > 10
+
+
+def test_a_document_within_the_limit_is_not_cut():
+    assert summary.CUT_MESSAGE not in render()
+
+
+# ---------------------------------------------------------------- ending_from_cycle
+
+
+def cycle_outcome(result, reason=None, last_round=None):
+    return review_cycle.CycleOutcome(result, reason, ("d1", "d2"), 2, 1, HEAD_SHA, last_round)
+
+
+def round_with(blocking=(), minor=()):
+    effective = verdicts.Verdict(
+        "RECHAZADA", 0.9, "reviewer", tuple(blocking) + tuple(minor), None,
+    )
+    check = gates.VerdictCheck(gates.GateResult("verdict", gates.OUTCOME_PASS, (), "x"), effective)
+    answer = review_round.ReviewerAnswer("reviewer", "texto", check, None)
+    return review_round.RoundResult(1, HEAD_SHA, (answer,), None, (), None)
+
+
+def test_ending_from_cycle_copies_the_figures_of_the_outcome():
+    outcome = cycle_outcome(board.RESULT_APPROVED)
+
+    result = summary.ending_from_cycle(outcome)
+
+    assert result == summary.RunEnding(board.RESULT_APPROVED, None, ("d1", "d2"), 2, 1, HEAD_SHA, ())
+
+
+def test_ending_from_cycle_takes_the_observations_of_the_last_round():
+    blocking = verdicts.Observation(verdicts.TAG_BLOCKING, "b")
+    minor = verdicts.Observation(verdicts.TAG_MINOR, "m")
+
+    result = summary.ending_from_cycle(
+        cycle_outcome(review_cycle.RESULT_NOT_ACCEPTED, board.REASON_THREE_REJECTIONS, round_with([blocking], [minor]))
+    )
+
+    assert result.observations == (("reviewer", blocking), ("reviewer", minor))
+
+
+@pytest.mark.parametrize("reason", [spending.STOP_BUDGET, spending.STOP_TIME])
+def test_a_spending_stop_counts_as_not_accepted_and_keeps_its_reason(reason):
+    result = summary.ending_from_cycle(cycle_outcome(board.RESULT_STOPPED, reason))
+
+    assert result.result == review_cycle.RESULT_NOT_ACCEPTED
+    assert result.reason == reason
+
+
+def test_a_stop_from_outside_stays_stopped():
+    result = summary.ending_from_cycle(cycle_outcome(board.RESULT_STOPPED, run_control.STOP_EXTERNAL))
+
+    assert result.result == board.RESULT_STOPPED
+    assert result.reason == run_control.STOP_EXTERNAL
+
+
+def test_a_stop_without_reason_stays_stopped():
+    assert summary.ending_from_cycle(cycle_outcome(board.RESULT_STOPPED)).result == board.RESULT_STOPPED
+
+
+# ---------------------------------------------------------------- summary_path and write_summary
+
+
+def test_summary_path_is_under_docs_tareas():
+    assert summary.summary_path(make_request()) == "docs/tareas/campo-telefono.md"
+
+
+def local_file(root):
+    return root / ".harness" / "trabajos" / "campo-telefono" / "resumen.md"
+
+
+def tracked_file(root):
+    return root / "docs" / "tareas" / "campo-telefono.md"
+
+
+def test_write_summary_writes_the_local_copy_and_the_tracked_file_with_the_same_text(tmp_path):
+    files = summary.write_summary(str(tmp_path), make_request(), "# hola ñ\n")
+
+    assert files == summary.SummaryFiles(str(local_file(tmp_path)), str(tracked_file(tmp_path)), ())
+    assert local_file(tmp_path).read_text(encoding="utf-8") == "# hola ñ\n"
+    assert tracked_file(tmp_path).read_text(encoding="utf-8") == "# hola ñ\n"
+
+
+def test_write_summary_replaces_a_previous_file(tmp_path):
+    summary.write_summary(str(tmp_path), make_request(), "uno")
+    summary.write_summary(str(tmp_path), make_request(), "dos")
+
+    assert tracked_file(tmp_path).read_text(encoding="utf-8") == "dos"
+
+
+def test_write_summary_writes_a_lone_surrogate_as_an_escape(tmp_path):
+    summary.write_summary(str(tmp_path), make_request(), "a\udc80b")
+
+    assert tracked_file(tmp_path).read_bytes() == b"a\\udc80b"
+
+
+def test_a_docs_link_to_another_folder_skips_the_tracked_file_but_keeps_the_local_copy(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "repo"
+    root.mkdir()
+    os.symlink(outside, root / "docs")
+
+    files = summary.write_summary(str(root), make_request(), "texto")
+
+    assert files.tracked is None
+    assert files.local == str(local_file(root))
+    assert len(files.reasons) == 1 and "docs/tareas/campo-telefono.md" in files.reasons[0]
+    assert list(outside.iterdir()) == []
+    assert local_file(root).read_text(encoding="utf-8") == "texto"
+
+
+def test_a_docs_tareas_link_skips_the_tracked_file(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    os.symlink(outside, root / "docs" / "tareas")
+
+    files = summary.write_summary(str(root), make_request(), "texto")
+
+    assert files.tracked is None
+    assert list(outside.iterdir()) == []
+    assert files.local is not None
+
+
+def test_a_link_in_the_harness_folder_skips_the_local_copy_but_keeps_the_tracked_file(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "repo"
+    (root / ".harness").mkdir(parents=True)
+    os.symlink(outside, root / ".harness" / "trabajos")
+
+    files = summary.write_summary(str(root), make_request(), "texto")
+
+    assert files.local is None
+    assert files.tracked == str(tracked_file(root))
+    assert list(outside.iterdir()) == []
+    assert len(files.reasons) == 1 and "resumen.md" in files.reasons[0]
+
+
+def test_a_link_in_place_of_the_file_is_replaced_and_the_target_is_untouched(tmp_path):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("intacto", encoding="utf-8")
+    root = tmp_path / "repo"
+    (root / "docs" / "tareas").mkdir(parents=True)
+    os.symlink(outside, tracked_file(root))
+
+    files = summary.write_summary(str(root), make_request(), "texto")
+
+    assert files.tracked == str(tracked_file(root))
+    assert not tracked_file(root).is_symlink()
+    assert tracked_file(root).read_text(encoding="utf-8") == "texto"
+    assert outside.read_text(encoding="utf-8") == "intacto"
+
+
+def test_a_write_failure_is_a_reason_and_never_raises(tmp_path, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise board.BoardError("sin permiso")
+
+    monkeypatch.setattr(board, "write_file_atomically", fail)
+
+    files = summary.write_summary(str(tmp_path), make_request(), "texto")
+
+    assert files.local is None and files.tracked is None
+    assert len(files.reasons) == 2
+    assert "resumen.md" in files.reasons[0] and "docs/tareas/campo-telefono.md" in files.reasons[1]
+
+
+# ---------------------------------------------------------------- limits, cut boundary and immutability
+
+
+def trimmed(length, removed):
+    return "x" * length + traces_redact.TRUNCATION_MARKER.format(count=removed)
+
+
+def test_the_empty_value_marker_is_spelled_in_spanish():
+    assert summary.EMPTY_VALUE == "(vacío)"
+    assert summary.SUMMARY_LIMIT == 60_000
+
+
+@pytest.mark.parametrize(
+    ("build", "prefix", "length"),
+    [
+        (lambda value: {"req": make_request(title=value)}, "- Título: ", 200),
+        (lambda value: {"req": make_request(acceptance=[value])}, "- Criterio 1: ", 500),
+        (lambda value: {"verification": (value,)}, "- ", 500),
+        (lambda value: {"commits": [commit(value)]}, "- ", 300),
+        (lambda value: {"changes": [change(value)]}, "- cambiado: ", 300),
+        (lambda value: {"end": ending(review_cycle.RESULT_NOT_ACCEPTED, "r", detail=(value,))}, "- Detalle: ", 1000),
+        (lambda value: {"end": ending(observations=[("r", verdicts.Observation(verdicts.TAG_MINOR, value))])}, "- `r`: ", 1000),
+        (lambda value: {"end": ending(review_cycle.RESULT_NOT_ACCEPTED, value)}, "- Motivo: ", 300),
+    ],
+)
+def test_each_foreign_value_is_cut_to_its_own_limit(build, prefix, length):
+    text = render(**build("x" * (length + 40)))
+
+    assert prefix + "`" + trimmed(length, 40) + "`" in lines(text)
+
+
+def test_the_reviewer_name_is_cut_to_the_field_limit():
+    text = render(ending(observations=[("x" * 340, verdicts.Observation(verdicts.TAG_MINOR, "t"))]))
+
+    assert "- `" + trimmed(300, 40) + "`: `t`" in lines(text)
+
+
+def test_the_head_is_cut_to_the_field_limit():
+    long_head = "h" * 340
+    end = summary.RunEnding(review_cycle.RESULT_NOT_ACCEPTED, None, (), 1, 0, long_head, ())
+
+    text = render(end)
+
+    assert "- HEAD: `" + "h" * 300 + traces_redact.TRUNCATION_MARKER.format(count=40) + "`" in lines(text)
+
+
+def test_a_document_of_exactly_the_limit_is_not_cut(monkeypatch):
+    full = render()
+    monkeypatch.setattr(summary, "SUMMARY_LIMIT", len(full))
+
+    assert render() == full
+    monkeypatch.setattr(summary, "SUMMARY_LIMIT", len(full) - 1)
+    assert lines(render())[-1] == summary.CUT_MESSAGE
+
+
+@pytest.mark.parametrize("marker", ["- SHA base:", "## Qué se pidió"])
+def test_the_cut_keeps_whole_lines_up_to_the_limit_and_stops_at_the_first_that_does_not_fit(monkeypatch, marker):
+    full = lines(render())
+    count = next(index for index, line in enumerate(full) if line.startswith(marker)) - (marker == "## Qué se pidió")
+    tight = len("\n".join(full[:count] + [summary.CUT_MESSAGE]))
+
+    for slack in (0, 5) if marker.startswith("-") else (0,):
+        monkeypatch.setattr(summary, "SUMMARY_LIMIT", tight + slack)
+        assert lines(render()) == full[:count] + [summary.CUT_MESSAGE]
+
+
+def test_the_messages_for_a_person_are_in_spanish():
+    assert summary.CUT_MESSAGE == "(Resumen recortado: superó el tamaño máximo.)"
+    assert summary.OUTSIDE_FOLDER_MESSAGE.format(path="p") == "No se escribió p: la carpeta no es la esperada (¿hay un enlace simbólico?)."
+    assert summary.WRITE_FAILED_MESSAGE.format(path="p") == "No se pudo escribir p."
+
+
+@pytest.mark.parametrize("value", [ending(), summary.SummaryFiles(None, None, ())])
+def test_the_values_of_the_summary_are_immutable(value):
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        value.result = "x" if hasattr(value, "result") else None
+        value.local = "x"
