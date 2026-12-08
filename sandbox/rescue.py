@@ -59,6 +59,7 @@ VERIFY_FAILED_MESSAGE = "the copy failed verification ({detail}); the container 
 STOP_FAILED_MESSAGE = "rescue saved at {path} but docker stop failed with exit code {code}; the container was kept"
 REMOVE_FAILED_MESSAGE = "rescue saved at {path} but docker rm failed with exit code {code}"
 RESCUED_MESSAGE = "rescue saved at {path}; the container was stopped and removed"
+RESCUED_KEPT_MESSAGE = "rescue saved at {path}; the container was kept"
 ERROR_MESSAGE = "error: {detail}"
 
 
@@ -178,9 +179,9 @@ def check_run_id(run_id: str) -> None:
 
 
 def rescue_container(
-    config: SandboxConfig, run_id: str, runner: Optional[RuleRunner] = None
+    config: SandboxConfig, run_id: str, runner: Optional[RuleRunner] = None, close: bool = True
 ) -> RescueResult:
-    """Rescue ``traces.db`` from the container, then stop and remove it.
+    """Rescue ``traces.db`` from the container, then stop and remove it (unless ``close`` is false).
 
     A copy left in the container by an earlier attempt is removed first, so a retry
     works. The container is only stopped and removed after the copy was brought to
@@ -192,6 +193,8 @@ def rescue_container(
         run_id: Name of the run; becomes a folder under ``config.rescue_dir``.
         runner: Executes one command and returns its exit code; defaults to
             ``firewall.system_runner``.
+        close: When false the copy is brought and verified the same way, but the
+            container is neither stopped nor removed.
 
     Returns:
         The outcome, with a non-zero code and a message on any failure.
@@ -235,6 +238,8 @@ def rescue_container(
         discard_copy(partial)
         return RescueResult(FAILURE_CODE, VERIFY_FAILED_MESSAGE.format(detail=error))
     partial.replace(dest)
+    if not close:
+        return RescueResult(0, RESCUED_KEPT_MESSAGE.format(path=dest), dest)
 
     code = runner(docker_command.stop_args(config))
     if code:
