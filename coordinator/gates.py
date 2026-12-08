@@ -216,6 +216,50 @@ def _red_problems(item: git_client.Commit) -> List[str]:
     return []
 
 
+def _is_red_subject(match: Optional["re.Match[str]"]) -> bool:
+    """Return True for a parsed subject that is a red commit: type ``test`` with the red mark."""
+    return bool(match) and match.group("type") == TYPE_TEST and match.group("message").startswith(RED_MARK)
+
+
+def _scoped_subject(item: git_client.Commit, scope: str, round_k: int) -> Optional["re.Match[str]"]:
+    """Return the parsed subject of ``item`` if it has ``scope`` and belongs to round ``round_k``, else ``None``."""
+    match = SUBJECT_PATTERN.match(item.subject)
+    if match and match.group("scope") == scope and _commit_round(item.subject) == round_k:
+        return match
+    return None
+
+
+def phase_pairs(commits: Sequence[git_client.Commit], scope: str, round_k: int) -> List[evidence.PhasePair]:
+    """Pair each red commit of a round with the first green commit after it.
+
+    Args:
+        commits: Commits oldest first.
+        scope: Exact commit scope with its parentheses, as in ``check_tdd``.
+        round_k: Round to pair (0 for the first implementation, ``k`` of ``revisión <k>:`` after).
+
+    Returns:
+        One ``PhasePair`` per red commit of the scope and round (a ``test`` commit without the red mark is a
+        characterization test, not a red). ``green`` is the first ``feat``/``fix`` of the same scope and round
+        after the red, or ``None``; ``later_files`` are the files of every commit after that green.
+    """
+    pairs: List[evidence.PhasePair] = []
+    for index, item in enumerate(commits):
+        if not _is_red_subject(_scoped_subject(item, scope, round_k)):
+            continue
+        green_index = None
+        for later in range(index + 1, len(commits)):
+            match = _scoped_subject(commits[later], scope, round_k)
+            if match and match.group("type") in CODE_TYPES:
+                green_index = later
+                break
+        if green_index is None:
+            pairs.append(evidence.PhasePair(item, None, ()))
+            continue
+        later_files = tuple(path for later_commit in commits[green_index + 1:] for path in later_commit.files)
+        pairs.append(evidence.PhasePair(item, commits[green_index], later_files))
+    return pairs
+
+
 def check_tdd(
     commits: Sequence[git_client.Commit], scope: str, tdd_required: bool, round_k: int,
 ) -> GateResult:
@@ -251,7 +295,7 @@ def check_tdd(
         if not tdd_required:
             if commit_type not in NON_CODE_TYPES:
                 returned.append(TDD_CODE_NOT_ALLOWED_MESSAGE.format(sha=sha))
-        elif commit_type == TYPE_TEST and match.group("message").startswith(RED_MARK):
+        elif _is_red_subject(match):
             reds.add(commit_round)
             returned.extend(_red_problems(item))
         elif commit_type in CODE_TYPES:
