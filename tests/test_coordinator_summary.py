@@ -1,5 +1,6 @@
 """Unit tests for ``coordinator/summary.py``: the summary of a run, written for every ending."""
 
+import dataclasses
 import json
 import os
 import re
@@ -534,3 +535,75 @@ def test_a_write_failure_is_a_reason_and_never_raises(tmp_path, monkeypatch):
     assert files.local is None and files.tracked is None
     assert len(files.reasons) == 2
     assert "resumen.md" in files.reasons[0] and "docs/tareas/campo-telefono.md" in files.reasons[1]
+
+
+# ---------------------------------------------------------------- limits, cut boundary and immutability
+
+
+def trimmed(length, removed):
+    return "x" * length + traces_redact.TRUNCATION_MARKER.format(count=removed)
+
+
+def test_the_empty_value_marker_is_spelled_in_spanish():
+    assert summary.EMPTY_VALUE == "(vacío)"
+    assert summary.SUMMARY_LIMIT == 60_000
+
+
+@pytest.mark.parametrize(
+    ("build", "prefix", "length"),
+    [
+        (lambda value: {"req": make_request(title=value)}, "- Título: ", 200),
+        (lambda value: {"req": make_request(acceptance=[value])}, "- Criterio 1: ", 500),
+        (lambda value: {"verification": (value,)}, "- ", 500),
+        (lambda value: {"commits": [commit(value)]}, "- ", 300),
+        (lambda value: {"changes": [change(value)]}, "- cambiado: ", 300),
+        (lambda value: {"end": ending(review_cycle.RESULT_NOT_ACCEPTED, "r", detail=(value,))}, "- Detalle: ", 1000),
+        (lambda value: {"end": ending(observations=[("r", verdicts.Observation(verdicts.TAG_MINOR, value))])}, "- `r`: ", 1000),
+        (lambda value: {"end": ending(review_cycle.RESULT_NOT_ACCEPTED, value)}, "- Motivo: ", 300),
+    ],
+)
+def test_each_foreign_value_is_cut_to_its_own_limit(build, prefix, length):
+    text = render(**build("x" * (length + 40)))
+
+    assert prefix + "`" + trimmed(length, 40) + "`" in lines(text)
+
+
+def test_the_reviewer_name_is_cut_to_the_field_limit():
+    text = render(ending(observations=[("x" * 340, verdicts.Observation(verdicts.TAG_MINOR, "t"))]))
+
+    assert "- `" + trimmed(300, 40) + "`: `t`" in lines(text)
+
+
+def test_the_head_is_cut_to_the_field_limit():
+    long_head = "h" * 340
+    end = summary.RunEnding(review_cycle.RESULT_NOT_ACCEPTED, None, (), 1, 0, long_head, ())
+
+    text = render(end)
+
+    assert "- HEAD: `" + "h" * 300 + traces_redact.TRUNCATION_MARKER.format(count=40) + "`" in lines(text)
+
+
+def test_a_document_of_exactly_the_limit_is_not_cut(monkeypatch):
+    full = render()
+    monkeypatch.setattr(summary, "SUMMARY_LIMIT", len(full))
+
+    assert render() == full
+    monkeypatch.setattr(summary, "SUMMARY_LIMIT", len(full) - 1)
+    assert lines(render())[-1] == summary.CUT_MESSAGE
+
+
+def test_the_cut_keeps_whole_lines_up_to_the_limit_and_stops_at_the_first_that_does_not_fit(monkeypatch):
+    full = lines(render())
+    count = next(index for index, line in enumerate(full) if line.startswith("- SHA base:"))
+    tight = len("\n".join(full[:count] + [summary.CUT_MESSAGE]))
+
+    for slack in (0, 5):
+        monkeypatch.setattr(summary, "SUMMARY_LIMIT", tight + slack)
+        assert lines(render()) == full[:count] + [summary.CUT_MESSAGE]
+
+
+@pytest.mark.parametrize("value", [ending(), summary.SummaryFiles(None, None, ())])
+def test_the_values_of_the_summary_are_immutable(value):
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        value.result = "x" if hasattr(value, "result") else None
+        value.local = "x"
