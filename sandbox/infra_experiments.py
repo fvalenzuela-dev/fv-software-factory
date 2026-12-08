@@ -281,17 +281,19 @@ def wait_for_viewer(ctx: Context, url: str) -> experiments.HttpResponse:
     return response
 
 
-def run_viewer(ctx: Context) -> List[Finding]:
-    """Run E10: the viewer in the container answers the host and refuses a foreign ``Host``.
+def viewer_command(port: int) -> List[str]:
+    """Return the command that starts the viewer inside the container on every interface.
+
+    The port is published only on ``127.0.0.1`` of the host by ``docker run``; the viewer keeps its
+    ``Host`` check and its whitelist.
 
     Args:
-        ctx: Shared context; its settings carry the published viewer port.
+        port: Port the viewer listens on inside the container.
 
     Returns:
-        One finding with the status of both requests.
+        The argument list for ``docker exec``.
     """
-    port = ctx.config.viewer_port or experiments.DEFAULT_VIEWER_PORT
-    command = [
+    return [
         rescue.CONTAINER_PYTHON,
         "-I",
         "-u",
@@ -303,8 +305,20 @@ def run_viewer(ctx: Context) -> List[Finding]:
         "--port",
         str(port),
     ]
+
+
+def run_viewer(ctx: Context) -> List[Finding]:
+    """Run E10: the viewer in the container answers the host and refuses a foreign ``Host``.
+
+    Args:
+        ctx: Shared context; its settings carry the published viewer port.
+
+    Returns:
+        One finding with the status of both requests.
+    """
+    port = ctx.config.viewer_port or experiments.DEFAULT_VIEWER_PORT
     start = ctx.run_in_container(
-        command, START_TIMEOUT_S, user=docker_command.FACTORY_USER, detach=True
+        viewer_command(port), START_TIMEOUT_S, user=docker_command.FACTORY_USER, detach=True
     )
     if start.returncode:
         return failed_step("E10", VIEWER_START_STEP, start)

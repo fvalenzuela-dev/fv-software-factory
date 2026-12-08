@@ -15,7 +15,7 @@ import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import docker_command
 import experiment_checks
@@ -108,6 +108,92 @@ def report_line(output: experiments.CommandOutput) -> str:
     return REPORT_SEPARATOR.join(line.strip() for line in lines if line.strip())
 
 
+@dataclass
+class CoordinatorRun:
+    """What ``run_coordinator`` produced.
+
+    Attributes:
+        output: Output of ``run.py``, or ``None`` if a preparation step failed first.
+        failed_label: Name of the preparation step that failed, if any.
+        failed_output: Output of that step, if any.
+    """
+
+    output: Optional[experiments.CommandOutput]
+    failed_label: Optional[str] = None
+    failed_output: Optional[experiments.CommandOutput] = None
+
+
+def run_steps(
+    ctx: Context, steps: Sequence[Tuple[str, List[str], Optional[str]]]
+) -> Optional[Tuple[str, experiments.CommandOutput]]:
+    """Run steps inside the container as the factory user; stop at the first that fails.
+
+    Args:
+        ctx: Shared context.
+        steps: ``(label, command, stdin)`` of each step; a step with stdin keeps it open.
+
+    Returns:
+        The label and output of the first failed step, or ``None`` if all passed.
+    """
+    for label, command, stdin in steps:
+        output = ctx.run_in_container(
+            command,
+            STEP_TIMEOUT_S,
+            stdin=stdin,
+            user=docker_command.FACTORY_USER,
+            interactive=stdin is not None,
+        )
+        if output.returncode:
+            return label, output
+    return None
+
+
+def run_coordinator(ctx: Context, request: Dict[str, Any], total_timeout_s: float) -> CoordinatorRun:
+    """Set the git identity, write the request and run ``coordinator/run.py`` with ``--no-publish``.
+
+    The request goes through stdin to a file outside the working repo. Only the ``run.py`` call
+    receives ``CLAUDE_CODE_OAUTH_TOKEN``, by name, through ``Context.run_with_claude_token``.
+
+    Args:
+        ctx: Shared context.
+        request: Request of the job, as the JSON document ``run.py`` reads.
+        total_timeout_s: ``limits.total_timeout_s`` of the request; the host waits that much plus
+            ``FACTORY_HOST_MARGIN_S``.
+
+    Returns:
+        The output of ``run.py``, or the preparation step that failed (``run.py`` is not run).
+
+    Raises:
+        subprocess.TimeoutExpired: If ``run.py`` does not finish within the host timeout.
+    """
+    path = request_file(request["slug"])
+    git = ["git", "-C", docker_command.WORKSPACE_REPO]
+    failed = run_steps(
+        ctx,
+        [
+            (USER_NAME_STEP, [*git, "config", "user.name", infra_experiments.GIT_USER_NAME], None),
+            (USER_EMAIL_STEP, [*git, "config", "user.email", infra_experiments.GIT_USER_EMAIL], None),
+            (WRITE_REQUEST_STEP, ["tee", path], json.dumps(request, ensure_ascii=False, indent=2)),
+        ],
+    )
+    if failed:
+        return CoordinatorRun(None, failed[0], failed[1])
+    command = [
+        rescue.CONTAINER_PYTHON,
+        "-I",
+        RUN_SCRIPT,
+        "--repo",
+        docker_command.WORKSPACE_REPO,
+        "--request",
+        path,
+        "--plugin-dir",
+        docker_command.PLUGIN_MOUNT_POINT,
+        "--no-publish",
+    ]
+    timeout = total_timeout_s + FACTORY_HOST_MARGIN_S
+    return CoordinatorRun(ctx.run_with_claude_token(command, timeout, stdin="", user=docker_command.FACTORY_USER))
+
+
 class FactoryExperiment:
     """One smoke run: it runs the coordinator live and is evaluated after the rescue.
 
@@ -140,41 +226,19 @@ class FactoryExperiment:
             preparation step failed (the coordinator is not run) or the host timed out.
         """
         self.state = None
-        path = request_file(self.job_id)
         git = ["git", "-C", docker_command.WORKSPACE_REPO]
-        steps = (
-            (SWITCH_STEP, [*git, "switch", MAIN_BRANCH], None),
-            (USER_NAME_STEP, [*git, "config", "user.name", infra_experiments.GIT_USER_NAME], None),
-            (USER_EMAIL_STEP, [*git, "config", "user.email", infra_experiments.GIT_USER_EMAIL], None),
-            (WRITE_REQUEST_STEP, ["tee", path], json.dumps(self.request, ensure_ascii=False, indent=2)),
-        )
-        for label, command, stdin in steps:
-            output = ctx.run_in_container(
-                command,
-                STEP_TIMEOUT_S,
-                stdin=stdin,
-                user=docker_command.FACTORY_USER,
-                interactive=stdin is not None,
-            )
-            if output.returncode:
-                return infra_experiments.failed_step(self.experiment_id, label, output)
-        command = [
-            rescue.CONTAINER_PYTHON,
-            "-I",
-            RUN_SCRIPT,
-            "--repo",
-            docker_command.WORKSPACE_REPO,
-            "--request",
-            path,
-            "--plugin-dir",
-            docker_command.PLUGIN_MOUNT_POINT,
-            "--no-publish",
-        ]
-        timeout = self.request["limits"]["total_timeout_s"] + FACTORY_HOST_MARGIN_S
+        failed = run_steps(ctx, [(SWITCH_STEP, [*git, "switch", MAIN_BRANCH], None)])
+        if failed:
+            return infra_experiments.failed_step(self.experiment_id, failed[0], failed[1])
         try:
-            run = ctx.run_with_claude_token(command, timeout, stdin="", user=docker_command.FACTORY_USER)
+            coordinator = run_coordinator(ctx, self.request, self.request["limits"]["total_timeout_s"])
         except subprocess.TimeoutExpired:
             return experiments.failed_findings((self.experiment_id,), experiments.TIMEOUT_DETAIL)
+        if coordinator.output is None:
+            return infra_experiments.failed_step(
+                self.experiment_id, coordinator.failed_label or "", coordinator.failed_output
+            )
+        run = coordinator.output
         summary = f"{self.branch}:{SUMMARY_PATH_TEMPLATE.format(id=self.job_id)}"
         check = ctx.run_in_container(
             [*git, "cat-file", "-e", summary], STEP_TIMEOUT_S, user=docker_command.FACTORY_USER

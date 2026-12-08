@@ -4,6 +4,7 @@ Docker, git and Claude are simulated at the process border; nothing here runs ``
 """
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
@@ -19,6 +20,7 @@ import run_flow
 import sandbox_config
 import summary
 from sandbox_support import (
+    ENVIRON,
     CLAUDE_TOKEN,
     CLAUDE_VALUE,
     GITHUB_TOKEN,
@@ -364,3 +366,69 @@ def test_the_exit_codes_and_the_agent_prefix_match_the_coordinator():
     assert experiment_checks.EXIT_ACCEPTED == run_flow.EXIT_OK
     assert experiment_checks.EXIT_NOT_ACCEPTED == run_flow.EXIT_NOT_ACCEPTED
     assert experiment_checks.HARNESS_AGENT_PREFIX + "x" == launcher.agent_id("x")
+
+
+def make_context(tmp_path: Path, runner: FakeRunner) -> experiments.Context:
+    """Build a context whose container has the default name that ``container_command`` expects."""
+    tmp_path.mkdir(exist_ok=True)
+    config = sandbox_config.SandboxConfig(repo_path=tmp_path, plugin_snapshot=tmp_path)
+    return experiments.Context(config, runner, ENVIRON, lambda: 0.0)
+
+
+def test_run_coordinator_runs_identity_request_and_run_script_in_order(tmp_path: Path):
+    runner = FactoryRunner()
+
+    result = factory_experiments.run_coordinator(
+        make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800
+    )
+
+    commands = [container_command(call) for call in runner.calls if is_exec(call.args)]
+    assert commands == [
+        ["git", "-C", WORKSPACE_REPO, "config", "user.name", infra_experiments.GIT_USER_NAME],
+        ["git", "-C", WORKSPACE_REPO, "config", "user.email", infra_experiments.GIT_USER_EMAIL],
+        ["tee", f"/workspace/{DIRECT_ID}.json"],
+        [
+            "python3",
+            "-I",
+            RUN_SCRIPT,
+            "--repo",
+            WORKSPACE_REPO,
+            "--request",
+            f"/workspace/{DIRECT_ID}.json",
+            "--plugin-dir",
+            "/factory",
+            "--no-publish",
+        ],
+    ]
+    assert result.failed_label is None
+    assert result.output is not None and result.output.stdout == REPORT
+
+
+def test_run_coordinator_gives_the_run_the_host_timeout_with_its_margin(tmp_path: Path):
+    runner = FactoryRunner()
+
+    factory_experiments.run_coordinator(make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800)
+
+    assert runner.matching(is_run_script)[0].timeout == 1800 + factory_experiments.FACTORY_HOST_MARGIN_S
+
+
+def test_run_coordinator_returns_the_failed_step_without_running_the_script(tmp_path: Path):
+    runner = FactoryRunner(fail_when=lambda args: "user.email" in args)
+
+    result = factory_experiments.run_coordinator(
+        make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800
+    )
+
+    assert result.output is None
+    assert result.failed_label == factory_experiments.USER_EMAIL_STEP
+    assert result.failed_output is not None and result.failed_output.returncode == STEP_FAILURE_CODE
+    assert not runner.has(is_run_script)
+
+
+def test_run_coordinator_lets_the_host_timeout_pass(tmp_path: Path):
+    runner = FactoryRunner(raise_when=lambda args, stdin: RUN_SCRIPT in args)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        factory_experiments.run_coordinator(
+            make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800
+        )

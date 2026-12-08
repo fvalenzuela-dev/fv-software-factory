@@ -35,6 +35,9 @@ import traces_store  # noqa: E402
 
 SCHEMA_VERSION = 3
 HARNESS_DIR_NAME = ".harness"
+RUNS_DIR = HARNESS_DIR_NAME + "/corridas"
+RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+PARENT_MARKER = ".."
 BOARD_FILE_NAME = "board.json"
 BOARD_TEMP_PREFIX = "board-"
 BOARD_FILE_MODE = 0o644
@@ -81,6 +84,7 @@ DEFAULT_DASHBOARD_PORT = 8765
 MIN_DASHBOARD_PORT = 1024
 MAX_DASHBOARD_PORT = 65535
 SERVER_COMMAND_TEMPLATE = "python3 -I -u {script} --root {root} --port {port}"
+TRACES_SERVER_COMMAND_TEMPLATE = "python3 -I -u {script} --traces {traces} --port {port}"
 DASHBOARD_URL_TEMPLATE = "http://{host}:{port}/"
 
 SUCCESS_EXIT_CODE = 0
@@ -184,6 +188,10 @@ UNREADABLE_BOARD_MESSAGE = (
 INVALID_PORT_MESSAGE = "El puerto {value} no es válido; use un número entre {min} y {max}."
 DASHBOARD_SERVER_ERROR_MESSAGE = "No se encontró el servidor del tablero {script} (trace_server.py)."
 DASHBOARD_FOLDER_ERROR_MESSAGE = "No se pudo crear la carpeta {folder}: {detail}."
+INVALID_RUN_MESSAGE = (
+    "El nombre de la corrida {value} no es válido; use solo letras, números, '.', '_' y '-', sin '/' ni '..'."
+)
+MISSING_RUN_TRACES_MESSAGE = "No hay una copia de trazas de la corrida {run_id} en {path}."
 USAGE_ERROR_MESSAGE = "Uso incorrecto: {detail}"
 WRITE_ERROR_MESSAGE = "No se pudo escribir {path}: {detail}. No se modificó nada."
 INVALID_SHA_MESSAGE = "El SHA '{value}' no es válido; use de 4 a 40 caracteres hexadecimales."
@@ -1423,20 +1431,54 @@ def record_verdict(root: str, args: argparse.Namespace) -> None:
     )
 
 
+def is_safe_run_id(run_id: str) -> bool:
+    """Tell whether a run id is a plain folder name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
+
+    Args:
+        run_id: Identifier of a run.
+
+    Returns:
+        ``True`` if it can be used as a folder name under ``.harness/corridas``.
+    """
+    return bool(RUN_ID_PATTERN.fullmatch(run_id)) and PARENT_MARKER not in run_id
+
+
+def rescued_traces_path(root: str, run_id: str) -> str:
+    """Return the rescued ``traces.db`` of a run, which must exist.
+
+    Args:
+        root: Project root.
+        run_id: Name of a run folder under ``.harness/corridas``.
+
+    Returns:
+        The path of ``.harness/corridas/<run_id>/traces.db``.
+
+    Raises:
+        BoardError: If the name is not a plain folder name or the copy does not exist.
+    """
+    if not is_safe_run_id(run_id):
+        raise BoardError(INVALID_RUN_MESSAGE.format(value=run_id))
+    path = os.path.join(root, RUNS_DIR, run_id, traces_store.DB_FILE_NAME)
+    if not os.path.isfile(path):
+        raise BoardError(MISSING_RUN_TRACES_MESSAGE.format(run_id=run_id, path=path))
+    return path
+
+
 def publish_dashboard(root: str, args: argparse.Namespace) -> None:
     """Prepare ``.harness`` and print how to start the board server.
 
     The printed command runs ``trace_server.py``, which binds to loopback and serves only a
     whitelist of files of ``.harness`` plus the trace API, so the project sources, the
-    database and the plans are never exposed over HTTP.
+    database and the plans are never exposed over HTTP. With ``--run`` the command serves the
+    rescued ``traces.db`` of that run (``--traces``), read-only and without the board.
 
     Args:
         root: Project root.
         args: Parsed options of ``dashboard``.
 
     Raises:
-        BoardError: If the port is out of range, the server script is missing or ``.harness``
-            cannot be created.
+        BoardError: If the port is out of range, the server script is missing, ``.harness``
+            cannot be created or the run has no rescued copy.
     """
     if not MIN_DASHBOARD_PORT <= args.port <= MAX_DASHBOARD_PORT:
         raise BoardError(
@@ -1444,17 +1486,20 @@ def publish_dashboard(root: str, args: argparse.Namespace) -> None:
         )
     if not os.path.isfile(TRACE_SERVER_PATH):
         raise BoardError(DASHBOARD_SERVER_ERROR_MESSAGE.format(script=TRACE_SERVER_PATH))
-    harness_dir = os.path.join(root, HARNESS_DIR_NAME)
-    try:
-        os.makedirs(harness_dir, exist_ok=True)
-    except OSError as error:
-        raise BoardError(DASHBOARD_FOLDER_ERROR_MESSAGE.format(folder=harness_dir, detail=error))
-    ensure_git_exclude(root)
-    print(
-        SERVER_COMMAND_TEMPLATE.format(
-            script=shlex.quote(TRACE_SERVER_PATH), root=shlex.quote(root), port=args.port
+    script = shlex.quote(TRACE_SERVER_PATH)
+    if args.run is not None:
+        command = TRACES_SERVER_COMMAND_TEMPLATE.format(
+            script=script, traces=shlex.quote(rescued_traces_path(root, args.run)), port=args.port
         )
-    )
+    else:
+        harness_dir = os.path.join(root, HARNESS_DIR_NAME)
+        try:
+            os.makedirs(harness_dir, exist_ok=True)
+        except OSError as error:
+            raise BoardError(DASHBOARD_FOLDER_ERROR_MESSAGE.format(folder=harness_dir, detail=error))
+        ensure_git_exclude(root)
+        command = SERVER_COMMAND_TEMPLATE.format(script=script, root=shlex.quote(root), port=args.port)
+    print(command)
     print(DASHBOARD_URL_TEMPLATE.format(host=DASHBOARD_HOST, port=args.port))
 
 
@@ -1522,6 +1567,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dashboard = subparsers.add_parser(COMMAND_DASHBOARD, help="Publica el tablero en la carpeta .harness.")
     dashboard.add_argument("--port", type=int, default=DEFAULT_DASHBOARD_PORT)
+    dashboard.add_argument("--run", default=None, help="Corrida rescatada (.harness/corridas/<id>) en vez del tablero vivo.")
     return parser
 
 

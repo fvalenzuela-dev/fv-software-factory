@@ -637,6 +637,16 @@ def snapshot_tarball(snapshot: Path) -> Path:
     return snapshot.with_name(snapshot.name + TARBALL_SUFFIX)
 
 
+def discard_snapshot(snapshot: Path) -> None:
+    """Delete the plugin snapshot folder and its tarball once the container is gone.
+
+    Args:
+        snapshot: Folder where the plugin snapshot was extracted.
+    """
+    shutil.rmtree(snapshot, ignore_errors=True)
+    snapshot_tarball(snapshot).unlink(missing_ok=True)
+
+
 def prepare_container(ctx: Context, factory_root: Path) -> Optional[str]:
     """Snapshot the plugin, start the container, apply the firewall and clone the repo.
 
@@ -852,8 +862,7 @@ def run_and_rescue(
         print(rescue.ERROR_MESSAGE.format(detail=outcome.message), file=sys.stderr)
         return rescue.FAILURE_CODE
     print(outcome.message)
-    shutil.rmtree(snapshot, ignore_errors=True)
-    snapshot_tarball(snapshot).unlink(missing_ok=True)
+    discard_snapshot(snapshot)
     return 0
 
 

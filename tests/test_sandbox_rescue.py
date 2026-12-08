@@ -596,3 +596,34 @@ def test_importing_rescue_adds_the_board_path_when_it_is_missing(monkeypatch):
     importlib.reload(rescue)
 
     assert sys.path[0] == board_dir
+
+
+def test_rescue_with_close_false_verifies_the_copy_but_keeps_the_container(config, valid_copy):
+    docker = FakeDocker(copy_source=valid_copy)
+
+    result = rescue.rescue_container(config, RUN_ID, runner=docker, close=False)
+
+    assert result.returncode == 0
+    assert result.path == rescued_path(config)
+    assert docker.verbs() == ["exec", "exec", "cp"]
+    assert count_events(rescued_path(config)) == ROW_COUNT
+    assert "kept" in result.message
+    assert "removed" not in result.message
+
+
+def test_rescue_with_close_false_still_fails_when_the_copy_is_rejected(config):
+    docker = FakeDocker(fail_on="cp")
+
+    result = rescue.rescue_container(config, RUN_ID, runner=docker, close=False)
+
+    assert result.returncode == rescue.FAILURE_CODE
+    assert "stop" not in docker.verbs()
+
+
+def test_rescue_closes_the_container_by_default(config, valid_copy):
+    docker = FakeDocker(copy_source=valid_copy)
+
+    result = rescue.rescue_container(config, RUN_ID, runner=docker)
+
+    assert docker.verbs()[-2:] == ["stop", "rm"]
+    assert "removed" in result.message

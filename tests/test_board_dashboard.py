@@ -162,3 +162,80 @@ def test_dashboard_reports_a_missing_trace_server_script(tmp_path, monkeypatch, 
 
     assert exit_code == INVALID_USAGE_EXIT_CODE
     assert "trace_server" in capsys.readouterr().err
+
+
+RUN_ID = "humo-directo-20261205-103015"
+INVALID_RUN_IDS = ["../x", "a/b", "has space", "..", "x..y"]
+
+
+def make_rescued_run(root, run_id=RUN_ID):
+    folder = root / ".harness" / "corridas" / run_id
+    folder.mkdir(parents=True)
+    (folder / "traces.db").write_bytes(b"copy")
+    return folder / "traces.db"
+
+
+def test_dashboard_run_prints_the_command_with_the_rescued_database_and_no_root(tmp_path, capsys):
+    database = make_rescued_run(tmp_path)
+
+    exit_code = run(tmp_path, "dashboard", "--run", RUN_ID)
+
+    assert exit_code == SUCCESS_EXIT_CODE
+    lines = capsys.readouterr().out.splitlines()
+    assert shlex.split(lines[0]) == SERVER_PREFIX + [
+        str(SERVER_SCRIPT), "--traces", str(database), "--port", str(DEFAULT_PORT),
+    ]
+    assert "--root" not in lines[0]
+    assert lines[1] == "http://127.0.0.1:%d/" % DEFAULT_PORT
+
+
+def test_dashboard_run_keeps_the_custom_port(tmp_path, capsys):
+    make_rescued_run(tmp_path)
+
+    exit_code = run(tmp_path, "dashboard", "--run", RUN_ID, "--port", str(CUSTOM_PORT))
+
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert shlex.split(serve_command(capsys.readouterr().out))[-1] == str(CUSTOM_PORT)
+
+
+def test_dashboard_run_of_a_run_without_a_copy_exits_2_naming_it(tmp_path, capsys):
+    exit_code = run(tmp_path, "dashboard", "--run", RUN_ID)
+
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    error = capsys.readouterr().err
+    assert RUN_ID in error and "corrida" in error
+
+
+@pytest.mark.parametrize("run_id", INVALID_RUN_IDS)
+def test_dashboard_run_with_an_unsafe_name_exits_2_without_looking_outside_the_runs_folder(
+    tmp_path, capsys, run_id
+):
+    outside = tmp_path / "x"
+    outside.mkdir()
+    (outside / "traces.db").write_bytes(b"outside")
+
+    exit_code = run(tmp_path, "dashboard", "--run", run_id)
+
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    captured = capsys.readouterr()
+    assert captured.out == "" and "corrida" in captured.err
+
+
+def test_the_runs_folder_is_one_constant_shared_with_the_sandbox():
+    import sandbox_config
+
+    assert Path(board.RUNS_DIR) == sandbox_config.RESCUE_SUBDIR
+
+
+def test_dashboard_with_a_file_where_the_harness_folder_should_be_exits_2(tmp_path, capsys):
+    (tmp_path / ".harness").write_text("not a folder", encoding="utf-8")
+
+    exit_code = run(tmp_path, "dashboard")
+
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    assert ".harness" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("run_id,expected", [("humo-1.2_x", True), ("a/b", False), ("..", False), ("x..y", False), ("", False), ("-x", False), ("a b", False)])
+def test_a_run_id_is_safe_only_as_a_plain_folder_name(run_id, expected):
+    assert board.is_safe_run_id(run_id) is expected
