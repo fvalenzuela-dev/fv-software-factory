@@ -50,9 +50,11 @@ import factory_experiments  # noqa: E402
 import infra_experiments  # noqa: E402
 import rescue  # noqa: E402
 import request as request_module  # noqa: E402
+import run_control  # noqa: E402
 import run_log  # noqa: E402
 import sandbox_config  # noqa: E402
 import schema_check  # noqa: E402
+import stop as stop_module  # noqa: E402
 import traces_store  # noqa: E402
 
 GitRunner = Callable[[str, List[str]], str]
@@ -85,19 +87,24 @@ CONTAINER_STATE_ARGS = ["docker", "container", "inspect", "--format", "{{.State.
 CONTAINER_RUNNING_STATE = "running"
 STATE_TIMEOUT_S = 60.0
 STOP_SCRIPT = f"{docker_command.PLUGIN_MOUNT_POINT}/coordinator/stop.py"
-PIDS_FILE_TEMPLATE = f"{docker_command.HARNESS_DIR}/trabajos/{{job_id}}/pids.json"
+PIDS_FILE_TEMPLATE = f"{docker_command.HARNESS_DIR}/{board.JOBS_DIR_NAME}/{{job_id}}/{run_control.PIDS_FILE_NAME}"
 STOP_TIMEOUT_S = 60.0
-STOP_NOT_RUNNING_CODE = 3
+STOP_NOT_RUNNING_CODE = stop_module.EXIT_NO_RUN
 STOP_POLL_S = 2.0
 STOP_WAIT_CAP_S = 120.0
 PIDS_PRESENT_CODE = 0
 PIDS_GONE_CODE = 1
 REPORT_LIMIT = 300
-VIEWER_PAGE_URL = "http://127.0.0.1:{port}/"
 VIEWER_UP = "up"
 VIEWER_FAILED = "failed"
 VIEWER_OFF = "off"
-COPIED_RESULT_KEYS = ("image", "plugin_sha", "viewer_url", "run_exit_code", "stopped_by")
+COPIED_RESULT_TYPES = {
+    "image": str,
+    "plugin_sha": str,
+    "viewer_url": str,
+    "run_exit_code": int,
+    "stopped_by": str,
+}
 
 BRANCH_EXISTS_MESSAGE = "la rama {branch} ya existe en {path}; elija otro slug o bórrela antes de lanzar"
 NOT_A_REPO_MESSAGE = "{path} no es un repositorio git con commits"
@@ -139,7 +146,6 @@ START_MESSAGE = (
     "Lanzando {run_id} en el contenedor {container}. "
     "Los cambios sin commitear de {repo} no viajan al contenedor."
 )
-VIEWER_START_LINE = "Visor en vivo: {url}"
 RESCUE_START_MESSAGE = "Rescatando la corrida {run_id} del contenedor {container}."
 RESULT_TEXTS = {
     0: "aceptada",
@@ -614,6 +620,24 @@ def finish_run(record: RunRecord, git: GitRunner, stop_needed: bool) -> Finish:
     return Finish(stop, home, rescue_traces(record, home))
 
 
+def finish_or_cut(record: RunRecord, git: GitRunner, stop_needed: bool) -> Optional[Finish]:
+    """Run ``finish_run``; a ``Ctrl-C`` that cuts the closing short leaves the container alive.
+
+    Args:
+        record: The run.
+        git: Git runner of the host.
+        stop_needed: Whether the coordinator may still be running.
+
+    Returns:
+        What the closing did, or ``None`` if it was cut short (the notice names ``rescatar``).
+    """
+    try:
+        return finish_run(record, git, stop_needed)
+    except KeyboardInterrupt:
+        print(CUT_SHORT_LINE.format(container=record.container, run_id=record.run_id))
+        return None
+
+
 @dataclass
 class RunOutcome:
     """What the coordinator run left, before the branch and the rescue.
@@ -743,14 +767,13 @@ def notice_lines(
     """
     branch, container = record.branch, record.container
     home, rescued, stop = finish.home, finish.rescued, finish.stop
-    ref = BRANCH_REF_TEMPLATE.format(branch=branch)
     lines = [headline]
     if home.fetched:
         lines.append(BRANCH_HOME_LINE.format(branch=branch))
     elif home.rejected:
         lines.append(BRANCH_REJECTED_LINE.format(branch=branch, bundle=home.bundle, container=container))
     elif home.exists:
-        lines.append(BRANCH_STUCK_LINE.format(branch=branch, container=container, ref=ref, run_id=record.run_id))
+        lines.append(BRANCH_STUCK_LINE.format(branch=branch, container=container, run_id=record.run_id))
     else:
         lines.append(BRANCH_MISSING_LINE.format(branch=branch))
     if stop.requested:
@@ -933,7 +956,7 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
         plugin_sha: Optional[str] = git(str(experiments.FACTORY_ROOT), ["rev-parse", "HEAD"]).strip()
     except board.BoardError:
         plugin_sha = None
-    viewer_url = None if viewer_port is None else VIEWER_PAGE_URL.format(port=viewer_port)
+    viewer_url = None if viewer_port is None else board.DASHBOARD_URL_TEMPLATE.format(host=board.DASHBOARD_HOST, port=viewer_port)
     base = {
         "run_id": run_id,
         "job_id": parsed.id,
@@ -947,7 +970,7 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     save_result(record, {**base, "status": STATUS_RUNNING, "exit_code": None})
     print(START_MESSAGE.format(run_id=run_id, container=container, repo=repo))
     if viewer_url:
-        print(VIEWER_START_LINE.format(url=viewer_url))
+        print(VIEWER_LINE.format(url=viewer_url))
     failure = experiments.prepare_container(ctx, experiments.FACTORY_ROOT)
     if failure:
         print(failure, file=sys.stderr)
@@ -958,20 +981,35 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
         viewer = VIEWER_UP if start_viewer(ctx, viewer_port) else VIEWER_FAILED
 
     outcome = RunOutcome()
+    finish: Optional[Finish] = None
     try:
         outcome = execute_run(ctx, data, parsed.limits.total_timeout_s)
     finally:
-        try:
-            finish = finish_run(record, git, stop_needed=outcome.run_code is None)
-        except KeyboardInterrupt:
-            print(CUT_SHORT_LINE.format(container=container, run_id=run_id))
-            return EXIT_STOPPED
+        finish = finish_or_cut(record, git, outcome.run_code is None)
+    if finish is None:
+        return EXIT_STOPPED
     code = exit_code_for(outcome, finish.home, finish.rescued)
     record = replace(record, base={**base, "run_exit_code": outcome.run_code, "stopped_by": outcome.stopped_by, "report": ctx.mask(outcome.report)})
     lines = conclude(record, finish, code, RESULT_LINE.format(text=RESULT_TEXTS[code]), None)
     for line in lines + viewer_lines(viewer, viewer_url, run_id, finish.container_closed):
         print(line)
     return code
+
+
+def typed_value(ctx: experiments.Context, value: Any, kind: type) -> Any:
+    """Keep a value read from an untrusted ``resultado.json`` only if it has the expected type.
+
+    Args:
+        ctx: Context that masks secrets in text.
+        value: The value found in the file.
+        kind: ``str`` or ``int`` (a ``bool`` is not an ``int`` here).
+
+    Returns:
+        The value (text masked), or ``None`` if its type is not the expected one.
+    """
+    if isinstance(value, bool) or not isinstance(value, kind):
+        return None
+    return ctx.mask(value) if isinstance(value, str) else value
 
 
 def read_stored_result(path: Path, run_id: str) -> Tuple[Dict[str, Any], str, str]:
@@ -1034,13 +1072,22 @@ def rescue_run(options: argparse.Namespace, services: Services) -> int:
         print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
         return EXIT_USAGE
     container = CONTAINER_NAME_TEMPLATE.format(run_id=run_id)
-    config = sandbox_config.SandboxConfig(
-        repo_path=repo, plugin_snapshot=repo, container_name=container, rescue_dir=output_dir
-    )
+    try:
+        config = sandbox_config.SandboxConfig(
+            repo_path=repo, plugin_snapshot=repo, container_name=container, rescue_dir=output_dir
+        )
+    except ValueError as error:
+        print(ERROR_MESSAGE.format(detail=INVALID_CONFIG_MESSAGE.format(detail=error)), file=sys.stderr)
+        return EXIT_USAGE
     ctx = services.context(config)
     state = ctx.run_plain([*CONTAINER_STATE_ARGS, container], STATE_TIMEOUT_S)
     if state.returncode:
-        print(ERROR_MESSAGE.format(detail=CONTAINER_MISSING_MESSAGE.format(container=container)), file=sys.stderr)
+        missing = (
+            DOCKER_MISSING_MESSAGE
+            if state.returncode == experiments.COMMAND_NOT_FOUND_CODE
+            else CONTAINER_MISSING_MESSAGE.format(container=container)
+        )
+        print(ERROR_MESSAGE.format(detail=missing), file=sys.stderr)
         return EXIT_USAGE
     print(RESCUE_START_MESSAGE.format(run_id=run_id, container=container))
     if state.stdout.strip() != CONTAINER_RUNNING_STATE:
@@ -1055,14 +1102,12 @@ def rescue_run(options: argparse.Namespace, services: Services) -> int:
         "job_id": job_id,
         "branch": branch,
         "container": container,
-        **{key: stored.get(key) for key in COPIED_RESULT_KEYS},
+        **{key: typed_value(ctx, stored.get(key), kind) for key, kind in COPIED_RESULT_TYPES.items()},
         "report": ctx.mask(report) if isinstance(report, str) else "",
     }
     record = RunRecord(ctx, repo, run_folder, run_id, job_id, branch, base)
-    try:
-        finish = finish_run(record, services.git, stop_needed=True)
-    except KeyboardInterrupt:
-        print(CUT_SHORT_LINE.format(container=container, run_id=run_id))
+    finish = finish_or_cut(record, services.git, True)
+    if finish is None:
         return EXIT_STOPPED
     code = exit_code_for(RunOutcome(run_code=0), finish.home, finish.rescued)
     lines = conclude(record, finish, code, RESCUE_RESULT_LINE.format(text=RESCUE_RESULT_TEXTS[code]), RESCUED_BY_RESCUE)

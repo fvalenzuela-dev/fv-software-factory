@@ -40,8 +40,6 @@ SIDE_FILE_SUFFIXES = ("-wal", "-shm")
 CLEANUP_COMMAND = ("rm", "-f", "--")
 INTEGRITY_OK = "ok"
 FAILURE_CODE = 1
-RUN_ID_PATTERN = board.RUN_ID_PATTERN
-PARENT_MARKER = board.PARENT_MARKER
 TABLE_PATTERN = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)")
 EXPECTED_TABLES = tuple(TABLE_PATTERN.findall(traces_store.SCHEMA_SQL))
 
@@ -175,7 +173,7 @@ def check_run_id(run_id: str) -> None:
         ValueError: If it is empty, has a path separator, a space, ``..`` or
             starts with ``-``.
     """
-    if not RUN_ID_PATTERN.fullmatch(run_id) or PARENT_MARKER in run_id:
+    if not board.is_safe_run_id(run_id):
         raise ValueError(INVALID_RUN_ID_MESSAGE)
 
 

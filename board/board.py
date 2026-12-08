@@ -1431,6 +1431,18 @@ def record_verdict(root: str, args: argparse.Namespace) -> None:
     )
 
 
+def is_safe_run_id(run_id: str) -> bool:
+    """Tell whether a run id is a plain folder name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
+
+    Args:
+        run_id: Identifier of a run.
+
+    Returns:
+        ``True`` if it can be used as a folder name under ``.harness/corridas``.
+    """
+    return bool(RUN_ID_PATTERN.fullmatch(run_id)) and PARENT_MARKER not in run_id
+
+
 def rescued_traces_path(root: str, run_id: str) -> str:
     """Return the rescued ``traces.db`` of a run, which must exist.
 
@@ -1444,7 +1456,7 @@ def rescued_traces_path(root: str, run_id: str) -> str:
     Raises:
         BoardError: If the name is not a plain folder name or the copy does not exist.
     """
-    if not RUN_ID_PATTERN.fullmatch(run_id) or PARENT_MARKER in run_id:
+    if not is_safe_run_id(run_id):
         raise BoardError(INVALID_RUN_MESSAGE.format(value=run_id))
     path = os.path.join(root, RUNS_DIR, run_id, traces_store.DB_FILE_NAME)
     if not os.path.isfile(path):
