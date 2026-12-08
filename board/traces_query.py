@@ -177,9 +177,16 @@ def _amount(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
-        return value if math.isfinite(value) and value >= 0 else None
+        amount = float(value)
     except OverflowError:
         return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
+
+
+def finite_sum(values: Sequence[Optional[float]]) -> Optional[float]:
+    """Return the sum of the values (``None`` counts 0), or ``None`` if the sum is not finite."""
+    total = sum(value or 0 for value in values)
+    return total if math.isfinite(total) else None
 
 
 def _text(value: Any) -> Optional[str]:
@@ -245,7 +252,7 @@ def run_cost(events: Sequence[Row], rows: Sequence[Row]) -> Row:
     if spent is not None:
         cost = spent
     elif rows:
-        cost = sum(row["cost_usd"] or 0 for row in rows)
+        cost = finite_sum([row["cost_usd"] for row in rows])
     else:
         cost = None
     summary = {
@@ -256,7 +263,7 @@ def run_cost(events: Sequence[Row], rows: Sequence[Row]) -> Row:
         "final": spent is not None,
     }
     for _, column in USAGE_COLUMNS:
-        summary[column] = sum(row[column] or 0 for row in rows)
+        summary[column] = finite_sum([row[column] for row in rows])
     return summary
 
 
@@ -435,13 +442,14 @@ def _first_detail(events: Sequence[Row], key: str) -> Optional[Any]:
     return None
 
 
-def job_summary(conn: sqlite3.Connection, job_id: str, now: str) -> Row:
+def job_summary(conn: sqlite3.Connection, job_id: str, now: str, costs: Optional[Row] = None) -> Row:
     """Build the list entry of one job.
 
     Args:
         conn: Open connection.
         job_id: Job id.
         now: ISO 8601 UTC "current time" used when the job is still open.
+        costs: Result of ``run_cost`` for the job if the caller already has it.
 
     Returns:
         The dictionary described in ``list_jobs`` for this job.
@@ -465,7 +473,7 @@ def job_summary(conn: sqlite3.Connection, job_id: str, now: str) -> Row:
         "duration_seconds": span["duration_seconds"],
         "tokens": sum(consumed_tokens(agent_tokens(agent)) for agent in agents),
         "agent_count": len(agents),
-        "cost_usd": run_cost(events, agent_costs(events))["cost_usd"],
+        "cost_usd": (costs or run_cost(events, agent_costs(events)))["cost_usd"],
     }
 
 

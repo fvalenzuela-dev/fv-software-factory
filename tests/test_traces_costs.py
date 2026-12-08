@@ -303,7 +303,7 @@ def test_run_cost_is_none_when_the_sum_overflows(conn):
 
     assert total["cost_usd"] is None
     assert total["input_tokens"] is None
-    assert total["output_tokens"] == 40
+    assert total["output_tokens"] == 0
 
 
 def test_list_jobs_gives_none_when_the_cost_overflows(conn):

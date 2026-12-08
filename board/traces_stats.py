@@ -136,7 +136,9 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
     """Return the cascade lanes of a job and its statistics, computed once."""
     timeline = traces_query.job_timeline(conn, job_id, now)
     events = traces_query.fetch_job_events(conn, job_id)
-    summary = traces_query.job_summary(conn, job_id, now)
+    cost_rows = traces_query.agent_costs(events)
+    cost_total = traces_query.run_cost(events, cost_rows)
+    summary = traces_query.job_summary(conn, job_id, now, cost_total)
     total = summary["duration_seconds"]
     rejections, approved = _verdict_counts(events)
     rounds: Dict[Optional[int], int] = defaultdict(int)
@@ -144,7 +146,6 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
         if event["kind"] == KIND_REVIEW_START:
             rounds[traces_query.round_stage(event)] += 1
     tools, error_rate = _tool_stats(conn, job_id)
-    cost_rows = traces_query.agent_costs(events)
     stats = {
         "job_id": job_id,
         "total_seconds": total,
@@ -160,7 +161,7 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
         "tools": tools,
         "tool_error_rate": error_rate,
         "approvals": {"reviewers": approved},
-        "costs": {"agents": cost_rows, "total": traces_query.run_cost(events, cost_rows)},
+        "costs": {"agents": cost_rows, "total": cost_total},
     }
     return timeline, stats
 
@@ -244,10 +245,11 @@ def overall_stats(conn: sqlite3.Connection, now: Optional[str] = None) -> Row:
     all_stats = [stats for _, stats in data]
     stage_entries = [entry for stats in all_stats for entry in stats["rejections_by_stage"]]
     job_costs = [job["cost_usd"] for job in jobs if job["cost_usd"] is not None]
+    cost_sum = traces_query.finite_sum(job_costs) if job_costs else None
     return {
         "job_count": len(all_stats),
-        "cost_usd": sum(job_costs) if job_costs else None,
-        "avg_job_cost_usd": sum(job_costs) / len(job_costs) if job_costs else None,
+        "cost_usd": cost_sum,
+        "avg_job_cost_usd": cost_sum / len(job_costs) if cost_sum is not None else None,
         "agent_durations": _durations_by_type(lanes),
         "avg_tokens_per_job": (
             sum(traces_query.consumed_tokens(lane["tokens"]) for lane in lanes) / len(all_stats)
