@@ -9,11 +9,15 @@ from typing import Any, Dict, List, Sequence
 
 import pytest
 
+import experiment_checks
 import experiments
 import factory_experiments
 import infra_experiments
+import launcher
 import request
+import run_flow
 import sandbox_config
+import summary
 from sandbox_support import (
     CLAUDE_TOKEN,
     CLAUDE_VALUE,
@@ -337,3 +341,26 @@ def test_the_experiments_are_registered_after_the_cheap_ones():
 
     assert registered[-len(factory_experiments.EXPERIMENTS) :] == factory_experiments.EXPERIMENTS
     assert [key for unit in factory_experiments.EXPERIMENTS for key, _ in unit.names] == ["E13", "E14"]
+
+
+def test_the_summary_path_matches_the_one_the_coordinator_writes():
+    parsed = request.parse_request(factory_experiments.DIRECT_REQUEST)
+
+    assert factory_experiments.SUMMARY_PATH_TEMPLATE.format(id=parsed.id) == summary.summary_path(parsed)
+
+
+@pytest.mark.parametrize(
+    "data", [factory_experiments.DIRECT_REQUEST, factory_experiments.COMPLETE_REQUEST]
+)
+def test_the_job_id_and_the_branch_match_the_ones_the_coordinator_derives(data: Dict[str, Any]):
+    parsed = request.parse_request(data)
+    experiment = factory_experiments.FactoryExperiment("E0", "name", data, ())
+
+    assert experiment.job_id == parsed.id
+    assert experiment.branch == parsed.branch
+
+
+def test_the_exit_codes_and_the_agent_prefix_match_the_coordinator():
+    assert experiment_checks.EXIT_ACCEPTED == run_flow.EXIT_OK
+    assert experiment_checks.EXIT_NOT_ACCEPTED == run_flow.EXIT_NOT_ACCEPTED
+    assert experiment_checks.HARNESS_AGENT_PREFIX + "x" == launcher.agent_id("x")
