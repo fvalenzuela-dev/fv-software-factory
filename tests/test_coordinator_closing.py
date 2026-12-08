@@ -213,56 +213,10 @@ def test_publish_checks_masks_a_secret_inside_a_git_error():
 # ---------------------------------------------------------------- check_arguments
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["gh", "pr", "merge", "12"],
-        ["gh", "pr", "create", "merge"],
-        ["gh", "pr", "create", "--auto"],
-        ["gh", "pr", "create", "--admin"],
-        ["gh", "pr", "create", "--force-with-lease"],
-        ["gh", "pr", "create", "-f"],
-        ["gh", "pr", "create", "-d"],
-        ["gh", "pr", "create", "--delete"],
-        ["gh", "pr", "create", "--mirror"],
-        ["gh", "pr", "create", "--all"],
-        ["gh", "pr", "create", "--tags"],
-        ["gh", "repo", "delete"],
-        ["gh", "pr"],
-        ["gh"],
-        ["git", "push", "--force", "origin"],
-        ["git", "push", "-f", "origin"],
-        ["git", "push", "--mirror"],
-        ["git", "push", "--delete", "origin", "x"],
-        ["git", "push", "--tags"],
-        ["git", "push", "--force-if-includes"],
-    ],
-)
-def test_check_arguments_rejects_forbidden_tokens_and_commands(args):
-    with pytest.raises(ValueError):
-        closing.check_arguments(args)
+def test_closing_check_arguments_is_the_one_of_command_guard():
+    import command_guard
 
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["gh", "pr", "create", "--title=fusionar merge de listas"],
-        ["gh", "pr", "create", "--head=feature/merge-x"],
-        ["gh", "pr", "create", "--title=--force --admin --auto"],
-        ["gh", "pr", "create", "--base=main", "--body-file", "-"],
-    ],
-)
-def test_check_arguments_accepts_words_inside_values(args):
-    closing.check_arguments(args)
-
-
-def test_check_arguments_accepts_the_push_command_of_a_branch_that_says_merge():
-    closing.check_arguments(git_client.push_args(REPO, "feature/merge-listas"))
-
-
-def test_check_arguments_error_names_the_forbidden_token():
-    with pytest.raises(ValueError, match="--admin"):
-        closing.check_arguments(["gh", "pr", "create", "--admin"])
+    assert closing.check_arguments is command_guard.check_arguments
 
 
 # ---------------------------------------------------------------- pull_request_args
@@ -484,16 +438,6 @@ def test_publish_checks_says_when_the_configuration_changed():
     result = checks(make_git(), digest="otra")
 
     assert result.reasons == ("La configuración de git cambió desde el inicio de la corrida.",)
-
-
-def test_check_arguments_messages_are_the_expected_texts():
-    with pytest.raises(ValueError) as forbidden:
-        closing.check_arguments(["gh", "pr", "create", "--admin"])
-    with pytest.raises(ValueError) as wrong_command:
-        closing.check_arguments(["gh", "pr", "view", "12", "extra"])
-
-    assert str(forbidden.value) == "forbidden argument: --admin"
-    assert str(wrong_command.value) == "only 'gh pr create' is allowed, got: gh pr view"
 
 
 def test_pull_request_args_message_for_a_bad_base_is_the_expected_text():

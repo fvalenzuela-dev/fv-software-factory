@@ -5,12 +5,12 @@ the summary, publishes the branch when the ending allows it (D103), opens the pu
 accepted run (D102), closes the job in ``board.json`` and records the totals. A failed publication never
 changes the result (D105): it is a problem in the outcome and a gate in the trace.
 
-``publish_checks`` decides whether the branch may be published (D104, D112); ``pull_request_args``,
-``check_arguments`` and ``open_pull_request`` open the PR with ``gh``. Every command is an argument list
-(never a shell), every value that came from a person or an agent is one ``--option=value`` token or goes by
-stdin, and ``check_arguments`` refuses any ``merge`` or force-like token before something is launched (D111):
-a merge is always a person's decision. The processes run with ``process_runner.run_process`` and inherit the
-environment without reading any variable by name (``S-02``). Whatever ``gh`` or git print is cleaned by
+``publish_checks`` decides whether the branch may be published (D104, D112); ``pull_request_args`` and
+``open_pull_request`` open the PR with ``gh``. Every command is an argument list (never a shell), every
+value that came from a person or an agent is one ``--option=value`` token or goes by stdin, and
+``command_guard.check_arguments`` (re-exported here) refuses any ``merge`` or force-like token before
+something is launched (D111): a merge is always a person's decision. The processes run with
+``process_runner.run_process`` and inherit the environment without reading any variable by name (``S-02``). Whatever ``gh`` or git print is cleaned by
 ``run_log.one_line`` before it reaches a message (``S-01``).
 
 The messages a person reads are in Spanish; identifiers and docstrings are in English.
@@ -23,6 +23,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 import board
 import board_client
 import briefs
+import command_guard
 import gates
 import git_client
 import process_runner
@@ -30,6 +31,7 @@ import request as request_module
 import run_log
 import spending
 import summary
+from command_guard import check_arguments  # noqa: F401  (re-exported; open_pull_request calls it by this name)
 
 GATE_PUBLISH_CHECKS = "publish_checks"
 PUBLISH_CHECKED = "rama de trabajo, configuración de git, rutas prohibidas, merges y HEAD esperado"
@@ -40,13 +42,7 @@ PR_FOOTER = "\n\nAbierto por la fábrica: revíselo y únalo a mano.\n"
 PR_URL_PATTERN = re.compile(r"https://[A-Za-z0-9.-]+/[^/\s]+/[^/\s]+/pull/\d+")
 PR_TITLE_TEMPLATE = "{job_id}: {title}"
 OPTION_TEMPLATE = "--{name}={value}"
-MERGE_TOKEN = "merge"
-FORBIDDEN_OPTIONS = ("--force", "-f", "--auto", "--admin", "--mirror", "--all", "--tags", "--delete", "-d")
-GH_COMMAND = "gh"
-GH_SUBCOMMANDS = ["pr", "create"]
-GH_COMMAND_PREFIX = [GH_COMMAND, *GH_SUBCOMMANDS]
 BODY_FROM_STDIN = ["--body-file", "-"]
-COMMAND_PREVIEW_TOKENS = 3
 LAST_LINE_INDEX = -1
 
 BRANCH_MISMATCH_MESSAGE = "La rama actual es '{current}' y la del pedido es '{expected}'."
@@ -57,14 +53,15 @@ HEAD_MISMATCH_MESSAGE = "HEAD es {actual} y se esperaba {expected}."
 MERGES_MESSAGE = "La rama tiene commits de merge: {shas}."
 GIT_UNREADABLE_MESSAGE = "No se pudo leer git: {error}"
 SHA_SEPARATOR = ", "
-FORBIDDEN_TOKEN_MESSAGE = "forbidden argument: {token}"
-NOT_PR_CREATE_MESSAGE = "only 'gh pr create' is allowed, got: {command}"
 INVALID_BASE_MESSAGE = "invalid base branch: {error}"
 PR_NOT_OPENED_MESSAGE = "No se pudo abrir el PR: {error}"
 PR_UNAVAILABLE_MESSAGE = "gh no está disponible."
 PR_TIMEOUT_MESSAGE = "Se agotó el tiempo de gh pr create."
 PR_FAILED_MESSAGE = "gh pr create falló (código {code}): {detail}"
 NO_URL_MESSAGE = "gh pr create no devolvió la URL del PR."
+PR_OUTCOME_MESSAGES = command_guard.OutcomeMessages(
+    timeout=PR_TIMEOUT_MESSAGE, unavailable=PR_UNAVAILABLE_MESSAGE, failed=PR_FAILED_MESSAGE,
+)
 
 PHASE_CLOSING = "closing"
 GATE_SUMMARY_COMMIT = "summary_commit"
@@ -185,26 +182,6 @@ def publish_checks(
     )
 
 
-def check_arguments(args: Sequence[str]) -> None:
-    """Refuse a command that merges, forces, mirrors or deletes (D111). Tokens are compared, not substrings.
-
-    A token fails if it is exactly ``merge`` or is, or starts with, a forbidden option. The words inside a
-    value are fine: ``--title=fusionar merge`` and ``--head=feature/merge-x`` are accepted. A ``gh``
-    command must be ``gh pr create``.
-
-    Args:
-        args: The command that is about to be launched.
-
-    Raises:
-        ValueError: If a token is forbidden or a ``gh`` command is not ``gh pr create``.
-    """
-    for token in args:
-        if token == MERGE_TOKEN or token.startswith(FORBIDDEN_OPTIONS):
-            raise ValueError(FORBIDDEN_TOKEN_MESSAGE.format(token=token))
-    if args and args[0] == GH_COMMAND and list(args[:len(GH_COMMAND_PREFIX)]) != GH_COMMAND_PREFIX:
-        raise ValueError(NOT_PR_CREATE_MESSAGE.format(command=" ".join(args[:COMMAND_PREVIEW_TOKENS])))
-
-
 def pull_request_args(request: request_module.Request, base_branch: str) -> List[str]:
     """Return the ``gh pr create`` command: every value is one ``--option=value`` token and the body is stdin.
 
@@ -224,7 +201,7 @@ def pull_request_args(request: request_module.Request, base_branch: str) -> List
         raise ValueError(INVALID_BASE_MESSAGE.format(error=error))
     title = run_log.one_line(PR_TITLE_TEMPLATE.format(job_id=request.id, title=request.title), PR_TITLE_LIMIT)
     return [
-        *GH_COMMAND_PREFIX,
+        *command_guard.GH_COMMAND_PREFIX,
         OPTION_TEMPLATE.format(name="base", value=base_branch),
         OPTION_TEMPLATE.format(name="head", value=request.branch),
         OPTION_TEMPLATE.format(name="title", value=title),
@@ -239,6 +216,11 @@ def _pull_request_url(stdout: str) -> Optional[str]:
         return None
     last = lines[LAST_LINE_INDEX].strip()
     return last if PR_URL_PATTERN.fullmatch(last) else None
+
+
+def _clean_pr_error(text: str) -> str:
+    """Return ``gh`` error text as one masked line of at most ``PR_ERROR_LIMIT`` characters."""
+    return run_log.one_line(text, PR_ERROR_LIMIT)
 
 
 def open_pull_request(
@@ -269,13 +251,9 @@ def open_pull_request(
         outcome = runner(args, cwd=root, stdin=body + PR_FOOTER, timeout_s=timeout_s, env=None)
     except ValueError as error:
         return None, (PR_NOT_OPENED_MESSAGE.format(error=run_log.one_line(error, PR_ERROR_LIMIT)),)
-    if outcome.timed_out:
-        return None, (PR_TIMEOUT_MESSAGE,)
-    if outcome.returncode == process_runner.COMMAND_NOT_FOUND_CODE:
-        return None, (PR_UNAVAILABLE_MESSAGE,)
-    if outcome.returncode != 0:
-        detail = run_log.one_line(outcome.stderr, PR_ERROR_LIMIT)
-        return None, (PR_FAILED_MESSAGE.format(code=outcome.returncode, detail=detail),)
+    problem = command_guard.outcome_problem(outcome, PR_OUTCOME_MESSAGES, _clean_pr_error)
+    if problem is not None:
+        return None, (problem,)
     url = _pull_request_url(outcome.stdout)
     if url is None:
         return None, (NO_URL_MESSAGE,)

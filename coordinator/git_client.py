@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import board
+import command_guard
 import process_runner
 
 HEADS_PREFIX = "refs/heads/"
@@ -53,6 +54,10 @@ PUSH_UNAVAILABLE_MESSAGE = "git no está disponible."
 PUSH_TIMEOUT_MESSAGE = "Se agotó el tiempo del push."
 PUSH_FAILED_MESSAGE = "git push falló (código {code}): {detail}"
 PUSH_NOT_LAUNCHED_MESSAGE = "git push no pudo lanzarse: {detail}"
+PUSH_FORBIDDEN_MESSAGE = "El push tiene un argumento prohibido: {error}"
+PUSH_OUTCOME_MESSAGES = command_guard.OutcomeMessages(
+    timeout=PUSH_TIMEOUT_MESSAGE, unavailable=PUSH_UNAVAILABLE_MESSAGE, failed=PUSH_FAILED_MESSAGE,
+)
 WORKTREE_DIR_NAME = "wt"
 WORKTREE_TEMP_PREFIX = "factory-worktree-"
 
@@ -382,23 +387,24 @@ def push_branch(
         ``PushResult(True, None)``, or ``PushResult(False, reason)`` with a one-line masked reason.
 
     Raises:
-        GitError: If the branch is protected or malformed (nothing is launched).
+        GitError: If the branch is protected or malformed, or the command has a forbidden token
+            (nothing is launched).
     """
     import run_log  # Imported here: run_log imports gates, which imports this module.
 
     args = push_args(root, branch)
     try:
+        command_guard.check_arguments(args)
+    except ValueError as error:
+        raise GitError(PUSH_FORBIDDEN_MESSAGE.format(error=error))
+    try:
         outcome = runner(args, cwd=root, timeout_s=timeout_s, env=None)
     except ValueError as error:
         return PushResult(False, PUSH_NOT_LAUNCHED_MESSAGE.format(detail=run_log.one_line(error, PUSH_ERROR_LIMIT)))
-    if outcome.timed_out:
-        return PushResult(False, PUSH_TIMEOUT_MESSAGE)
-    if outcome.returncode == process_runner.COMMAND_NOT_FOUND_CODE:
-        return PushResult(False, PUSH_UNAVAILABLE_MESSAGE)
-    if outcome.returncode != 0:
-        detail = run_log.one_line(outcome.stderr, PUSH_ERROR_LIMIT)
-        return PushResult(False, PUSH_FAILED_MESSAGE.format(code=outcome.returncode, detail=detail))
-    return PushResult(True, None)
+    problem = command_guard.outcome_problem(
+        outcome, PUSH_OUTCOME_MESSAGES, lambda text: run_log.one_line(text, PUSH_ERROR_LIMIT),
+    )
+    return PushResult(problem is None, problem)
 
 
 def _discard_worktree(root: str, worktree: str, temp_dir: str) -> None:
