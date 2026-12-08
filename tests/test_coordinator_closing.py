@@ -77,7 +77,7 @@ def test_publish_checks_passes_when_everything_is_in_order():
     assert result.reasons == ()
     assert result.checked == closing.PUBLISH_CHECKED
     assert ("changed_paths", (REPO, BASE_SHA)) in git.calls
-    assert ("merges", (REPO, BASE_SHA, "HEAD")) in git.calls
+    assert ("merges", (REPO, BASE_SHA, HEAD_SHA)) in git.calls
 
 
 def test_publish_checks_fails_when_the_current_branch_is_not_the_requested_one():
@@ -1101,3 +1101,117 @@ def test_report_puts_an_unknown_result_on_one_masked_line():
 
 def test_report_has_no_reason_line_without_a_reason():
     assert not [line for line in make_outcome().report() if line.startswith("Motivo")]
+
+
+# ---------------------------------------------------------------- mutation: texts, limits and bordes
+
+STEP_PROBLEMS = {
+    "phase": ("el aviso de la fase de cierre", "fase"),
+    "commits": ("la lectura de los commits", "commits"),
+    "changed_paths": ("la lectura de los archivos cambiados", "paths"),
+    "render": ("el armado del resumen", "render"),
+    "write": ("la escritura del resumen", "write"),
+    "commit_file": ("el commit del resumen", "commit"),
+    "snapshot": ("la compuerta de publicación", "foto"),
+    "gate": ("el registro de una compuerta", "gate"),
+    "push-os": ("el push de la rama", "disco " + SECRET),
+    "gh-runtime": ("la apertura del PR", "roto"),
+    "close": ("el cierre del trabajo en board.json", "cerrar"),
+    "totals": ("el registro de los totales", "totales"),
+}
+
+
+@pytest.mark.parametrize("failure", sorted(STEP_PROBLEMS))
+def test_close_run_names_the_step_that_failed_in_the_problem(scene, monkeypatch, failure):
+    run = scene()
+    UNEXPECTED_FAILURES[failure](run, monkeypatch)
+    step, error = STEP_PROBLEMS[failure]
+
+    result = run.close()
+
+    assert any(problem.startswith("Falló " + step + ": " + error.split(" ")[0]) for problem in result.problems)
+
+
+def test_close_run_names_the_step_of_the_trace_of_a_board_error(scene):
+    run = scene()
+    run.board.errors["close"] = review_support.board_error("close")
+    run.trace.board_error = raiser(RuntimeError("traza"))
+
+    result = run.close()
+
+    assert result.problems[0] == "Falló el registro del error de board.py: traza"
+    assert result.problems[1].startswith("Falló el cierre del trabajo en board.json: ")
+
+
+def test_close_run_cuts_a_problem_at_exactly_five_hundred_characters(scene):
+    run = scene()
+    run.runner.errors["push"] = OSError("x" * 600)
+
+    result = run.close()
+
+    cut = "x" * 500 + "…[recortado 100]"
+    assert result.problems[0] == "Falló el push de la rama: " + cut
+
+
+def test_close_run_gate_texts_say_what_each_gate_checked(scene):
+    run = scene()
+
+    run.close()
+
+    checked = {item["name"]: item["checked"] for item in run.trace.gates}
+    assert checked["summary_commit"] == "commit del resumen en la rama de trabajo"
+    assert checked["push"] == "git push de la rama de trabajo a origin"
+    assert checked["pull_request"] == "gh pr create con el resumen como cuerpo"
+    assert checked["publish_checks"] == closing.PUBLISH_CHECKED
+
+
+def test_close_run_texts_for_a_missing_base_and_an_unknown_result_are_fixed(scene):
+    missing = scene(base_branch=None).close()
+    unknown = scene(ending=make_ending("raro")).close()
+
+    assert missing.problems == ("No se abrió el PR: no se conoce la rama base.",)
+    assert unknown.problems == (
+        "No se cerró el trabajo: el resultado 'raro' no tiene equivalente en el tablero.",
+    )
+
+
+def test_close_run_does_not_publish_when_the_checks_cannot_be_evaluated(scene):
+    run = scene()
+    run.git.snapshot = raiser(RuntimeError("foto"))
+
+    result = run.close()
+
+    assert result.pushed is False
+    assert result.pr_url is None
+    assert run.runner.calls == []
+
+
+def test_close_run_traces_a_pull_request_that_raised_as_a_failed_gate(scene):
+    run = scene()
+    run.runner.errors["gh"] = RuntimeError("roto")
+
+    result = run.close()
+
+    assert result.pushed is True
+    assert result.pr_url is None
+    assert run.gate_results()[-1] == ("pull_request", False)
+
+
+def test_close_run_gives_gh_an_empty_summary_when_the_summary_could_not_be_rendered(scene, monkeypatch):
+    run = scene()
+    monkeypatch.setattr(summary, "render_summary", raiser(RuntimeError("render")))
+
+    result = run.close()
+
+    assert result.pr_url == PR_URL
+    assert run.runner.named("gh")[0]["stdin"] == closing.PR_FOOTER
+
+
+@pytest.mark.parametrize("name", ["CloseTools", "CloseOutcome"])
+def test_the_other_closing_types_are_frozen_too(name):
+    tools = closing.CloseTools(board=None, trace=None, meter=None, root=REPO)
+    outcome_ = make_outcome()
+    target, attribute = {"CloseTools": (tools, "root"), "CloseOutcome": (outcome_, "pushed")}[name]
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(target, attribute, None)
