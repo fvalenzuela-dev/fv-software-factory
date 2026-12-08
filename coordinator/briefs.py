@@ -82,12 +82,15 @@ FIELD_SEPARATOR = " · "
 RED_HEADER_FORMAT = "🔴 {sha}" + FIELD_SEPARATOR + "{files}"
 RED_TEST_FORMAT = ITEM_FORMAT.format(text="{test_id}") + FIELD_SEPARATOR + "{label}" + FIELD_SEPARATOR + "{exception}"
 RED_MESSAGE_FORMAT = FIELD_SEPARATOR + "{message}"
-GREEN_RAN_FORMAT = "🟢 {sha}" + FIELD_SEPARATOR + "corrió: {detail}"
+GREEN_PREFIX = "🟢 {sha}"
+GREEN_RAN_FORMAT = GREEN_PREFIX + FIELD_SEPARATOR + "corrió: {detail}"
 GREEN_COUNTS_FORMAT = "{passed} pasaron, {rest} no"
 NOT_MEASURED_RUN_FORMAT = "no medida: {reason}"
-GREEN_COVERED_FORMAT = "🟢 {sha}" + FIELD_SEPARATOR + "{text}"
+GREEN_COVERED_FORMAT = GREEN_PREFIX + FIELD_SEPARATOR + "{text}"
 GREEN_NONE_FORMAT = "🟢 {text}"
 FILES_SEPARATOR = ", "
+LINE_BREAK_PATTERN = re.compile("\r\n|[\r\n\u2028\u2029\x0b\x0c\x85]")
+SINGLE_LINE_JOINER = " "
 COMMIT_FORM_FORMAT = (
     "test{scope}: 🔴 revisión {k}: …; feat{scope}: 🟢 revisión {k}: …; refactor{scope}: 🔵 revisión {k}: …"
 )
@@ -572,22 +575,27 @@ def _reason_block(label: str, reason: Optional[str]) -> str:
     return data_block(label, reason, SUITE_REASON_LIMIT)
 
 
+def _one_line(text: Any) -> str:
+    """Return ``text`` on a single line: every line break becomes a space, so it cannot forge a line of the block."""
+    return LINE_BREAK_PATTERN.sub(SINGLE_LINE_JOINER, str(text))
+
+
 def _run_text(run: evidence.TestRun) -> str:
     """Return the text of a run that has no tests listed: nothing to run, or why it was not measured."""
     if run.status == evidence.STATUS_NOT_MEASURED:
-        return NOT_MEASURED_RUN_FORMAT.format(reason=run.reason)
+        return NOT_MEASURED_RUN_FORMAT.format(reason=_one_line(run.reason))
     return NO_TESTS_TEXT
 
 
 def _red_test_line(outcome: evidence.TestOutcome) -> str:
     """Return the line of one test of a red commit: id, class, exception and, if any, the message."""
     line = RED_TEST_FORMAT.format(
-        test_id=outcome.test_id,
+        test_id=_one_line(outcome.test_id),
         label=RED_CLASS_LABELS[evidence.classify_red(outcome)],
-        exception=outcome.exception or NO_EXCEPTION_TYPE,
+        exception=_one_line(outcome.exception or NO_EXCEPTION_TYPE),
     )
     if outcome.message:
-        line += RED_MESSAGE_FORMAT.format(message=outcome.message)
+        line += RED_MESSAGE_FORMAT.format(message=_one_line(outcome.message))
     return line
 
 
@@ -609,7 +617,7 @@ def _green_line(phase: evidence.PhaseEvidence) -> str:
 
 def _phase_lines(phase: evidence.PhaseEvidence) -> List[str]:
     """Return the lines of one phase: red header, red tests and green line."""
-    header = RED_HEADER_FORMAT.format(sha=phase.red_sha[: gates.SHORT_SHA_LENGTH], files=FILES_SEPARATOR.join(phase.files))
+    header = RED_HEADER_FORMAT.format(sha=phase.red_sha[: gates.SHORT_SHA_LENGTH], files=FILES_SEPARATOR.join(_one_line(path) for path in phase.files))
     run = phase.red_run
     if run.status == evidence.STATUS_MEASURED and run.outcomes:
         body = [_red_test_line(outcome) for outcome in run.outcomes]
