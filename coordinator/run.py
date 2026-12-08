@@ -51,7 +51,7 @@ INVALID_REPO_MESSAGE = "La carpeta del repositorio no existe: {repo}"
 REQUEST_ERROR_MESSAGE = "Pedido inválido: {reason}"
 PRICES_ERROR_MESSAGE = "No se pudo leer la tabla de precios: {detail}"
 START_FAILED_MESSAGE = "No se pudo empezar la corrida: {detail}"
-INTERRUPTED_MESSAGE = "La corrida se interrumpió; el trabajo se cerró como cortado."
+INTERRUPTED_MESSAGE = "La corrida se interrumpió desde la terminal."
 
 
 @dataclass(frozen=True)

@@ -40,13 +40,13 @@ VALUE_LIMIT = 100
 
 KEY_ID = "id"
 KEY_BRANCH = "branch"
-KEY_STAGE = "stage"
+KEY_STAGE = schema_check.PLAN_STAGE
 KEY_NAME = "name"
 KEY_FILES = "files"
 KEY_PATH = "path"
-KEY_TESTS = "tests"
-KEY_TDD = "tdd"
-KEY_CRITICAL = "critical"
+KEY_TESTS = schema_check.PLAN_TESTS
+KEY_TDD = schema_check.PLAN_TDD
+KEY_CRITICAL = schema_check.PLAN_CRITICAL
 KEY_VERIFICATION = "verification"
 KEY_BLOCKERS = "blockers"
 

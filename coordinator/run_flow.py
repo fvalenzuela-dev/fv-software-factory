@@ -38,7 +38,7 @@ REASON_SETUP_FAILED = summary.REASON_SETUP_FAILED
 REASON_FLOW_ERROR = summary.REASON_FLOW_ERROR
 INTERRUPTED = summary.INTERRUPTED
 
-DATE_FORMAT = "%Y%m%d"
+DATE_FORMAT = board.PLAN_DATE_FORMAT
 ERROR_LIMIT = 300
 JOB_START_FAILED_MESSAGE = "No se pudo crear el trabajo con board.py."
 SETUP_FAILED_MESSAGE = "No se pudo preparar el control de la corrida: {detail}"
