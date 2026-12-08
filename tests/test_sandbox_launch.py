@@ -601,3 +601,106 @@ def test_an_unexpected_error_in_the_run_exits_5_and_the_finally_still_runs(tmp_p
     assert code == launch.EXIT_INFRA
     assert runner.has(is_host_fetch) and runner.has(is_backup)
     assert "RuntimeError" in result_json(project)["report"]
+
+
+@pytest.mark.parametrize("run_code,expected", [(4, 4), (7, launch.EXIT_INFRA)])
+def test_the_exit_code_of_the_run_passes_through_or_becomes_5_when_it_is_not_one_of_its_codes(
+    tmp_path, project, run_code, expected
+):
+    runner = LaunchRunner(run_code=run_code)
+
+    code = launch_main(tmp_path, project, runner)
+
+    assert code == expected
+    assert runner.has(is_host_fetch) and runner.has(is_backup)
+
+
+def test_a_failed_bundle_creation_keeps_the_container_and_exits_5(tmp_path, project):
+    runner = LaunchRunner(fail_when=is_bundle_create)
+
+    code = launch_main(tmp_path, project, runner)
+
+    assert code == launch.EXIT_INFRA
+    assert not runner.has(is_bundle_cp)
+    assert not runner.has(is_stop) and not runner.has(is_remove)
+
+
+def test_a_branch_check_that_fails_for_another_reason_is_not_taken_as_a_missing_branch(tmp_path, project):
+    runner = LaunchRunner(fail_when=is_branch_check)
+
+    code = launch_main(tmp_path, project, runner)
+
+    assert code == launch.EXIT_INFRA
+    assert not runner.has(is_stop) and not runner.has(is_remove)
+
+
+def test_a_failed_preparation_step_of_the_coordinator_exits_5_and_still_rescues(tmp_path, project):
+    runner = LaunchRunner(fail_when=is_identity)
+
+    code = launch_main(tmp_path, project, runner)
+
+    assert code == launch.EXIT_INFRA
+    assert not runner.has(is_run_script)
+    assert runner.has(is_backup)
+    assert "falló" in result_json(project)["report"]
+
+
+def test_a_failing_plugin_sha_lookup_leaves_it_null(tmp_path, project):
+    runner = LaunchRunner()
+
+    code = launch_main(tmp_path, project, runner, git=FakeGit(runner, plugin_fails=True))
+
+    assert code == 0
+    assert result_json(project)["plugin_sha"] is None
+
+
+def test_a_repo_that_is_a_file_exits_2_without_docker(tmp_path, capsys):
+    runner = LaunchRunner()
+    file_path = tmp_path / "file.txt"
+    file_path.write_text("x", encoding="utf-8")
+
+    code = launch_main(tmp_path, file_path, runner)
+
+    assert code == launch.EXIT_USAGE
+    assert runner.calls == []
+
+
+def test_an_invalid_image_name_exits_2_without_docker(tmp_path, project, capsys):
+    runner = LaunchRunner()
+
+    code = launch_main(tmp_path, project, runner, extra=["--image", "bad image"])
+
+    assert code == launch.EXIT_USAGE
+    assert runner.calls == []
+    assert "configuración inválida" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("content", [None, "{not json"])
+def test_a_request_file_that_is_missing_or_not_json_exits_2_without_docker(tmp_path, project, capsys, content):
+    runner = LaunchRunner()
+    request_path = tmp_path / "pedido.json"
+    if content is not None:
+        request_path.write_text(content, encoding="utf-8")
+
+    code = launch.main(
+        ["--repo", str(project), "--request", str(request_path)],
+        runner=runner,
+        environ=ENVIRON,
+        now=lambda: FIXED_NOW,
+        clock=lambda: 0.0,
+        git=FakeGit(runner),
+    )
+
+    assert code == launch.EXIT_USAGE
+    assert runner.calls == []
+    assert capsys.readouterr().err
+
+
+def test_a_custom_output_dir_holds_the_run_folder(tmp_path, project):
+    runner = LaunchRunner()
+    output = tmp_path / "salida"
+
+    code = launch_main(tmp_path, project, runner, extra=["--output-dir", str(output)])
+
+    assert code == 0
+    assert (output / RUN_ID / "resultado.json").is_file()
