@@ -385,7 +385,8 @@ def close_denied_calls(conn: Any, session_id: str, agent_id: str, transcript_pat
     ``tool_result`` with ``is_error``. Each open call found there is closed as ``error`` with
     the hook message (redacted and trimmed) and a ``tool_denied`` event is recorded. Open
     calls without an error result stay open. The transcript is read only when the agent
-    has open calls.
+    has open calls. Used by ``Stop``, ``SubagentStop`` and ``SessionEnd`` (through
+    ``sweep_main_transcript``).
 
     Args:
         conn: Open store connection.
@@ -470,24 +471,49 @@ def add_main_usage(conn: Any, session_id: str, transcript_path: str) -> None:
     )
 
 
+def sweep_main_transcript(conn: Any, session_id: str, transcript_path: str) -> None:
+    """Read the main transcript: add the new tokens and close the calls a hook blocked.
+
+    Both steps are idempotent (tokens advance by offset and only ``running`` calls are
+    closed), so ``Stop`` and ``SessionEnd`` can sweep the same transcript. Only the calls
+    of the main agent are closed; sub-agents have their own transcript.
+    """
+    add_main_usage(conn, session_id, transcript_path)
+    close_denied_calls(conn, session_id, traces_store.main_agent_id(session_id), transcript_path)
+
+
 def handle_stop(conn: Any, payload: Payload, root: str) -> None:
     """Record the end of a main-thread turn and read the new tokens of the main transcript."""
     session_id = ensure_session(conn, payload, root)
     if session_id is None:
         return
     transcript_path = text_field(payload, "transcript_path")
-    main_id = traces_store.main_agent_id(session_id)
     if transcript_path:
-        add_main_usage(conn, session_id, transcript_path)
-        close_denied_calls(conn, session_id, main_id, transcript_path)
-    record_event(conn, traces_store.KIND_TURN_END, session_id, main_id)
+        sweep_main_transcript(conn, session_id, transcript_path)
+    record_event(conn, traces_store.KIND_TURN_END, session_id, traces_store.main_agent_id(session_id))
+
+
+def stored_transcript(conn: Any, session_id: str) -> Optional[str]:
+    """Return the transcript path the session already saved, if any."""
+    row = conn.execute(
+        "SELECT transcript_path FROM sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    return row[0] if row and row[0] else None
 
 
 def handle_session_end(conn: Any, payload: Payload, root: str) -> None:
-    """Close the session with its reason."""
+    """Sweep the main transcript, then close the session with its reason.
+
+    In ``claude -p`` sessions ``Stop`` leaves no trace, so the sweep (tokens of the main
+    agent and calls blocked by a hook) also runs here, over the transcript of the payload
+    or, when it has none, the one stored in the session. No ``turn_end`` is recorded.
+    """
     session_id = ensure_session(conn, payload, root)
     if session_id is None:
         return
+    transcript_path = text_field(payload, "transcript_path") or stored_transcript(conn, session_id)
+    if transcript_path:
+        sweep_main_transcript(conn, session_id, transcript_path)
     reason = text_field(payload, "reason")
     traces_store.upsert_session(
         conn, session_id, ended_at=traces_store.utc_now_iso(), end_reason=reason
