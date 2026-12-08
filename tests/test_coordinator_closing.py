@@ -1,5 +1,6 @@
 """Unit tests for ``coordinator/closing.py``: what is published and how (no ``gh``, ``claude`` or network)."""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -9,9 +10,12 @@ import board
 import closing
 import gates
 import git_client
+import pricing
 import process_runner
 import request
 import review_support
+import spending
+import summary
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUEST_FIXTURE = ROOT / "tests" / "fixtures" / "request_valid.json"
@@ -519,3 +523,581 @@ def test_publish_checks_cuts_a_git_error_at_exactly_three_hundred_characters():
     result = checks(git)
 
     assert result.reasons == ("No se pudo leer git: " + "y" * 300 + "…[recortado 700]",)
+
+
+# ---------------------------------------------------------------- close_run
+
+PRICES = ROOT / "tests" / "fixtures" / "prices_valid.json"
+NOT_ACCEPTED = summary.RESULT_NOT_ACCEPTED
+TRACKED = "docs/tareas/campo-telefono.md"
+LOCAL = ".harness/trabajos/campo-telefono/resumen.md"
+COMMIT_MESSAGE = "docs(campo-telefono-E1): resumen de la tarea"
+COMMIT_SHA = "d" * 40
+FULL_JOURNAL = [
+    "phase", "commits", "changed_paths", "commit_file", "snapshot", "changed_paths", "merges", "push", "gh",
+    "close", "totals",
+]
+
+
+def watch(journal, target, *names):
+    """Make each named method of ``target`` write its name in ``journal`` before it runs."""
+    for name in names:
+        original = getattr(target, name)
+
+        def wrapper(*args, _original=original, _name=name, **kwargs):
+            journal.append(_name)
+            return _original(*args, **kwargs)
+
+        setattr(target, name, wrapper)
+
+
+def make_ending(result=board.RESULT_APPROVED, reason=None, detail=(), head=HEAD_SHA):
+    return summary.RunEnding(result, reason, tuple(detail), 1, 0, head, ())
+
+
+class Scene:
+    """A closing with its doubles: git, board, trace, runner and a real ``RunMeter``, all in one journal."""
+
+    def __init__(self, tmp_path, req=None, ending=None, publish=True, base_branch=BASE_BRANCH, digest=DIGEST, **runner):
+        self.root = str(tmp_path)
+        self.request = req or make_request()
+        self.ending = ending or make_ending()
+        self.journal = []
+        self.git = make_git()
+        self.board = review_support.FakeBoard(self.root)
+        self.trace = review_support.FakeTrace()
+        self.runner = review_support.PublishRunner(journal=self.journal, **runner)
+        self.meter = spending.RunMeter(self.request.limits, pricing.load_price_table(str(PRICES)))
+        watch(self.journal, self.git, "commits", "changed_paths", "commit_file", "snapshot", "merges")
+        watch(self.journal, self.board, "close")
+        watch(self.journal, self.trace, "phase", "totals")
+        self.setup = closing.CloseSetup(
+            request=self.request, base_sha=BASE_SHA, base_branch=base_branch, start_config_digest=digest,
+            verification=("pytest",), publish=publish,
+        )
+        self.tools = closing.CloseTools(
+            board=self.board, trace=self.trace, meter=self.meter, root=self.root, runner=self.runner, git=self.git,
+        )
+
+    def close(self):
+        return closing.close_run(self.setup, self.ending, self.tools)
+
+    def gate_results(self):
+        return [(item["name"], item["passed"]) for item in self.trace.gates]
+
+
+@pytest.fixture
+def scene(tmp_path):
+    return lambda **options: Scene(tmp_path, **options)
+
+
+def test_close_run_of_an_accepted_run_publishes_and_opens_the_pull_request(scene):
+    run = scene()
+
+    result = run.close()
+
+    assert run.journal == FULL_JOURNAL
+    assert run.git.calls[0] == ("commits", (run.root, BASE_SHA))
+    assert ("commit_file", (run.root, TRACKED, COMMIT_MESSAGE)) in run.git.calls
+    assert result.ending is run.ending
+    assert result.branch == "feature/campo-telefono"
+    assert result.summary_tracked == TRACKED
+    assert result.summary_local == LOCAL
+    assert result.summary_commit == COMMIT_SHA
+    assert result.pushed is True
+    assert result.pr_url == PR_URL
+    assert result.board_closed is True
+    assert result.problems == ()
+    assert result.spent_usd == run.meter.spent_usd
+    assert result.budget_usd == run.request.limits.budget_usd
+    assert run.board.named("close") == [{"job_id": "campo-telefono", "result": board.RESULT_APPROVED}]
+    assert run.trace.phases == [("closing", None, None)]
+    assert run.trace.totals_calls == [run.meter]
+
+
+def test_close_run_gives_gh_the_summary_that_was_committed(scene):
+    run = scene()
+
+    run.close()
+
+    text = (Path(run.root) / TRACKED).read_text(encoding="utf-8")
+    assert text.startswith("# campo-telefono")
+    assert (Path(run.root) / LOCAL).read_text(encoding="utf-8") == text
+    assert run.runner.named("gh")[0]["stdin"] == text + closing.PR_FOOTER
+
+
+def test_close_run_traces_each_step_as_a_passed_gate(scene):
+    run = scene()
+
+    run.close()
+
+    assert run.gate_results() == [
+        ("summary_commit", True), ("publish_checks", True), ("push", True), ("pull_request", True),
+    ]
+    assert all(item["checked"] for item in run.trace.gates)
+
+
+def test_close_run_publishes_the_commit_of_the_summary_and_not_the_last_reviewed_head(scene):
+    run = scene()
+    run.git.commit_sha = OTHER_SHA
+
+    result = run.close()
+
+    assert result.summary_commit == OTHER_SHA
+    assert result.pushed is True
+    assert result.problems == ()
+
+
+def test_close_run_of_a_direct_request_uses_the_direct_scope(scene):
+    run = scene(req=make_request(path="directo"))
+
+    run.close()
+
+    assert ("commit_file", (run.root, TRACKED, "docs(campo-telefono): resumen de la tarea")) in run.git.calls
+
+
+@pytest.mark.parametrize("reason", [board.REASON_THREE_REJECTIONS, "tope de gasto"])
+def test_close_run_of_a_not_accepted_run_publishes_the_branch_without_a_pull_request(scene, reason):
+    run = scene(ending=make_ending(NOT_ACCEPTED, reason))
+
+    result = run.close()
+
+    assert run.journal == [name for name in FULL_JOURNAL if name != "gh"]
+    assert result.pushed is True
+    assert result.pr_url is None
+    assert result.problems == ()
+    assert run.board.named("close") == [{"job_id": "campo-telefono", "result": board.RESULT_ESCALATED}]
+    assert run.gate_results() == [("summary_commit", True), ("publish_checks", True), ("push", True)]
+
+
+def test_close_run_of_a_stopped_run_only_commits_the_summary(scene):
+    run = scene(ending=make_ending(board.RESULT_STOPPED, "cortada desde fuera"))
+
+    result = run.close()
+
+    assert run.journal == ["phase", "commits", "changed_paths", "commit_file", "close", "totals"]
+    assert result.summary_commit == COMMIT_SHA
+    assert result.pushed is False
+    assert result.pr_url is None
+    assert result.problems == ()
+    assert run.runner.calls == []
+    assert run.board.named("close") == [{"job_id": "campo-telefono", "result": board.RESULT_STOPPED}]
+    assert run.gate_results() == [("summary_commit", True)]
+
+
+@pytest.mark.parametrize("result", [board.RESULT_APPROVED, NOT_ACCEPTED])
+def test_close_run_without_publication_only_commits_and_it_is_not_a_problem(scene, result):
+    run = scene(ending=make_ending(result), publish=False)
+
+    closed = run.close()
+
+    assert run.journal == ["phase", "commits", "changed_paths", "commit_file", "close", "totals"]
+    assert closed.pushed is False
+    assert closed.pr_url is None
+    assert closed.problems == ()
+    assert run.runner.calls == []
+
+
+@pytest.mark.parametrize("digest", [None, "otra"])
+def test_close_run_does_not_push_when_the_checks_fail_and_keeps_the_result(scene, digest):
+    run = scene(digest=digest)
+
+    result = run.close()
+
+    assert run.runner.calls == []
+    assert result.pushed is False
+    assert result.pr_url is None
+    assert result.ending is run.ending
+    assert len(result.problems) == 1
+    assert result.problems[0].startswith("No se publicó la rama: ")
+    assert ("publish_checks", False) in run.gate_results()
+    assert run.board.named("close")[0]["result"] == board.RESULT_APPROVED
+    assert run.trace.totals_calls == [run.meter]
+
+
+def test_close_run_does_not_push_a_forbidden_path_of_the_range(scene):
+    run = scene()
+    run.git.changes = [change(ENV_FILE)]
+
+    result = run.close()
+
+    assert run.runner.calls == []
+    assert any(ENV_FILE in problem for problem in result.problems)
+    assert run.gate_results()[-1] == ("publish_checks", False)
+
+
+def test_close_run_keeps_the_result_when_the_push_fails_and_masks_the_secret(scene):
+    run = scene(push=outcome(returncode=1, stderr="fatal: " + SECRET + "\nrechazado"))
+
+    result = run.close()
+
+    assert run.runner.named("gh") == []
+    assert result.pushed is False
+    assert result.pr_url is None
+    assert result.ending is run.ending
+    assert len(result.problems) == 1
+    assert result.problems[0].startswith("git push falló (código 1")
+    assert SECRET not in result.problems[0]
+    assert "\n" not in result.problems[0]
+    assert run.gate_results()[-1] == ("push", False)
+    assert run.board.named("close")[0]["result"] == board.RESULT_APPROVED
+
+
+@pytest.mark.parametrize(
+    "gh_outcome, message",
+    [
+        (outcome(returncode=1, stderr="boom"), closing.PR_FAILED_MESSAGE.format(code=1, detail="boom")),
+        (outcome(returncode=127), closing.PR_UNAVAILABLE_MESSAGE),
+        (outcome(timed_out=True, returncode=-9), closing.PR_TIMEOUT_MESSAGE),
+    ],
+)
+def test_close_run_keeps_the_result_when_gh_fails(scene, gh_outcome, message):
+    run = scene(gh=gh_outcome)
+
+    result = run.close()
+
+    assert result.pushed is True
+    assert result.pr_url is None
+    assert result.problems == (message,)
+    assert run.gate_results()[-1] == ("pull_request", False)
+    assert run.board.named("close")[0]["result"] == board.RESULT_APPROVED
+    assert run.trace.totals_calls == [run.meter]
+
+
+def test_close_run_pushes_but_opens_no_pull_request_without_a_base_branch(scene):
+    run = scene(base_branch=None)
+
+    result = run.close()
+
+    assert result.pushed is True
+    assert run.runner.named("gh") == []
+    assert result.problems == (closing.NO_BASE_BRANCH_MESSAGE,)
+    assert run.board.named("close")[0]["result"] == board.RESULT_APPROVED
+
+
+def test_close_run_without_a_base_branch_is_fine_when_there_is_no_pull_request_to_open(scene):
+    run = scene(base_branch=None, ending=make_ending(NOT_ACCEPTED, board.REASON_MANUAL_REVIEW))
+
+    result = run.close()
+
+    assert result.pushed is True
+    assert result.problems == ()
+
+
+def test_close_run_keeps_the_local_copy_and_the_last_head_when_the_commit_fails(scene):
+    run = scene()
+    run.git.errors["commit_file"] = git_client.GitError("sin identidad " + SECRET)
+
+    result = run.close()
+
+    assert result.summary_commit is None
+    assert result.summary_tracked == TRACKED
+    assert (Path(run.root) / LOCAL).is_file()
+    assert result.pushed is True
+    assert result.pr_url == PR_URL
+    assert len(result.problems) == 1
+    assert "sin identidad" in result.problems[0]
+    assert SECRET not in result.problems[0]
+    assert run.gate_results()[0] == ("summary_commit", False)
+
+
+def test_close_run_goes_on_when_a_link_stops_the_tracked_summary(scene, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "docs").symlink_to(elsewhere)
+    run = scene()
+
+    result = run.close()
+
+    assert result.summary_tracked is None
+    assert result.summary_local == LOCAL
+    assert (tmp_path / LOCAL).is_file()
+    assert list(elsewhere.iterdir()) == []
+    assert not [call for call in run.git.calls if call[0] == "commit_file"]
+    assert result.summary_commit is None
+    assert result.pushed is True
+    assert len(result.problems) == 1
+    assert "docs/tareas/campo-telefono.md" in result.problems[0]
+    assert run.gate_results() == [("publish_checks", True), ("push", True), ("pull_request", True)]
+
+
+@pytest.mark.parametrize(
+    "method, text",
+    [("commits", summary.COMMITS_UNREADABLE_TEXT), ("changed_paths", summary.FILES_UNREADABLE_TEXT)],
+)
+def test_close_run_writes_the_summary_even_when_git_cannot_be_read(scene, method, text):
+    run = scene()
+    run.git.errors[method] = git_client.GitError("git roto " + SECRET)
+
+    result = run.close()
+
+    written = (Path(run.root) / TRACKED).read_text(encoding="utf-8")
+    assert text in written
+    assert any("git roto" in problem for problem in result.problems)
+    assert SECRET not in "".join(result.problems)
+    assert "close" in run.journal and "totals" in run.journal
+
+
+def test_close_run_reports_a_failed_board_close_and_still_records_the_totals(scene):
+    run = scene()
+    error = review_support.board_error("close")
+    run.board.errors["close"] = error
+
+    result = run.close()
+
+    assert run.trace.board_errors == [error]
+    assert result.board_closed is False
+    assert len(result.problems) == 1
+    assert "fake failure" in result.problems[0]
+    assert run.trace.totals_calls == [run.meter]
+    assert result.pushed is True
+
+
+def test_close_run_does_not_close_a_result_that_the_board_does_not_know(scene):
+    run = scene(ending=make_ending("raro"))
+
+    result = run.close()
+
+    assert run.board.named("close") == []
+    assert result.board_closed is False
+    assert result.problems == (closing.UNKNOWN_RESULT_MESSAGE.format(result="raro"),)
+    assert run.trace.totals_calls == [run.meter]
+    assert result.ending is run.ending
+
+
+def raiser(error):
+    def fail(*args, **kwargs):
+        raise error
+
+    return fail
+
+
+UNEXPECTED_FAILURES = {
+    "push-os": lambda run, monkeypatch: run.runner.errors.update(push=OSError("disco " + SECRET)),
+    "push-runtime": lambda run, monkeypatch: run.runner.errors.update(push=RuntimeError("roto")),
+    "gh-runtime": lambda run, monkeypatch: run.runner.errors.update(gh=RuntimeError("roto")),
+    "phase": lambda run, monkeypatch: setattr(run.trace, "phase", raiser(RuntimeError("fase"))),
+    "gate": lambda run, monkeypatch: setattr(run.trace, "gate", raiser(RuntimeError("gate"))),
+    "commits": lambda run, monkeypatch: setattr(run.git, "commits", raiser(RuntimeError("commits"))),
+    "changed_paths": lambda run, monkeypatch: setattr(run.git, "changed_paths", raiser(RuntimeError("paths"))),
+    "commit_file": lambda run, monkeypatch: setattr(run.git, "commit_file", raiser(ValueError("commit"))),
+    "snapshot": lambda run, monkeypatch: setattr(run.git, "snapshot", raiser(RuntimeError("foto"))),
+    "render": lambda run, monkeypatch: monkeypatch.setattr(summary, "render_summary", raiser(RuntimeError("render"))),
+    "write": lambda run, monkeypatch: monkeypatch.setattr(summary, "write_summary", raiser(RuntimeError("write"))),
+    "close": lambda run, monkeypatch: setattr(run.board, "close", raiser(RuntimeError("cerrar"))),
+    "totals": lambda run, monkeypatch: setattr(run.trace, "totals", raiser(RuntimeError("totales"))),
+}
+
+
+@pytest.mark.parametrize("failure", sorted(UNEXPECTED_FAILURES))
+def test_close_run_never_raises_on_an_unexpected_failure_and_tries_close_and_totals(scene, monkeypatch, failure):
+    run = scene()
+    calls = []
+    UNEXPECTED_FAILURES[failure](run, monkeypatch)
+    original_close = run.board.close
+    original_totals = run.trace.totals
+    run.board.close = lambda *a, **k: (calls.append("close"), original_close(*a, **k))[1]
+    run.trace.totals = lambda meter: (calls.append("totals"), original_totals(meter))[1]
+
+    result = run.close()
+
+    assert isinstance(result, closing.CloseOutcome)
+    assert result.ending is run.ending
+    assert result.problems
+    assert all("\n" not in problem and SECRET not in problem for problem in result.problems)
+    assert "close" in calls and "totals" in calls
+
+
+@pytest.mark.parametrize("target", ["push", "gh", "git"])
+def test_close_run_lets_a_keyboard_interrupt_through(scene, target):
+    run = scene()
+    if target == "git":
+        run.git.commits = raiser(KeyboardInterrupt())
+    else:
+        run.runner.errors[target] = KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        run.close()
+
+
+def test_close_run_lets_a_system_exit_through(scene):
+    run = scene()
+    run.git.commits = raiser(SystemExit(3))
+
+    with pytest.raises(SystemExit):
+        run.close()
+
+
+def test_close_run_gives_the_push_and_gh_the_publish_timeout(scene):
+    run = scene()
+    run.setup = dataclasses.replace(run.setup, publish_timeout_s=77)
+
+    run.close()
+
+    assert [call["timeout_s"] for call in run.runner.calls] == [77, 77]
+
+
+def test_close_run_uses_the_default_publish_timeout(scene):
+    run = scene()
+
+    run.close()
+
+    assert [call["timeout_s"] for call in run.runner.calls] == [closing.PUBLISH_TIMEOUT_S] * 2
+
+
+SAFE_SCENES = {
+    "accepted": {},
+    "not-accepted": {"ending": make_ending(NOT_ACCEPTED, board.REASON_THREE_REJECTIONS)},
+    "stopped": {"ending": make_ending(board.RESULT_STOPPED, "cortada desde fuera")},
+    "push-fails": {"push": outcome(returncode=1, stderr="x")},
+    "gh-fails": {"gh": outcome(returncode=1, stderr="x")},
+    "no-base": {"base_branch": None},
+    "hostile-title": {"req": make_request(title="--force merge --admin --auto")},
+}
+
+
+@pytest.mark.parametrize("name", sorted(SAFE_SCENES))
+def test_every_command_of_the_closing_is_a_safe_list_without_merge_or_force(scene, name):
+    run = scene(**SAFE_SCENES[name])
+
+    run.close()
+
+    for call in run.runner.calls:
+        args = call["args"]
+        assert isinstance(args, list)
+        assert call["env"] is None
+        assert call["cwd"] == run.root
+        assert all(isinstance(token, str) for token in args)
+        for token in args:
+            assert token != "merge"
+            assert not token.startswith(("--force", "--auto", "--admin"))
+    for call in run.runner.named("gh"):
+        assert call["args"][:3] == ["gh", "pr", "create"]
+    assert len(run.runner.named("gh")) <= 1
+
+
+@pytest.mark.parametrize("module", ["closing.py", "git_client.py"])
+def test_the_publishing_code_never_reads_the_token_or_the_environment(module):
+    source = (ROOT / "coordinator" / module).read_text(encoding="utf-8")
+
+    for forbidden in ("GH_TOKEN", "os.environ", "getenv", "shell=True"):
+        assert forbidden not in source
+
+
+# ---------------------------------------------------------------- the types of the closing
+
+
+def make_setup(**overrides):
+    values = dict(
+        request=make_request(), base_sha=BASE_SHA, base_branch="main", start_config_digest=DIGEST, verification=(),
+    )
+    values.update(overrides)
+    return closing.CloseSetup(**values)
+
+
+def test_close_setup_publishes_by_default_with_the_publish_timeout():
+    setup = make_setup()
+
+    assert setup.publish is True
+    assert setup.publish_timeout_s == closing.PUBLISH_TIMEOUT_S
+
+
+def test_the_closing_types_are_frozen():
+    setup = make_setup()
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setup.publish = False
+
+
+def test_close_tools_default_to_the_real_runner_and_git():
+    tools = closing.CloseTools(board=None, trace=None, meter=None, root=REPO)
+
+    assert tools.runner is process_runner.run_process
+    assert tools.git is git_client
+
+
+def test_close_result_by_ending_uses_the_constants_of_the_board_and_the_summary():
+    assert closing.CLOSE_RESULT_BY_ENDING == {
+        board.RESULT_APPROVED: board.RESULT_APPROVED,
+        summary.RESULT_NOT_ACCEPTED: board.RESULT_ESCALATED,
+        board.RESULT_STOPPED: board.RESULT_STOPPED,
+    }
+    assert set(closing.CLOSE_RESULT_BY_ENDING.values()) <= set(board.CLOSE_RESULTS)
+
+
+# ---------------------------------------------------------------- CloseOutcome.report
+
+
+def make_outcome(**overrides):
+    values = dict(
+        ending=make_ending(), branch="feature/campo-telefono", summary_local=LOCAL, summary_tracked=TRACKED,
+        summary_commit=COMMIT_SHA, pushed=True, pr_url=PR_URL, board_closed=True, spent_usd=1.5, budget_usd=5.0,
+        problems=(),
+    )
+    values.update(overrides)
+    return closing.CloseOutcome(**values)
+
+
+def test_report_of_an_accepted_run_lists_the_facts_in_order():
+    lines = make_outcome().report()
+
+    assert lines == [
+        "Resultado: aceptada",
+        "Rama: feature/campo-telefono",
+        "Publicada: sí",
+        "PR: " + PR_URL,
+        "Resumen: " + TRACKED,
+        "Gasto: 1.50 USD de 5.00 USD",
+    ]
+
+
+def test_report_of_a_stopped_run_says_it_was_not_published_and_why():
+    stopped = make_ending(board.RESULT_STOPPED, "cortada desde fuera")
+
+    lines = make_outcome(ending=stopped, pushed=False, pr_url=None).report()
+
+    assert lines[0] == "Resultado: cortada"
+    assert lines[1] == "Motivo: " + summary.REASON_TEXTS["cortada desde fuera"]
+    assert "Publicada: no" in lines
+    assert "PR: sin PR" in lines
+
+
+def test_report_names_the_local_copy_when_the_tracked_summary_was_not_written():
+    lines = make_outcome(summary_tracked=None).report()
+
+    assert "Resumen: " + LOCAL in lines
+
+
+def test_report_says_when_no_summary_was_written():
+    lines = make_outcome(summary_tracked=None, summary_local=None).report()
+
+    assert "Resumen: no se escribió" in lines
+
+
+def test_report_has_one_line_for_each_problem():
+    lines = make_outcome(problems=("uno", "dos")).report()
+
+    assert lines[-2:] == ["Problema: uno", "Problema: dos"]
+    assert sum(line.startswith("Problema: ") for line in lines) == 2
+
+
+def test_report_puts_an_unknown_reason_and_a_hostile_problem_on_one_masked_line():
+    hostile = make_ending(NOT_ACCEPTED, "raro\n## falso " + SECRET)
+
+    lines = make_outcome(ending=hostile, problems=("a\nb " + SECRET,)).report()
+
+    assert all("\n" not in line and SECRET not in line for line in lines)
+    assert lines[1].startswith("Motivo: raro ## falso ")
+    assert lines[-1].startswith("Problema: a b ")
+
+
+def test_report_puts_an_unknown_result_on_one_masked_line():
+    lines = make_outcome(ending=make_ending("x\n" + SECRET)).report()
+
+    assert lines[0].startswith("Resultado: x ")
+    assert SECRET not in lines[0]
+    assert "\n" not in lines[0]
+
+
+def test_report_has_no_reason_line_without_a_reason():
+    assert not [line for line in make_outcome().report() if line.startswith("Motivo")]
