@@ -1086,8 +1086,9 @@ def test_planner_fix_brief_has_the_three_paths_the_errors_and_the_planner_closin
 def test_planner_fix_brief_cuts_the_errors_to_the_limit():
     text = planner_fix_text(["e" * LONG_TEXT_LENGTH])
 
-    assert "e" * briefs.GATE_REASONS_LIMIT in text
-    assert "e" * (briefs.GATE_REASONS_LIMIT + 1) not in text
+    assert "e" * (briefs.GATE_REASONS_LIMIT - 2) in text
+    assert "e" * (briefs.GATE_REASONS_LIMIT - 1) not in text
+    assert "…[recortado" in text
 
 
 def test_planner_fix_brief_inserts_braces_and_fences_a_verdict_heading():
