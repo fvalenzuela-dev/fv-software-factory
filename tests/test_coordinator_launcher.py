@@ -123,16 +123,20 @@ def test_launch_with_an_option_like_resume_fails_without_running_or_charging():
     ]
 
 
-def test_launch_failure_text_is_clean_and_bounded():
+def test_launch_failure_text_is_clean_and_bounded(monkeypatch):
+    hostile = "bad\x00 " * 400
+
+    def reject(*args):
+        raise ValueError(hostile)
+
+    monkeypatch.setattr(claude_command, "claude_args", reject)
     setup = ok_setup()
-    hostile = "-" + "x\x00" * 2000
 
-    result = setup.launcher.launch(NAME, PROMPT, resume=hostile)
+    result = setup.launcher.launch(NAME, PROMPT)
 
-    with pytest.raises(ValueError) as raised:
-        claude_command.claude_args(FULL_NAME, PLUGIN_DIR, BUDGET, AGENT_TIMEOUT, None, hostile)
     assert "\x00" not in result.failure
-    assert result.failure == run_log.clean_text(str(raised.value), 300)
+    assert result.failure == run_log.clean_text(hostile, 300)
+    assert len(result.failure) < len(hostile)
 
 
 def test_launch_with_a_stop_mark_does_not_run():
