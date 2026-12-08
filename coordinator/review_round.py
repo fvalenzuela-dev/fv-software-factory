@@ -54,6 +54,9 @@ class ReviewSetup:
         critical: Whether the plan marks the work as critical.
         with_test_reviewer: Whether the ``test-reviewer`` takes part (never in the direct path).
         coverage_reference: Global coverage before the work, or ``None``.
+
+    Raises:
+        ValueError: If the direct path asks for the ``test-reviewer``, which only the complete path has.
     """
 
     request: request_module.Request
@@ -63,6 +66,11 @@ class ReviewSetup:
     critical: bool
     with_test_reviewer: bool
     coverage_reference: Optional[float]
+
+    def __post_init__(self) -> None:
+        """Refuse a direct-path setup with the ``test-reviewer`` before any round is opened."""
+        if self.request.path == request_module.PATH_DIRECT and self.with_test_reviewer:
+            raise ValueError(briefs.DIRECT_WITH_TEST_REVIEWER_ERROR)
 
     @property
     def stage(self) -> Optional[int]:
@@ -150,8 +158,17 @@ def round_observations(
     return blocking, minor
 
 
-def _attempt(trace: Any, call: Callable[..., Any], *args: Any) -> Tuple[bool, Any]:
-    """Call ``board.py`` through ``call``; trace a failure and return ``(False, None)`` instead of raising."""
+def attempt(trace: Any, call: Callable[..., Any], *args: Any) -> Tuple[bool, Any]:
+    """Call ``board.py`` through ``call``; trace a failure and return ``(False, None)`` instead of raising.
+
+    Args:
+        trace: Writer of the run events (``board_error``).
+        call: The ``BoardClient`` method.
+        *args: Its arguments.
+
+    Returns:
+        ``(True, result)``, or ``(False, None)`` after tracing a ``BoardCallError``.
+    """
     try:
         return True, call(*args)
     except board_client.BoardCallError as error:
@@ -211,7 +228,7 @@ def _save_verdict(
         ``(path, ())`` when written; ``(None, ())`` if ``board.py`` could not give the path;
         ``(None, reasons)`` if the path is outside the folder or the write failed.
     """
-    done, path = _attempt(tools.trace, tools.board.verdict_path, setup.request.id, iteration, name, setup.stage)
+    done, path = attempt(tools.trace, tools.board.verdict_path, setup.request.id, iteration, name, setup.stage)
     if not done:
         return None, ()
     expected = board.verdicts_dir(os.path.realpath(tools.root), setup.request.id)
@@ -225,8 +242,15 @@ def _save_verdict(
     return path, ()
 
 
-def _answer_text(launch: launcher_module.Launch) -> Optional[str]:
-    """Return the final text of a launch, or ``None`` if the agent did not answer."""
+def answer_text(launch: launcher_module.Launch) -> Optional[str]:
+    """Return the final text of a launch, or ``None`` if the agent did not answer.
+
+    Args:
+        launch: What the launcher returned.
+
+    Returns:
+        The text of a run that ended without error and with a result; otherwise ``None``.
+    """
     run = launch.run
     if run is None or run.error is not None or run.result is None:
         return None
@@ -259,7 +283,7 @@ def _register(
     path, failure = _save_verdict(tools, setup, iteration, name, text)
     effective = check.effective
     if path is not None and effective is not None:
-        _attempt(
+        attempt(
             tools.trace, tools.board.verdict, setup.request.id, name, effective.result,
             effective.confidence, path, head_sha, setup.stage,
         )
@@ -286,7 +310,7 @@ def _review_one(
     if launch.run is None:
         not_launched = None if launch.stop is not None else ReviewerAnswer(name, None, None, None)
         return not_launched, (), launch.stop
-    text = _answer_text(launch)
+    text = answer_text(launch)
     touched = _check_repo(tools, setup, before, iteration)
     if touched:
         return ReviewerAnswer(name, text, None, None), touched, launch.stop
@@ -326,13 +350,13 @@ def run_review_round(
         the decision of ``combine`` (``None`` if ``combine`` failed, with ``failure`` set).
 
     Raises:
-        ValueError: If the setup asks for a reviewer the path does not allow.
+        ValueError: If the path of the request and the plan path do not match (see ``briefs``).
     """
     stage = setup.stage
     tools.trace.phase(board.PHASE_REVIEWING, stage, iteration)
-    _attempt(tools.trace, tools.board.review_start, setup.request.id, iteration, setup.base_sha, setup.reviewers(), stage)
+    attempt(tools.trace, tools.board.review_start, setup.request.id, iteration, setup.base_sha, setup.reviewers(), stage)
     if stage is not None:
-        _attempt(tools.trace, tools.board.stage_set, setup.request.id, stage, board.STATUS_REVIEWING)
+        attempt(tools.trace, tools.board.stage_set, setup.request.id, stage, board.STATUS_REVIEWING)
     answers: List[ReviewerAnswer] = []
     for name in setup.reviewers():
         brief = _brief(setup, name, head_sha, diff, implementer_text, suite, red_green, previous, tools.log)
@@ -344,6 +368,6 @@ def run_review_round(
             answers.append(answer)
         if failure or stop is not None:
             return RoundResult(iteration, head_sha, tuple(answers), None, failure, stop)
-    done, decision = _attempt(tools.trace, tools.board.combine, setup.request.id)
+    done, decision = attempt(tools.trace, tools.board.combine, setup.request.id)
     failure = () if done else (COMBINE_FAILED_MESSAGE,)
     return RoundResult(iteration, head_sha, tuple(answers), decision, failure, None)
