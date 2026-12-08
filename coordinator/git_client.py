@@ -351,12 +351,14 @@ def push_args(root: str, branch: str) -> List[str]:
         The argument list for ``process_runner.run_process``.
 
     Raises:
-        GitError: If the branch is protected, empty or malformed.
+        GitError: If the branch is protected, empty, malformed or has no ``feature/`` or ``fix/`` prefix.
     """
     check_branch_name(branch)
     try:
         board.plan_job_id(branch)
     except board.BoardError:
+        raise GitError(PROTECTED_BRANCH_MESSAGE.format(branch=branch))
+    if not branch.startswith(board.BRANCH_PREFIXES):
         raise GitError(PROTECTED_BRANCH_MESSAGE.format(branch=branch))
     refspec = BRANCH_REFSPEC.format(prefix=HEADS_PREFIX, branch=branch)
     return ["git", "-C", root, *board.GIT_HARDENING_ARGS, *PUSH_OPTIONS, REMOTE_NAME, refspec]
@@ -368,7 +370,7 @@ def push_branch(
     """Publish ``branch`` to ``origin``; the only function here that does not use ``board.run_git``.
 
     It runs through ``process_runner.run_process`` (no shell, a new session without terminal, the group is
-    killed on timeout) and inherits the environment: nobody reads ``GH_TOKEN`` here.
+    killed on timeout) and inherits the environment without reading any variable by name.
 
     Args:
         root: Repository root.
