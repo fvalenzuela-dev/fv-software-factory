@@ -18,6 +18,7 @@ import review_round
 import run_control
 import spending
 import summary
+import traces_redact
 import verdicts
 from claude_command import AgentResult
 
@@ -159,7 +160,7 @@ def test_an_approved_run_says_so_and_has_no_section_about_why_not():
     assert headings(text) == OWN_HEADINGS_APPROVED[:5] + ["## Observaciones menores", "## Costo"]
     assert "- Resultado: aceptada" in lines(text)
     assert "## Por qué no se aceptó" not in text
-    assert "- reviewer: `mejorar nombre`" in lines(text)
+    assert "- `reviewer`: `mejorar nombre`" in lines(text)
 
 
 def test_the_header_has_the_facts_of_the_run():
@@ -195,7 +196,7 @@ def test_the_description_is_cut_to_a_thousand_characters():
     text = render(req=make_request(description="d" * 3000))
 
     line = [item for item in lines(text) if item.startswith("- Descripción:")][0]
-    assert line.count("d") == 1000
+    assert line == "- Descripción: `" + "d" * 1000 + traces_redact.TRUNCATION_MARKER.format(count=2000) + "`"
 
 
 def test_commits_files_and_verification_are_listed_one_per_bullet():
@@ -278,7 +279,7 @@ def test_exactly_a_hundred_files_have_no_remainder_line():
 )
 def test_a_not_accepted_run_says_why_in_spanish_with_the_detail_and_the_blocking_observations(reason, phrase):
     end = ending(
-        board.RESULT_NOT_ACCEPTED, reason, detail=("Falló la suite",),
+        review_cycle.RESULT_NOT_ACCEPTED, reason, detail=("Falló la suite",),
         observations=[("reviewer", verdicts.Observation(verdicts.TAG_BLOCKING, "arreglar esto"))],
     )
 
@@ -288,7 +289,7 @@ def test_a_not_accepted_run_says_why_in_spanish_with_the_detail_and_the_blocking
     assert f"- Motivo: {phrase}" in lines(text)
     assert "## Por qué no se aceptó" in lines(text)
     assert "- Detalle: `Falló la suite`" in lines(text)
-    assert "- reviewer: `arreglar esto`" in lines(text)
+    assert "- `reviewer`: `arreglar esto`" in lines(text)
     assert "## Observaciones menores" not in lines(text)
 
 
@@ -300,13 +301,13 @@ def test_a_run_cut_from_outside_says_cut():
 
 
 def test_an_unknown_reason_is_shown_as_inline_code():
-    text = render(ending(board.RESULT_NOT_ACCEPTED, "razón\nrara"))
+    text = render(ending(review_cycle.RESULT_NOT_ACCEPTED, "razón\nrara"))
 
     assert "- Motivo: `razón rara`" in lines(text)
 
 
 def test_not_accepted_without_reason_has_no_reason_line():
-    text = render(ending(board.RESULT_NOT_ACCEPTED, None))
+    text = render(ending(review_cycle.RESULT_NOT_ACCEPTED, None))
 
     assert not [line for line in lines(text) if line.startswith("- Motivo:")]
 
@@ -317,7 +318,7 @@ def test_minor_observations_are_listed_in_an_approved_run_and_blocking_ones_are_
         ("test-reviewer", verdicts.Observation(verdicts.TAG_MINOR, "menor y")),
     ]))
 
-    assert "- test-reviewer: `menor y`" in lines(text)
+    assert "- `test-reviewer`: `menor y`" in lines(text)
     assert "bloqueante x" not in text
 
 
@@ -332,7 +333,7 @@ def test_cost_shows_spent_budget_time_and_agents():
 def test_hostile_text_never_starts_a_heading_or_a_bullet_of_its_own():
     req = make_request(title=HOSTILE, description=HOSTILE, acceptance=[HOSTILE])
     end = ending(
-        board.RESULT_NOT_ACCEPTED, board.REASON_THREE_REJECTIONS, detail=(HOSTILE,),
+        review_cycle.RESULT_NOT_ACCEPTED, board.REASON_THREE_REJECTIONS, detail=(HOSTILE,),
         observations=[(HOSTILE, verdicts.Observation(verdicts.TAG_BLOCKING, HOSTILE)),
                       (HOSTILE, verdicts.Observation(verdicts.TAG_MINOR, HOSTILE))],
     )
@@ -351,7 +352,7 @@ def test_hostile_text_never_starts_a_heading_or_a_bullet_of_its_own():
 
 def test_secrets_in_any_value_are_masked():
     req = make_request(title=f"t {SECRET}")
-    end = ending(board.RESULT_NOT_ACCEPTED, board.REASON_LOW_CONFIDENCE, detail=(SECRET,))
+    end = ending(review_cycle.RESULT_NOT_ACCEPTED, board.REASON_LOW_CONFIDENCE, detail=(SECRET,))
 
     text = render(end, req=req, commits=[commit(SECRET)], changes=[change(SECRET)], verification=(SECRET,))
 
@@ -365,7 +366,7 @@ def test_the_document_never_goes_over_the_limit_and_says_it_was_cut():
 
     assert len(text) <= summary.SUMMARY_LIMIT
     assert lines(text)[-1] == summary.CUT_MESSAGE
-    assert text.count("\n- reviewer: `") > 10
+    assert text.count("\n- `reviewer`: `") > 10
 
 
 def test_a_document_within_the_limit_is_not_cut():
@@ -401,7 +402,7 @@ def test_ending_from_cycle_takes_the_observations_of_the_last_round():
     minor = verdicts.Observation(verdicts.TAG_MINOR, "m")
 
     result = summary.ending_from_cycle(
-        cycle_outcome(board.RESULT_NOT_ACCEPTED, board.REASON_THREE_REJECTIONS, round_with([blocking], [minor]))
+        cycle_outcome(review_cycle.RESULT_NOT_ACCEPTED, board.REASON_THREE_REJECTIONS, round_with([blocking], [minor]))
     )
 
     assert result.observations == (("reviewer", blocking), ("reviewer", minor))
@@ -411,7 +412,7 @@ def test_ending_from_cycle_takes_the_observations_of_the_last_round():
 def test_a_spending_stop_counts_as_not_accepted_and_keeps_its_reason(reason):
     result = summary.ending_from_cycle(cycle_outcome(board.RESULT_STOPPED, reason))
 
-    assert result.result == board.RESULT_NOT_ACCEPTED
+    assert result.result == review_cycle.RESULT_NOT_ACCEPTED
     assert result.reason == reason
 
 
