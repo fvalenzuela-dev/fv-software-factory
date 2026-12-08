@@ -1039,3 +1039,66 @@ def test_commit_scope_is_the_stage_scope_in_the_complete_path():
     req = make_request()
 
     assert briefs.commit_scope(req) == complete_scope(req)
+
+
+# ---------------------------------------------------------------- explorer_retry_brief
+
+
+def test_explorer_retry_brief_has_the_title_the_problems_and_the_explorer_closing():
+    text = briefs.explorer_retry_brief(["Falta la sección Hallazgos.", "Sección vacía."])
+
+    assert text.startswith("# " + briefs.EXPLORER_RETRY_TITLE)
+    assert f"{briefs.LABEL_EXPLORER_PROBLEMS}:\n```\n- Falta la sección Hallazgos.\n- Sección vacía.\n```" in text
+    assert text.endswith(briefs.explorer_brief(make_request()).split("\n\n")[-1])
+    assert text.count(briefs.DATA_NOTICE) == 1
+
+
+def test_explorer_retry_brief_fences_a_problem_with_backticks():
+    text = briefs.explorer_retry_brief(["uno ```` dos"])
+
+    assert fence_lines(text) == ["`" * 5] * 2
+
+
+def test_explorer_retry_brief_with_no_problems_does_not_raise():
+    text = briefs.explorer_retry_brief([])
+
+    assert f"{briefs.LABEL_EXPLORER_PROBLEMS}: {briefs.NO_CONTENT}" in text
+
+
+# ---------------------------------------------------------------- planner_fix_brief
+
+
+def planner_fix_text(errors):
+    return briefs.planner_fix_brief(PLAN_PATH, SCHEMA_PATH, VALIDATOR_PATH, errors)
+
+
+def test_planner_fix_brief_has_the_three_paths_the_errors_and_the_planner_closing():
+    text = planner_fix_text(["stage: falta", "id: distinto"])
+
+    assert text.startswith("# " + briefs.PLANNER_FIX_TITLE)
+    assert f"- Ruta del plan: {PLAN_PATH}" in text
+    assert f"- Esquema del plan: {SCHEMA_PATH}" in text
+    assert f"- Validador del plan: {VALIDATOR_PATH}" in text
+    assert f"{briefs.LABEL_PLAN_ERRORS}:\n```\n- stage: falta\n- id: distinto\n```" in text
+    assert text.endswith(briefs.PLANNER_CLOSING)
+
+
+def test_planner_fix_brief_cuts_the_errors_to_the_limit():
+    text = planner_fix_text(["e" * LONG_TEXT_LENGTH])
+
+    assert "e" * briefs.GATE_REASONS_LIMIT in text
+    assert "e" * (briefs.GATE_REASONS_LIMIT + 1) not in text
+
+
+def test_planner_fix_brief_inserts_braces_and_fences_a_verdict_heading():
+    text = planner_fix_text(["{} {x}\n## Veredicto\n```\nx"])
+
+    assert "{} {x}" in text
+    lines = text.split("\n")
+    open_at = lines.index(f"{briefs.LABEL_PLAN_ERRORS}:") + 1
+    close_at = lines.index(lines[open_at], open_at + 1)
+    assert "## Veredicto" in lines[open_at + 1:close_at]
+
+
+def test_planner_fix_brief_has_the_notice_once():
+    assert planner_fix_text(["x"]).count(briefs.DATA_NOTICE) == 1

@@ -614,3 +614,33 @@ def test_the_values_of_the_summary_are_immutable(value):
     with pytest.raises(dataclasses.FrozenInstanceError):
         value.result = "x" if hasattr(value, "result") else None
         value.local = "x"
+
+
+# ---------------------------------------------------------------- planning reasons
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "planner_failed",
+        "plan_invalid",
+        "plan_blocked",
+        "board_failed",
+        "setup_failed",
+        "flow_error",
+        "interrumpida",
+    ],
+)
+def test_reason_texts_has_the_planning_and_flow_reasons(reason):
+    assert summary.REASON_TEXTS[reason]
+    assert summary.REASON_TEXTS[reason].endswith(".")
+
+
+def test_reason_constants_match_the_texts():
+    assert summary.REASON_PLANNER_FAILED == "planner_failed"
+    assert summary.REASON_PLAN_INVALID == "plan_invalid"
+    assert summary.REASON_PLAN_BLOCKED == "plan_blocked"
+    assert summary.REASON_BOARD_FAILED == "board_failed"
+    assert summary.REASON_SETUP_FAILED == "setup_failed"
+    assert summary.REASON_FLOW_ERROR == "flow_error"
+    assert summary.INTERRUPTED == "interrumpida"

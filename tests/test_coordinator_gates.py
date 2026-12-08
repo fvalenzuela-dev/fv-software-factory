@@ -1203,3 +1203,62 @@ def test_phase_pairs_skips_a_commit_that_does_not_count_before_a_valid_red():
     result = pairs([other, red_commit, green_commit])
 
     assert result == [evidence.PhasePair(red_commit, green_commit, ())]
+
+
+# ---------------------------------------------------------------- plan
+
+
+def plan_gate(errors=(), blockers=(), tdd=True, critical=False, files=("a.py", "b.py")):
+    return gates.check_plan(errors, blockers, tdd, critical, files)
+
+
+def test_plan_gate_with_errors_returns_the_work_with_those_reasons():
+    result = plan_gate(errors=("stage: falta", "id: distinto"), tdd=None, critical=None, files=())
+
+    assert result.name == gates.GATE_PLAN
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == ("stage: falta", "id: distinto")
+    assert result.checked == gates.PLAN_CHECKED
+    assert result.data["errors"] == 2
+
+
+def test_plan_gate_with_blockers_fails_and_keeps_all_of_them_in_the_reason():
+    result = plan_gate(blockers=("falta X", "decide Y"))
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert len(result.reasons) == 1
+    assert "falta X" in result.reasons[0]
+    assert "decide Y" in result.reasons[0]
+    assert result.reasons[0] == gates.PLAN_BLOCKED_MESSAGE.format(blockers=gates.REASON_SEPARATOR.join(["falta X", "decide Y"]))
+    assert result.data["blockers"] == 2
+
+
+def test_plan_gate_with_a_valid_plan_passes_with_figures_and_no_plan_text():
+    result = plan_gate(tdd=True, critical=True)
+
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+    assert result.data == {"errors": 0, "blockers": 0, "tdd": True, "critical": True, "files": 2}
+
+
+def test_plan_gate_data_never_carries_the_text_of_the_plan():
+    result = plan_gate(blockers=("secreto-del-plan",))
+
+    assert "secreto-del-plan" not in repr(result.data)
+
+
+def test_plan_gate_errors_win_over_blockers():
+    result = plan_gate(errors=("mal",), blockers=("falta",))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+@pytest.mark.parametrize("outcome", [gates.OUTCOME_RETURN, gates.OUTCOME_FAIL])
+def test_plan_gate_is_recorded_as_not_passed_when_it_returns_or_fails(outcome):
+    trace = FakeTrace()
+    result = plan_gate(errors=("mal",)) if outcome == gates.OUTCOME_RETURN else plan_gate(blockers=("falta",))
+
+    gates.record_gate(trace, result, None, None)
+
+    assert trace.calls[0]["passed"] is False
+    assert trace.calls[0]["name"] == gates.GATE_PLAN
