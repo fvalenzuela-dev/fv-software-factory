@@ -315,6 +315,18 @@ def test_push_branch_does_not_launch_anything_for_a_protected_branch():
     assert runner.calls == []
 
 
+@pytest.mark.parametrize("token", ["--force", "merge"])
+def test_push_branch_refuses_a_forbidden_token_before_launching_anything(monkeypatch, token):
+    runner = review_support.FakeRunner(push_outcome())
+    monkeypatch.setattr(git_client, "push_args", lambda root, branch: ["git", "push", token, "origin"])
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.push_branch(PUSH_ROOT, PUSH_BRANCH, 120, runner=runner)
+
+    assert token in str(error.value)
+    assert runner.calls == []
+
+
 def test_push_branch_runs_the_command_in_the_repo_with_the_inherited_environment():
     runner = review_support.FakeRunner(push_outcome())
 
