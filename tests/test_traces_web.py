@@ -382,3 +382,22 @@ def test_dashboard_never_reads_the_pause_of_a_job():
     assert page != ""
     assert "job.pause" not in page
     assert ".pause" not in page
+
+
+def test_job_meta_template_carries_the_cost_and_both_views_fill_it_with_the_shared_formatter():
+    text = read_traces()
+    meta = re.search(r'const TEXT_JOB_META = "([^"]*)";', text).group(1)
+
+    assert "{cost}" in meta
+    assert re.search(r"cost: formatUsd\(summary\.cost_usd\)", function_body(text, "renderSummary")) is not None
+    assert re.search(r"cost: formatUsd\(job\.cost_usd\)", text) is not None
+
+
+def test_format_usd_is_shared_and_shows_the_dash_for_a_missing_value():
+    text = read_traces()
+    shared = re.search(r"window\.harnessShared = \{(.*?)\};", text, re.DOTALL).group(1)
+    body = function_body(text, "formatUsd")
+
+    assert re.search(r"\bformatUsd\b", shared) is not None
+    assert "TEXT_NO_VALUE" in body and re.search(r"=== null", body) is not None
+    assert "toLocaleString" in body

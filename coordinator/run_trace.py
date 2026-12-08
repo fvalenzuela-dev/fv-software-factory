@@ -20,8 +20,8 @@ import traces_store
 
 KIND_PHASE = "phase"
 KIND_GATE = "gate"
-KIND_AGENT_RUN = "agent_run"
-KIND_RUN_TOTALS = "run_totals"
+KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
+KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
 KIND_BOARD_ERROR = "board_error"
 
 USAGE_KEYS = {

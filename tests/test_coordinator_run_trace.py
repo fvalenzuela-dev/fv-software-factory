@@ -9,6 +9,7 @@ import time
 import pytest
 
 import agent_runner
+import board
 import board_client
 import pricing
 import request
@@ -28,6 +29,7 @@ ALLOWANCE = spending.Allowance(budget_usd=1.5, timeout_s=300)
 PROMPT_SECRET_MARKER = "PROMPT-NEVER-STORED"
 BAD_TOKENS = ["12", True, -1, float("nan"), 10**400]
 MAX_WAIT_S = 5
+COSTS_KEY = "costs"
 
 
 def make_run(
@@ -345,6 +347,13 @@ def test_coordinator_events_do_not_change_the_timeline_or_the_stats(root):
     conn = traces_store.open_store(str(root))
     try:
         assert traces_query.job_timeline(conn, JOB, now) == timeline_before
-        assert traces_stats.job_stats(conn, JOB, now) == stats_before
+        stats_after = traces_stats.job_stats(conn, JOB, now)
+        assert stats_after.pop(COSTS_KEY)["agents"] != stats_before.pop(COSTS_KEY)["agents"]
+        assert stats_after == stats_before
     finally:
         conn.close()
+
+
+def test_event_kinds_reuse_the_constants_of_board():
+    assert run_trace.KIND_AGENT_RUN is board.TRACE_KIND_AGENT_RUN
+    assert run_trace.KIND_RUN_TOTALS is board.TRACE_KIND_RUN_TOTALS

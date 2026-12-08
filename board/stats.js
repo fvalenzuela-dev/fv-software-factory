@@ -11,7 +11,7 @@
 "use strict";
 
 const {
-  svg, getJson, formatDuration, formatCount, AGENT_TYPE_LABELS, JOB_STATUS_LABELS, TEXT_SHARED,
+  svg, getJson, formatDuration, formatCount, formatUsd, AGENT_TYPE_LABELS, JOB_STATUS_LABELS, TEXT_SHARED,
   EVENT_TAB_SHOWN, API_JOBS, API_JOB_PREFIX, TEXT_NO_TRACES, TEXT_NO_JOBS, TEXT_SHARED_NOTE
 } = window.harnessShared;
 
@@ -37,6 +37,8 @@ const FORMAT_COUNT = "count";
 const FORMAT_PERCENT = "percent";
 const FORMAT_FRACTION = "fraction";
 const FORMAT_DECIMAL = "decimal";
+const FORMAT_USD = "usd";
+const FORMAT_TEXT = "text";
 
 const STAT_LABELS = {
   "job_count": "Trabajos",
@@ -56,7 +58,20 @@ const STAT_LABELS = {
   "calls": "Llamadas",
   "errors": "Con error",
   "error_rate": "Tasa de error",
-  "tool_error_rate": "Tasa de error de las herramientas"
+  "tool_error_rate": "Tasa de error de las herramientas",
+  "cost_usd": "Costo",
+  "remaining_usd": "Presupuesto restante",
+  "elapsed_seconds": "Tiempo de la corrida",
+  "duration_seconds": "Duración",
+  "iteration": "Ronda",
+  "input_tokens": "Tokens de entrada",
+  "output_tokens": "Tokens de salida",
+  "cache_read_tokens": "Caché leída",
+  "cache_write_tokens": "Caché escrita",
+  "avg_job_cost_usd": "Costo promedio por trabajo",
+  "model": "Modelo",
+  "cost_source": "Origen de la cifra",
+  "error": "Motivo del error"
 };
 const STAT_FORMATS = {
   "job_count": FORMAT_COUNT,
@@ -76,7 +91,26 @@ const STAT_FORMATS = {
   "calls": FORMAT_COUNT,
   "errors": FORMAT_COUNT,
   "error_rate": FORMAT_FRACTION,
-  "tool_error_rate": FORMAT_FRACTION
+  "tool_error_rate": FORMAT_FRACTION,
+  "cost_usd": FORMAT_USD,
+  "remaining_usd": FORMAT_USD,
+  "elapsed_seconds": FORMAT_SECONDS,
+  "duration_seconds": FORMAT_SECONDS,
+  "iteration": FORMAT_DECIMAL,
+  "input_tokens": FORMAT_COUNT,
+  "output_tokens": FORMAT_COUNT,
+  "cache_read_tokens": FORMAT_COUNT,
+  "cache_write_tokens": FORMAT_COUNT,
+  "avg_job_cost_usd": FORMAT_USD,
+  "model": FORMAT_TEXT,
+  "cost_source": FORMAT_TEXT,
+  "error": FORMAT_TEXT
+};
+const COST_SOURCE_LABELS = {
+  "reported": "informado por Claude Code",
+  "estimated": "estimado con la tabla de precios",
+  "assumed": "supuesto: el tope entregado",
+  "not_started": "no arrancó"
 };
 
 const TEXT_NO_DATA = "Sin datos";
@@ -103,6 +137,15 @@ const TEXT_NO_STAGE = "Sin etapa";
 const TEXT_NO_STAGE_HISTORIC = "Sin etapa (histórica)";
 const TEXT_SHARED_LABEL = "{agent}, {shared}";
 const TEXT_PERCENT = "{value} %";
+const TEXT_COST_CHART = "Costo por agente";
+const TEXT_COST_TOTAL = "Costo total";
+const TEXT_COST_PARTIAL = "Cifra parcial: la corrida sigue en curso o no llegó a registrar su total.";
+const TEXT_COST_NOTE = "El costo sale de lo que el coordinador cobró a cada agente; con una suscripción es el equivalente a precio de API.";
+const TEXT_COST_ROW = "{n}. {agent}";
+const COST_COLUMNS = [
+  "stage", "iteration", "model", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+  "cost_usd", "cost_source", "duration_seconds", "error"
+];
 
 const statsElements = {
   notice: document.getElementById("stats-notice"),
@@ -130,7 +173,9 @@ const FORMATTERS = {
   [FORMAT_COUNT]: formatCount,
   [FORMAT_PERCENT]: percentText,
   [FORMAT_FRACTION]: (value) => percentText(value * PERCENT),
-  [FORMAT_DECIMAL]: decimalText
+  [FORMAT_DECIMAL]: decimalText,
+  [FORMAT_USD]: formatUsd,
+  [FORMAT_TEXT]: String
 };
 
 /** Formats the value of a statistic by its key; an unmeasured value (null) is "Sin datos", never 0. */
@@ -166,12 +211,12 @@ function buildTable(nameHeader, columns, rows) {
   return table;
 }
 
-/** Builds a two-column table of statistics (label and value) from [key, value] pairs. */
+/** Builds a two-column table of statistics from [key, value, text?] pairs; `text` overrides the label of the key. */
 function buildPairs(pairs) {
   const table = el("table", "stats-table");
-  pairs.forEach(([key, value]) => {
+  pairs.forEach(([key, value, text]) => {
     const line = el("tr");
-    line.appendChild(el("th", "", label(STAT_LABELS, key)));
+    line.appendChild(el("th", "", text || label(STAT_LABELS, key)));
     line.appendChild(el("td", "", valueText(key, value)));
     table.appendChild(line);
   });
@@ -224,7 +269,8 @@ function paintOverall(stats) {
   const pairs = [
     ["job_count", stats.job_count], ["avg_tokens_per_job", stats.avg_tokens_per_job],
     ["avg_rejections_per_stage", stats.avg_rejections_per_stage],
-    ["reviewers", stats.approvals.reviewers]
+    ["reviewers", stats.approvals.reviewers],
+    ["cost_usd", stats.cost_usd, TEXT_COST_TOTAL], ["avg_job_cost_usd", stats.avg_job_cost_usd]
   ];
   const rows = durations.map((item) => ({ name: agentLabel(item.agent_type), values: item }));
   statsElements.overall.replaceChildren(
@@ -243,8 +289,18 @@ function numberedLabel(template, key, value, fallback) {
   return value === null ? fallback : fill(template, { [key]: value });
 }
 
+/** Builds the rows of the cost table: one per agent launch, with its source label in Spanish. */
+function costRows(agents) {
+  return agents.map((item, index) => ({
+    name: fill(TEXT_COST_ROW, { n: index + 1, agent: item.agent === null ? TEXT_NO_DATA : agentLabel(item.agent) }),
+    values: { ...item, cost_source: item.cost_source === null ? null : label(COST_SOURCE_LABELS, item.cost_source) }
+  }));
+}
+
 /** Draws the statistics of the selected job. */
 function paintJob(stats) {
+  const costs = costRows(stats.costs.agents);
+  const partial = stats.costs.total.final ? [] : [el("p", "stats-note", TEXT_COST_PARTIAL)];
   const agentRows = stats.by_agent_type.map((item) => ({ name: agentLabel(item.agent_type), values: item }));
   const stageRows = stats.rejections_by_stage.map((item) => ({
     name: numberedLabel(TEXT_STAGE_ROW, "stage", item.stage, TEXT_NO_STAGE), value: item.rejections
@@ -255,10 +311,16 @@ function paintJob(stats) {
   const toolRows = stats.tools.map((item) => ({ name: item.tool_name, values: item }));
   const summary = [
     ["total_seconds", stats.total_seconds], ["tokens", stats.tokens],
-    ["tool_error_rate", stats.tool_error_rate], ["reviewers", stats.approvals.reviewers]
+    ["tool_error_rate", stats.tool_error_rate], ["reviewers", stats.approvals.reviewers],
+    ["cost_usd", stats.costs.total.cost_usd, TEXT_COST_TOTAL]
   ];
   statsElements.job.replaceChildren(
-    buildBlock(TEXT_SUMMARY_TITLE, [el("p", "stats-note", fill(TEXT_SHARED_NOTE, { shared: TEXT_SHARED })), buildPairs(summary)]),
+    buildBlock(TEXT_SUMMARY_TITLE, [el("p", "stats-note", fill(TEXT_SHARED_NOTE, { shared: TEXT_SHARED })), buildPairs(summary), ...partial]),
+    buildBlock(TEXT_COST_CHART, [
+      el("p", "stats-note", TEXT_COST_NOTE),
+      buildBarChart(TEXT_COST_CHART, costs.map((row) => ({ name: row.name, value: row.values.cost_usd })), "cost_usd"),
+      buildTable(TEXT_AGENT_TYPE, COST_COLUMNS, costs)
+    ]),
     buildBlock(TEXT_TOKENS_CHART, [
       buildBarChart(TEXT_TOKENS_CHART, agentRows.map((row) => ({ name: row.name, value: row.values.tokens })), "tokens"),
       buildTable(TEXT_AGENT_TYPE, ["agents", "seconds", "tokens"], agentRows)

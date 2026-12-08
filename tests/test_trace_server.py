@@ -742,3 +742,25 @@ def test_bind_all_keeps_the_forbidden_host_ahead_of_the_method(all_server):
     status, _, _ = get(all_server, "/api/jobs", method="POST", headers={"Host": "evil.com"})
 
     assert status == FORBIDDEN
+
+
+def test_the_apis_return_the_costs_of_the_job_the_job_list_and_the_overall_stats(project, start_server):
+    seed_traces(project[0])
+    conn = traces_store.open_store(str(project[0]))
+    add_event(
+        conn, "agent_run", 15, JOB, stage=1, iteration=1,
+        detail={"agent": "harness:implementer", "cost_usd": 0.25, "cost_source": "reported", "usage": {"input": 1}},
+    )
+    add_event(conn, "run_totals", 16, JOB, detail={"spent_usd": 0.5, "remaining_usd": 4.5, "elapsed_s": 60})
+    conn.close()
+    seeded_server = start_server()
+    _, _, stats = get_json(seeded_server, "/api/jobs/%s/stats" % JOB)
+    _, _, jobs = get_json(seeded_server, "/api/jobs")
+    _, _, overall = get_json(seeded_server, "/api/stats")
+
+    assert [row["agent"] for row in stats["stats"]["costs"]["agents"]] == ["implementer"]
+    assert stats["stats"]["costs"]["total"]["cost_usd"] == 0.5
+    assert stats["stats"]["costs"]["total"]["final"] is True
+    assert jobs["jobs"][0]["cost_usd"] == 0.5
+    assert overall["stats"]["cost_usd"] == 0.5
+    assert overall["stats"]["avg_job_cost_usd"] == 0.5
