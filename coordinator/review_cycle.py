@@ -250,8 +250,16 @@ def _set_status(tools: CycleTools, review: review_round.ReviewSetup, status: str
         review_round.attempt(tools.round.trace, tools.round.board.stage_set, review.request.id, review.stage, status)
 
 
-def _unusable(launch: launcher_module.Launch) -> Optional[str]:
-    """Return why the launch of the ``implementer`` cannot be used, or ``None`` if it can."""
+def unusable(launch: launcher_module.Launch) -> Optional[str]:
+    """Return why the launch of an agent cannot be used, or ``None`` if it can.
+
+    Args:
+        launch: What the launcher returned for an agent that was not stopped.
+
+    Returns:
+        The failure of the launcher, the error of the run or a note that there is no session; ``None``
+        if the run is healthy and has a session to resume.
+    """
     if launch.failure is not None:
         return launch.failure
     if launch.run.error is not None:
@@ -286,9 +294,9 @@ def _implement(
     )
     if launch.stop is not None:
         raise _Finish(_outcome(state, board.RESULT_STOPPED, launch.stop))
-    unusable = _unusable(launch)
-    if unusable is not None:
-        message = IMPLEMENTER_FAILED_MESSAGE.format(detail=unusable)
+    problem = unusable(launch)
+    if problem is not None:
+        message = IMPLEMENTER_FAILED_MESSAGE.format(detail=problem)
         raise _Finish(_not_accepted(state, REASON_IMPLEMENTER_FAILED, (message,)))
     state.session_id = launch.run.session_id
     try:

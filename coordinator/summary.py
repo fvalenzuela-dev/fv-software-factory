@@ -164,6 +164,13 @@ class SummaryFiles:
     reasons: Tuple[str, ...]
 
 
+def _stopped_result(result: str, reason: Optional[str]) -> str:
+    """Return ``result``, except that a stop because of the spending or time cap is not accepted (D103)."""
+    if result == board.RESULT_STOPPED and reason in SPENDING_STOPS:
+        return RESULT_NOT_ACCEPTED
+    return result
+
+
 def ending_from_cycle(outcome: review_cycle.CycleOutcome) -> RunEnding:
     """Turn the outcome of the review cycle into a ``RunEnding``.
 
@@ -176,17 +183,32 @@ def ending_from_cycle(outcome: review_cycle.CycleOutcome) -> RunEnding:
     Returns:
         The ending, with the observations of the last round (none if no round ran).
     """
-    result = outcome.result
-    if result == board.RESULT_STOPPED and outcome.reason in SPENDING_STOPS:
-        result = RESULT_NOT_ACCEPTED
     observations: Tuple[Tuple[str, verdicts.Observation], ...] = ()
     if outcome.last_round is not None:
         blocking, minor = review_round.round_observations(outcome.last_round)
         observations = tuple(blocking) + tuple(minor)
     return RunEnding(
-        result=result, reason=outcome.reason, detail=tuple(outcome.detail),
-        review_rounds=outcome.review_rounds, returns=outcome.returns, head_sha=outcome.head_sha,
-        observations=observations,
+        result=_stopped_result(outcome.result, outcome.reason), reason=outcome.reason,
+        detail=tuple(outcome.detail), review_rounds=outcome.review_rounds, returns=outcome.returns,
+        head_sha=outcome.head_sha, observations=observations,
+    )
+
+
+def early_ending(result: str, reason: Optional[str], detail: Sequence[str], head_sha: str) -> RunEnding:
+    """Return the ending of a run that stopped before the review cycle (no rounds, returns or observations).
+
+    Args:
+        result: ``not_accepted`` or ``stopped``; a stop for the spending or time cap is not accepted (D103).
+        reason: Why it ended.
+        detail: Reasons in Spanish that explain it.
+        head_sha: Last ``HEAD`` known.
+
+    Returns:
+        The ending.
+    """
+    return RunEnding(
+        result=_stopped_result(result, reason), reason=reason, detail=tuple(detail), review_rounds=0,
+        returns=0, head_sha=head_sha, observations=(),
     )
 
 
