@@ -548,7 +548,7 @@ def test_fetch_bundle_brings_the_branch_without_a_checkout(repo, tmp_path_factor
     assert not (repo / "work.txt").exists()
 
 
-def test_fetch_bundle_rejects_a_truncated_bundle_as_a_rejection(repo, tmp_path_factory):
+def test_fetch_bundle_fails_on_a_truncated_bundle_and_creates_no_branch(repo, tmp_path_factory):
     source = tmp_path_factory.mktemp("source")
     git(source, "clone", "-q", str(repo), ".")
     git(source, "switch", "-q", "-c", BRANCH)
@@ -561,5 +561,5 @@ def test_fetch_bundle_rejects_a_truncated_bundle_as_a_rejection(repo, tmp_path_f
     with pytest.raises(git_client.GitError) as error:
         git_client.fetch_bundle(str(repo), bundle, BRANCH)
 
-    assert error.value.rejected is True
+    assert error.value.rejected is False
     assert git(repo, "branch", "--list", BRANCH) == ""
