@@ -5,6 +5,7 @@ import dataclasses
 import io
 import json
 import os
+import re
 import runpy
 import shutil
 import sys
@@ -800,7 +801,7 @@ def test_the_help_describes_the_command_and_every_option():
         "Punta que debe tener la rama del bundle (40 caracteres hexadecimales).",
         "Abre el PR después del push.",
     ):
-        assert " ".join(expected.split()) in " ".join(text.split())
+        assert re.search(r"(^|\s)" + re.escape(" ".join(expected.split())) + r"(\s|$)", " ".join(text.split()))
 
 
 @pytest.mark.parametrize("missing", ["bundle", "remote-url", "base-sha", "expected-head"])
