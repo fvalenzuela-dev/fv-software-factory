@@ -879,3 +879,16 @@ def test_run_github_turns_a_timeout_into_the_timeout_code(tmp_path: Path):
     output = ctx.run_github(["x"], 1.0, user="root", stdin="y")
 
     assert output.returncode == experiments.COMMAND_TIMEOUT_CODE
+
+
+def test_run_github_without_user_or_stdin_keeps_the_command_of_e9(tmp_path: Path):
+    ctx, runner = make_github_context(tmp_path)
+
+    ctx.run_github(["gh", "--version"], 5.0)
+
+    call = runner.calls[0]
+    assert call.args == ["docker", "exec", "-e", GITHUB_TOKEN, ctx.config.container_name, "gh", "--version"]
+    assert call.stdin is None
+    assert call.timeout == 5.0
+    assert call.env[GITHUB_TOKEN] == GITHUB_VALUE
+    assert CLAUDE_TOKEN not in call.env
