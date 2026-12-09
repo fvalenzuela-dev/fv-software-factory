@@ -473,7 +473,9 @@ def test_the_host_cannot_read_the_tip_of_the_branch_is_a_problem_without_a_docke
 
     assert code == 4
     assert runner.matching(is_publish_script) == []
-    assert len(result_json(project)["publish"]["problems"]) == 1
+    publication = result_json(project)["publish"]
+    assert len(publication["problems"]) == 1
+    assert publication["pushed"] is False and publication["pr_url"] is None
 
 
 # ---------------------------------------------------------------- pure pieces
