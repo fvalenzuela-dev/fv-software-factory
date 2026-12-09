@@ -549,3 +549,98 @@ def test_publish_branch_without_a_plan_launches_nothing_and_is_not_requested(tmp
 
     assert publication == launch.Publication()
     assert runner.matching(is_publish_script) == []
+
+
+# ---------------------------------------------------------------- defaults, limits and notice (characterization)
+
+
+def test_a_publication_that_was_not_requested_has_every_field_empty():
+    publication = launch.Publication()
+
+    assert publication.requested is False
+    assert publication.mode == launch.MODE_NONE
+    assert publication.pushed is False
+    assert publication.pr_url is None
+    assert publication.problems == ()
+    assert publication.failed is False
+
+
+def test_a_requested_publication_without_a_mode_to_run_is_not_a_failure_and_serializes_its_fields():
+    publication = launch.Publication(requested=True)
+
+    assert publication.failed is False
+    assert publication.payload() == {
+        "requested": True, "mode": launch.MODE_NONE, "pushed": False, "pr_url": None, "problems": [],
+    }
+
+
+def test_the_output_of_exactly_the_size_limit_is_read_and_one_more_character_is_not(tmp_path, project):
+    base = json.dumps({"pushed": True, "pr_url": PR_URL, "problems": []})
+    exact = base + " " * (launch.PUBLISH_OUTPUT_LIMIT - len(base))
+    assert len(exact) == launch.PUBLISH_OUTPUT_LIMIT
+
+    accepted = publish_main(tmp_path, project, PublishLaunchRunner(publish_stdout=exact))
+
+    assert accepted == 0
+
+
+def test_the_output_one_character_over_the_size_limit_is_unreadable(tmp_path, project):
+    base = json.dumps({"pushed": True, "pr_url": PR_URL, "problems": []})
+    over = base + " " * (launch.PUBLISH_OUTPUT_LIMIT + 1 - len(base))
+
+    code = publish_main(tmp_path, project, PublishLaunchRunner(publish_stdout=over))
+
+    assert code == 4
+    assert result_json(project)["publish"]["problems"] == [launch.PUBLISH_UNREADABLE_MESSAGE.format(code=0)]
+
+
+@pytest.mark.parametrize("failure", ["interrupt", "timeout", "crash"])
+def test_a_publication_that_did_not_run_to_the_end_says_nothing_was_pushed(tmp_path, project, failure):
+    if failure == "interrupt":
+        runner = PublishLaunchRunner(interrupt_when=is_publish_script)
+    elif failure == "timeout":
+        runner = PublishLaunchRunner(raise_when=lambda args, stdin: is_publish_script(args))
+    else:
+        runner = PublishLaunchRunner(crash_when=is_publish_script)
+
+    publish_main(tmp_path, project, runner)
+
+    publication = result_json(project)["publish"]
+    assert publication["pushed"] is False and publication["pr_url"] is None and publication["requested"] is True
+    assert publication["mode"] == launch.MODE_PULL_REQUEST
+
+
+def test_the_request_goes_to_publish_py_without_escaping_non_ascii_text(tmp_path, project):
+    data = {**factory_experiments.DIRECT_REQUEST, "title": "Agregar el ñandú"}
+    runner = PublishLaunchRunner()
+    with_origin(project)
+
+    launch_main(tmp_path, project, runner, data=data, git=PublishGit(runner), extra=["--publish"])
+
+    stdin = runner.matching(is_publish_script)[0].stdin
+    assert "Agregar el ñandú" in stdin and "\\u00f1" not in stdin
+
+
+def test_the_notice_of_a_run_that_is_not_published_says_so_without_a_push_hint(tmp_path, project, capsys):
+    runner = PublishLaunchRunner(run_code=3)
+
+    publish_main(tmp_path, project, runner)
+
+    output = capsys.readouterr().out
+    assert launch.PUBLISHED_LINE.format(answer=launch.ANSWER_NO) in output
+    assert launch.NOT_PUBLISHED_LINE in output
+    assert launch.PUSH_HINT_LINE.format(branch=BRANCH) not in output
+
+
+def test_the_notice_of_a_pushed_branch_without_pull_request_does_not_ask_for_a_manual_push(tmp_path, project, capsys):
+    runner = PublishLaunchRunner(
+        publish_stdout=json.dumps({"pushed": True, "pr_url": None, "problems": ["gh falló"]}), publish_code=1
+    )
+
+    publish_main(tmp_path, project, runner)
+
+    output = capsys.readouterr().out
+    assert launch.PUBLISHED_LINE.format(answer=launch.ANSWER_YES) in output
+    assert launch.NOT_PUBLISHED_LINE not in output
+    assert launch.PUSH_HINT_LINE.format(branch=BRANCH) not in output
+    assert "error: gh falló" in output
