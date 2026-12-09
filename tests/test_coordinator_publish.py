@@ -460,7 +460,7 @@ def test_publish_turns_a_git_error_with_a_token_into_a_masked_one_line_problem(t
     assert report.pushed is False
     assert len(report.problems) == 1
     assert FAKE_TOKEN not in report.problems[0] and "\n" not in report.problems[0]
-    assert report.problems[0].startswith(publish.STEP_PREPARE_FAILED_MESSAGE.split("{")[0])
+    assert report.problems[0].startswith(closing.STEP_FAILED_MESSAGE.format(step=publish.STEP_PREPARE, error=""))
     assert scene.runner.calls == []
 
 
