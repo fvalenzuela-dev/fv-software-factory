@@ -352,18 +352,27 @@ class Context:
         )
         return self.runner(args, stdin, timeout, self.claude_env())
 
-    def run_github(self, command: Sequence[str], timeout: Optional[float]) -> CommandOutput:
+    def run_github(
+        self, command: Sequence[str], timeout: Optional[float], user: Optional[str] = None, stdin: Optional[str] = None
+    ) -> CommandOutput:
         """Run a command inside the container that receives only ``GH_TOKEN``, by name.
+
+        The one place that builds a ``docker exec`` with ``GH_TOKEN``: the value travels only in the
+        environment of the call. With ``stdin`` the standard input stays open (``-i``) for the text.
 
         Args:
             command: Command and arguments to run inside the container.
             timeout: Seconds to wait.
+            user: Optional user for ``docker exec -u`` (the publication step runs as ``root``).
+            stdin: Text for the standard input, or ``None``.
 
         Returns:
             The output, or ``COMMAND_TIMEOUT_CODE`` if it timed out.
         """
-        args = docker_command.exec_args(self.config, command, secret_names=(GITHUB_TOKEN_NAME,))
-        return self.run_guarded(args, None, timeout, self.github_env())
+        args = docker_command.exec_args(
+            self.config, command, user=user, secret_names=(GITHUB_TOKEN_NAME,), interactive=stdin is not None
+        )
+        return self.run_guarded(args, stdin, timeout, self.github_env())
 
     def mask(self, text: str) -> str:
         """Mask token values and known secret shapes, and trim the text.
