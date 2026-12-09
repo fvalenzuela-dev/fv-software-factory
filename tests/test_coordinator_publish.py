@@ -1,10 +1,13 @@
 """Unit tests for ``coordinator/publish.py``: the publication step that runs with ``GH_TOKEN`` (no git push, ``gh`` or network)."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
+import runpy
 import shutil
+import sys
 import tempfile
 import types
 from pathlib import Path
@@ -718,3 +721,214 @@ def test_factory_uid_is_the_uid_of_the_factory_user(monkeypatch):
 
     assert publish.factory_uid() == 4321
     assert asked == ["factory"]
+
+
+# ---------------------------------------------------------------- texts, defaults and boundaries (characterization)
+
+
+def test_temporary_folder_yields_an_existing_prefixed_folder_and_removes_it_even_if_already_gone():
+    with publish.temporary_folder() as folder:
+        assert os.path.isdir(folder)
+        assert os.path.basename(folder).startswith("factory-publish-")
+        shutil.rmtree(folder)
+
+    assert not os.path.exists(folder)
+
+
+def test_temporary_folder_removes_the_folder_when_the_block_raises():
+    with pytest.raises(RuntimeError):
+        with publish.temporary_folder() as folder:
+            (Path(folder) / "file").write_text("x", encoding="utf-8")
+            raise RuntimeError("boom")
+
+    assert not os.path.exists(folder)
+
+
+def test_the_default_tools_are_the_real_ones():
+    tools = publish.PublishTools()
+
+    assert tools.git is git_client
+    assert tools.run_git is board.run_git
+    assert tools.runner is process_runner.run_process
+    assert tools.environ is os.environ
+    assert tools.factory_uid is publish.factory_uid
+    assert tools.temp_folder is publish.temporary_folder
+
+
+@pytest.mark.parametrize("name", ["PublishInputs", "PublishTools", "PublishReport"])
+def test_the_value_objects_are_frozen(name, scene):
+    objects = {"PublishInputs": scene.inputs, "PublishTools": scene.tools(), "PublishReport": publish.PublishReport(True, None, ())}
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(objects[name], "bundle" if name == "PublishInputs" else "pushed" if name == "PublishReport" else "git", None)
+
+
+def test_the_bundle_is_opened_without_following_links_and_without_blocking():
+    assert publish.BUNDLE_OPEN_FLAGS == os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def test_copy_bundle_never_overwrites_an_existing_destination(tmp_path):
+    source = tmp_path / "source.bundle"
+    source.write_bytes(b"new")
+    destination = tmp_path / "copy.bundle"
+    destination.write_bytes(b"old")
+
+    with pytest.raises(FileExistsError):
+        publish.copy_bundle(str(source), str(destination), os.getuid())
+
+    assert destination.read_bytes() == b"old"
+
+
+def test_the_bundle_copy_and_the_repo_live_in_the_temporary_folder(scene):
+    scene.run()
+
+    folder = scene.folders[0]
+    fetch = next(args for args in scene.run_git.arguments() if "fetch" in args)
+    assert os.path.join(folder, "rama.bundle") in fetch
+    assert {root for root, _ in scene.run_git.calls} == {os.path.join(folder, "repo")}
+
+
+def test_the_help_describes_the_command_and_every_option():
+    text = publish.build_parser().format_help()
+
+    for expected in (
+        "Publica la rama de trabajo desde un repositorio nuevo armado con el bundle (paso aparte, con GH_TOKEN).",
+        "Bundle de la rama dentro del contenedor.",
+        "URL del origin (solo GitHub): se normaliza a https://github.com/<dueño>/<repo>.git.",
+        "Commit del que partió la corrida (40 caracteres hexadecimales).",
+        "Rama contra la que se abre el PR (vacía: se publica sin PR).",
+        "Punta que debe tener la rama del bundle (40 caracteres hexadecimales).",
+        "Abre el PR después del push.",
+    ):
+        assert " ".join(expected.split()) in " ".join(text.split())
+
+
+@pytest.mark.parametrize("missing", ["bundle", "remote-url", "base-sha", "expected-head"])
+def test_every_required_option_is_required(monkeypatch, missing):
+    monkeypatch.setattr(publish, "publish", FakePublish(None))
+
+    with pytest.raises(SystemExit) as error:
+        publish.main(arguments(**{missing: None}), stdin=io.StringIO(request_text()), environ={})
+
+    assert error.value.code == 2
+
+
+def test_the_base_branch_is_optional_and_empty_by_default(monkeypatch, capsys):
+    _, _, fake = run_main(monkeypatch, capsys, arguments(**{"base-branch": None}), request_text())
+
+    assert fake.inputs.base_branch is None
+
+
+def run_main_for_error(monkeypatch, capsys, argv, text):
+    _, captured, _ = run_main(monkeypatch, capsys, argv, text)
+    return captured.err.strip()
+
+
+def test_main_says_which_option_has_a_bad_sha(monkeypatch, capsys):
+    base = run_main_for_error(monkeypatch, capsys, arguments(**{"base-sha": "xyz"}), request_text())
+    head = run_main_for_error(monkeypatch, capsys, arguments(**{"expected-head": "xyz"}), request_text())
+
+    assert base == "--base-sha debe tener 40 caracteres hexadecimales en minúscula"
+    assert head == "--expected-head debe tener 40 caracteres hexadecimales en minúscula"
+
+
+def test_main_error_texts_are_the_expected_ones(monkeypatch, capsys):
+    remote = run_main_for_error(monkeypatch, capsys, arguments(**{"remote-url": "https://gitlab.com/o/r"}), request_text())
+    bundle = run_main_for_error(monkeypatch, capsys, arguments(bundle=""), request_text())
+    large = run_main_for_error(monkeypatch, capsys, arguments(), " " * (publish.MAX_REQUEST_CHARS + 1))
+    base = run_main_for_error(monkeypatch, capsys, arguments(**{"base-branch": "a..b"}), request_text())
+    broken = run_main_for_error(monkeypatch, capsys, arguments(), "{")
+    invalid = run_main_for_error(monkeypatch, capsys, arguments(), "[]")
+
+    assert remote == (
+        "la URL del remoto no es de GitHub: use https://github.com/<dueño>/<repo>, git@github.com:<dueño>/<repo> "
+        "o ssh://git@github.com/<dueño>/<repo>, sin credenciales"
+    )
+    assert bundle == "--bundle no puede estar vacío"
+    assert large == "el pedido por stdin supera 100000 caracteres"
+    assert base.startswith("--base-branch inválida: ")
+    assert broken.startswith("el pedido por stdin no es JSON válido: ")
+    assert invalid.startswith("pedido inválido: ")
+
+
+def test_main_accepts_a_request_of_exactly_the_size_limit_and_refuses_one_more_character(monkeypatch, capsys):
+    exact = request_text().rstrip("\n")
+    padded = exact + " " * (publish.MAX_REQUEST_CHARS - len(exact))
+    assert len(padded) == publish.MAX_REQUEST_CHARS
+
+    accepted, _, _ = run_main(monkeypatch, capsys, arguments(), padded)
+    refused, _, _ = run_main(monkeypatch, capsys, arguments(), padded + " ")
+
+    assert (accepted, refused) == (0, 2)
+
+
+def test_main_hands_the_real_environment_to_the_tools_unless_one_is_given(monkeypatch):
+    seen = []
+    monkeypatch.setattr(publish, "publish", lambda inputs, tools: seen.append(tools) or publish.PublishReport(True, None, ()))
+    given = {"A": "1"}
+
+    publish.main(arguments(), stdin=io.StringIO(request_text()), environ=None)
+    publish.main(arguments(), stdin=io.StringIO(request_text()), environ=given)
+
+    assert seen[0].environ is os.environ
+    assert seen[1].environ is given
+
+
+def test_main_prints_non_ascii_problems_as_they_are(monkeypatch, capsys):
+    report = publish.PublishReport(False, None, ("falló la publicación",))
+
+    _, captured, _ = run_main(monkeypatch, capsys, arguments(), request_text(), report)
+
+    assert "falló la publicación" in captured.out
+
+
+def test_running_the_file_as_a_script_exits_with_the_code_of_main(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["publish.py", "--bundle=x"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(publish.__file__, run_name="__main__")
+
+    assert error.value.code == 2
+
+
+def test_the_problem_of_each_failed_step_names_the_step(tmp_path, monkeypatch):
+    prepare = Scene(tmp_path, fail_on="symbolic-ref").run().problems[0]
+    scene = Scene(tmp_path)
+    scene.git.fail_snapshot_at = 0
+    snapshot = scene.run().problems[0]
+    tip = Scene(tmp_path, fail_on="--verify").run().problems[0]
+    monkeypatch.setattr(closing, "publish_checks", lambda *args: 1 / 0)
+    checks = Scene(tmp_path).run().problems[0]
+    monkeypatch.undo()
+    monkeypatch.setattr(git_client, "push_branch", lambda *args: 1 / 0)
+    push = Scene(tmp_path).run().problems[0]
+    monkeypatch.undo()
+    monkeypatch.setattr(closing, "open_pull_request", lambda *args: 1 / 0)
+    pull_request = Scene(tmp_path).run().problems[0]
+
+    assert prepare.startswith("Falló la preparación del repositorio de publicación: ")
+    assert snapshot.startswith("Falló la foto del repositorio de publicación: ")
+    assert tip.startswith("Falló la lectura de la punta de la rama: ")
+    assert checks.startswith("Falló la compuerta de publicación: ")
+    assert push.startswith("Falló el push de la rama: ")
+    assert pull_request.startswith("Falló la apertura del PR: ")
+
+
+def test_the_texts_of_the_bundle_checks_and_the_tip_are_the_expected_ones(tmp_path):
+    source = tmp_path / "source.bundle"
+    source.write_bytes(b"x")
+    with pytest.raises(publish.PublishError) as owner:
+        publish.copy_bundle(str(source), str(tmp_path / "copy"), os.getuid() + 1)
+    with pytest.raises(publish.PublishError) as missing:
+        publish.copy_bundle(str(tmp_path / "none"), str(tmp_path / "copy"), os.getuid())
+    tip = Scene(tmp_path, tip=OTHER_SHA).run().problems[0]
+    no_summary_body = Scene(tmp_path, summary_text=None)
+    no_summary_body.run()
+
+    assert str(owner.value) == f"el bundle {source} no es del usuario de la fábrica"
+    assert str(missing.value) == f"no se pudo abrir el bundle {tmp_path / 'none'}: No such file or directory"
+    assert tip == f"La punta de la rama en el bundle es {OTHER_SHA[:7]} y se esperaba {HEAD_SHA[:7]}."
+    assert no_summary_body.runner.named("gh")[0]["stdin"].startswith(
+        "La rama no trae el resumen de la tarea (docs/tareas); revise sus commits."
+    )
