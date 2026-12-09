@@ -8,7 +8,14 @@ prepares the container with the machinery of ``experiments``, starts the live vi
 only on ``127.0.0.1``), runs ``coordinator/run.py`` with ``--no-publish`` through
 ``factory_experiments.run_coordinator``, brings the work branch back to the host repo as a git
 bundle (verified, fetched without checkout), rescues ``traces.db`` and completes ``resultado.json``.
-Nothing is published: no push, no pull request, no ``GH_TOKEN``.
+Without ``--publish`` nothing is published: no push, no pull request, no ``GH_TOKEN``.
+
+With ``--publish`` (it needs ``GH_TOKEN`` exported, an ``origin`` of GitHub and a branch checked out on the host,
+all checked before Docker) the closing runs one more step between the branch and the rescue: ``coordinator/publish.py``
+inside the container, as ``root``, in its own ``docker exec`` (``Context.run_github``). ``GH_TOKEN`` travels, by name,
+only in that call, never in the one of ``run.py``. What is published depends on the ending (``publish_mode``): an
+accepted run (``0`` or ``4``) pushes and opens the pull request, a not accepted one (``1``) only pushes, a cut or
+unfinished one nothing. ``rescatar`` never publishes.
 
 Once the container started, the closing always runs (``finally``): a normal end, an error, a host
 timeout or a ``Ctrl-C``. After a cut the launcher first runs ``coordinator/stop.py`` inside (no
@@ -22,7 +29,8 @@ a container where agents ran, so it is never trusted (``bundle verify``, ``trans
 that stayed alive (or stopped) after a failure or a dead host; it needs no token and runs no agent.
 
 Exit codes: ``0`` to ``4`` are the ones of ``run.py``; ``2`` is also a usage error before Docker;
-``3`` is also a host timeout or ``Ctrl-C``; ``5`` is an infrastructure failure.
+``3`` is also a host timeout or ``Ctrl-C``; ``4`` is also an accepted run whose publication failed;
+``5`` is an infrastructure failure.
 """
 
 import argparse
@@ -44,11 +52,15 @@ for _folder in (SANDBOX_DIR, ROOT_DIR / "board", ROOT_DIR / "coordinator", ROOT_
         sys.path.insert(0, str(_folder))
 
 import board  # noqa: E402
+import closing  # noqa: E402
 import docker_command  # noqa: E402
 import experiments  # noqa: E402
 import factory_experiments  # noqa: E402
+import git_client  # noqa: E402
 import infra_experiments  # noqa: E402
+import publish as publish_module  # noqa: E402
 import rescue  # noqa: E402
+import run_flow  # noqa: E402
 import request as request_module  # noqa: E402
 import run_control  # noqa: E402
 import run_log  # noqa: E402
@@ -60,9 +72,9 @@ import traces_store  # noqa: E402
 GitRunner = Callable[[str, List[str]], str]
 
 EXIT_USAGE = experiments.USAGE_ERROR_CODE
-EXIT_STOPPED = 3
+EXIT_STOPPED = run_flow.EXIT_STOPPED
 EXIT_INFRA = 5
-MAX_RUN_EXIT_CODE = 4
+MAX_RUN_EXIT_CODE = run_flow.EXIT_PROBLEMS
 RESCUE_COMMAND = "rescatar"
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
 RESULT_FILE_NAME = "resultado.json"
@@ -74,8 +86,6 @@ BUNDLE_FILE_NAME = "rama.bundle"
 BUNDLE_DIR = "/tmp/rescue"
 BUNDLE_CONTAINER_PATH = f"{BUNDLE_DIR}/{BUNDLE_FILE_NAME}"
 BRANCH_REF_TEMPLATE = "refs/heads/{branch}"
-REFSPEC_TEMPLATE = "{ref}:{ref}"
-FSCK_OPTION = "transfer.fsckObjects=true"
 BRANCH_ABSENT_CODE = 1
 STOPPED_BY_TIMEOUT = "timeout"
 STOPPED_BY_INTERRUPT = "interrupt"
@@ -95,6 +105,25 @@ STOP_WAIT_CAP_S = 120.0
 PIDS_PRESENT_CODE = 0
 PIDS_GONE_CODE = 1
 REPORT_LIMIT = 300
+EXIT_PUBLISH_PROBLEM = run_flow.EXIT_PROBLEMS
+MODE_NONE = "none"
+MODE_PUSH = "push"
+MODE_PULL_REQUEST = "pull_request"
+ACCEPTED_RUN_CODES = (run_flow.EXIT_OK, run_flow.EXIT_PROBLEMS)
+NOT_ACCEPTED_RUN_CODE = run_flow.EXIT_NOT_ACCEPTED
+PUBLISH_SCRIPT = f"{docker_command.PLUGIN_MOUNT_POINT}/coordinator/publish.py"
+PUBLISH_USER = "root"
+PUBLISH_HOST_MARGIN_S = 60.0
+PUBLISH_HOST_TIMEOUT_S = 2 * closing.PUBLISH_TIMEOUT_S + PUBLISH_HOST_MARGIN_S
+PUBLISH_OUTPUT_LIMIT = 20_000
+MAX_PUBLISH_PROBLEMS = 20
+PULL_REQUEST_FLAG = "--pull-request"
+ORIGIN_ARGS = ["remote", "get-url", git_client.REMOTE_NAME]
+BASE_BRANCH_ARGS = ["symbolic-ref", "--short", "HEAD"]
+BASE_SHA_ARGS = ["rev-parse", "HEAD"]
+TIP_ARGS_TEMPLATE = ["rev-parse", "--verify", BRANCH_REF_TEMPLATE]
+ANSWER_YES = "sí"
+ANSWER_NO = "no"
 VIEWER_UP = "up"
 VIEWER_FAILED = "failed"
 VIEWER_OFF = "off"
@@ -124,8 +153,11 @@ MISSING_TOKEN_MESSAGE = (
 INVALID_REQUEST_MESSAGE = "pedido inválido ({path}): {reason}"
 INVALID_CONFIG_MESSAGE = "configuración inválida: {detail}"
 ERROR_MESSAGE = "error: {detail}"
-BUNDLE_NOT_REGULAR_MESSAGE = "el bundle {path} no es un archivo regular"
-BUNDLE_REJECTED_MESSAGE = "el bundle no pasó la verificación o el fetch: {detail}"
+NO_ORIGIN_MESSAGE = "el repo no tiene un remoto origin; --publish lo necesita para publicar"
+DETACHED_HEAD_MESSAGE = "el repo está en HEAD separado; --publish necesita una rama actual contra la que abrir el PR"
+PUBLISH_UNREADABLE_MESSAGE = "la publicación no entregó un resultado legible (código {code})"
+PUBLISH_TIMEOUT_MESSAGE = "se agotó el tiempo de la publicación; la rama ya está en el repo local"
+PUBLISH_INTERRUPTED_MESSAGE = "la publicación se interrumpió desde la terminal; la rama ya está en el repo local"
 PREPARATION_KEPT_MESSAGE = "El contenedor {container} quedó vivo para inspeccionarlo (docker rm -f {container} lo elimina)."
 ERROR_DETAIL_TEMPLATE = "{kind}: {detail}"
 STEP_REPORT = "el paso '{step}' falló con el código {code}"
@@ -158,6 +190,10 @@ RESULT_TEXTS = {
 RESULT_LINE = "Resultado: {text}"
 RESCUE_RESULT_TEXTS = {0: "corrida rescatada", EXIT_INFRA: "el rescate falló"}
 RESCUE_RESULT_LINE = "Rescate: {text}"
+PUBLISHED_LINE = "Publicada: {answer}"
+PR_LINE = "PR: {url}"
+NOT_PUBLISHED_LINE = "No se publicó: la corrida no terminó con un resultado que se publique o la rama no volvió."
+PUSH_HINT_LINE = "Para publicarla a mano, desde el repo local: git push origin {branch}"
 BRANCH_HOME_LINE = "Rama traída al repo local (sin checkout): {branch}"
 BRANCH_MISSING_LINE = "La corrida no creó la rama {branch}."
 BRANCH_STUCK_LINE = (
@@ -221,6 +257,59 @@ class StopInfo:
 
 
 @dataclass(frozen=True)
+class Publication:
+    """What the publication step did.
+
+    Attributes:
+        requested: Whether ``--publish`` was given.
+        mode: ``none``, ``push`` or ``pull_request`` (``publish_mode``).
+        pushed: Whether the branch was pushed.
+        pr_url: URL of the pull request, or ``None``.
+        problems: Why something that was asked for was not done (masked, one line each).
+    """
+
+    requested: bool = False
+    mode: str = MODE_NONE
+    pushed: bool = False
+    pr_url: Optional[str] = None
+    problems: Tuple[str, ...] = ()
+
+    @property
+    def failed(self) -> bool:
+        """Whether a publication was due and did not complete (the push, or the PR of a ``pull_request`` mode)."""
+        if self.mode == MODE_NONE:
+            return False
+        return not self.pushed or (self.mode == MODE_PULL_REQUEST and self.pr_url is None)
+
+    def payload(self) -> Dict[str, Any]:
+        """Return the ``publish`` block of ``resultado.json`` (the problems are already masked)."""
+        if not self.requested:
+            return {"requested": False}
+        return {
+            "requested": True,
+            "mode": self.mode,
+            "pushed": self.pushed,
+            "pr_url": self.pr_url,
+            "problems": list(self.problems),
+        }
+
+
+@dataclass(frozen=True)
+class PublishPlan:
+    """What the host read before Docker to publish later (never taken from files of the container).
+
+    Attributes:
+        base_sha: ``HEAD`` of the host repo when the run was launched.
+        base_branch: Branch checked out on the host: the target of the pull request.
+        remote_url: Normalized URL of ``origin``.
+    """
+
+    base_sha: str
+    base_branch: str
+    remote_url: str
+
+
+@dataclass(frozen=True)
 class Finish:
     """The three parts of the closing.
 
@@ -228,11 +317,13 @@ class Finish:
         stop: The ordered stop.
         home: What happened to the branch.
         rescued: Result of the rescue.
+        publication: What the publication step did (not requested unless ``--publish``).
     """
 
     stop: StopInfo
     home: BranchHome
     rescued: rescue.RescueResult
+    publication: Publication = Publication()
 
     @property
     def container_closed(self) -> bool:
@@ -272,6 +363,7 @@ class RunRecord:
         job_id: ``id`` of the request.
         branch: Work branch of the request.
         base: Fixed part of ``resultado.json``.
+        publish: What to publish after the run, or ``None`` without ``--publish``.
     """
 
     ctx: experiments.Context
@@ -281,6 +373,7 @@ class RunRecord:
     job_id: str
     branch: str
     base: Dict[str, Any]
+    publish: Optional[PublishPlan] = None
 
     @property
     def container(self) -> str:
@@ -342,30 +435,22 @@ def describe_error(ctx: experiments.Context, error: BaseException) -> str:
 def import_bundle(root: str, bundle: Path, branch: str, git: GitRunner = board.run_git) -> None:
     """Verify a bundle that came from the container and fetch its branch without checkout.
 
-    The branch must not exist in ``root``: the refspec is explicit and nothing is checked out, so
-    neither the current branch nor the working tree change.
+    A thin wrapper of ``git_client.fetch_bundle``, the only importer of bundles.
 
     Args:
         root: Host repository.
         bundle: Bundle file brought from the container (not trusted).
         branch: Work branch contained in the bundle.
-        git: Runs ``git -C <root> <args>`` and returns its output; defaults to ``board.run_git``
-            (no shell, no hooks, no fsmonitor).
+        git: Runs ``git -C <root> <args>`` and returns its output; defaults to ``board.run_git``.
 
     Raises:
-        LaunchError: If the bundle is not a regular file, fails ``bundle verify`` or the fetch.
+        BundleRejectedError: If the bundle is not a regular file or fails ``bundle verify``.
+        LaunchError: If the fetch fails.
     """
-    if bundle.is_symlink() or not bundle.is_file():
-        raise BundleRejectedError(BUNDLE_NOT_REGULAR_MESSAGE.format(path=bundle))
-    ref = BRANCH_REF_TEMPLATE.format(branch=branch)
     try:
-        git(root, ["bundle", "verify", str(bundle)])
-    except board.BoardError as error:
-        raise BundleRejectedError(BUNDLE_REJECTED_MESSAGE.format(detail=error)) from error
-    try:
-        git(root, ["-c", FSCK_OPTION, "fetch", "--no-tags", str(bundle), REFSPEC_TEMPLATE.format(ref=ref)])
-    except board.BoardError as error:
-        raise LaunchError(BUNDLE_REJECTED_MESSAGE.format(detail=error)) from error
+        git_client.fetch_bundle(root, bundle, branch, git)
+    except git_client.GitError as error:
+        raise (BundleRejectedError if error.rejected else LaunchError)(str(error)) from error
 
 
 def branch_exists(repo: Path, branch: str, git: GitRunner) -> bool:
@@ -427,6 +512,37 @@ def check_base_freshness(repo: Path, git: GitRunner) -> Optional[str]:
     except (board.BoardError, ValueError):
         return None
     return STALE_BASE_MESSAGE.format(path=repo, count=behind) if behind else None
+
+
+def build_publish_plan(repo: Path, environ: Mapping[str, str], git: GitRunner) -> PublishPlan:
+    """Read, before Docker, what ``--publish`` needs: the token, the origin and the base of the host repo.
+
+    Args:
+        repo: Project folder on the host.
+        environ: Environment of the terminal (only checked for ``GH_TOKEN``, never copied).
+        git: Git runner of the host.
+
+    Returns:
+        The plan; the URL is normalized by ``publish.github_remote_url`` (the only validation of it).
+
+    Raises:
+        LaunchError: If ``GH_TOKEN`` is missing, there is no ``origin`` or it is not GitHub, or ``HEAD`` is detached.
+    """
+    if not environ.get(experiments.GITHUB_TOKEN_NAME):
+        raise LaunchError(MISSING_TOKEN_MESSAGE.format(name=experiments.GITHUB_TOKEN_NAME))
+    try:
+        origin = git(str(repo), ORIGIN_ARGS).strip()
+    except board.BoardError as error:
+        raise LaunchError(NO_ORIGIN_MESSAGE) from error
+    try:
+        remote_url = publish_module.github_remote_url(origin)
+    except ValueError as error:
+        raise LaunchError(str(error)) from error
+    try:
+        base_branch = git(str(repo), BASE_BRANCH_ARGS).strip()
+    except board.BoardError as error:
+        raise LaunchError(DETACHED_HEAD_MESSAGE) from error
+    return PublishPlan(git(str(repo), BASE_SHA_ARGS).strip(), base_branch, remote_url)
 
 
 def check_image(ctx: experiments.Context) -> Optional[str]:
@@ -546,6 +662,109 @@ def rescue_traces(record: RunRecord, home: BranchHome) -> rescue.RescueResult:
     return rescue.RescueResult(0, rescue.RESCUED_KEPT_MESSAGE.format(path=saved), saved)
 
 
+def publish_mode(outcome: "RunOutcome", home: BranchHome) -> str:
+    """Decide what to publish from how the run ended (D167).
+
+    Args:
+        outcome: What the coordinator run left.
+        home: What happened to the branch.
+
+    Returns:
+        ``pull_request`` for an accepted run (``0`` or ``4``), ``push`` for a not accepted one (``1``) and
+        ``none`` for anything else: a cut or unfinished run, a code that is not one of ``run.py``, a branch that
+        did not come back or that was already on the host (it did not come in a bundle).
+    """
+    if outcome.stopped_by or not home.fetched or home.bundle is None:
+        return MODE_NONE
+    if outcome.run_code in ACCEPTED_RUN_CODES:
+        return MODE_PULL_REQUEST
+    if outcome.run_code == NOT_ACCEPTED_RUN_CODE:
+        return MODE_PUSH
+    return MODE_NONE
+
+
+def read_publication(ctx: experiments.Context, output: experiments.CommandOutput, mode: str) -> Publication:
+    """Read the JSON line that ``publish.py`` printed, as untrusted input (read once, capped and typed).
+
+    Args:
+        ctx: Context that masks secrets.
+        output: What the ``docker exec`` of ``publish.py`` returned.
+        mode: What was asked for.
+
+    Returns:
+        The publication; an output that is too long, not JSON or of the wrong shape is a problem.
+    """
+    unreadable = Publication(True, mode, False, None, (PUBLISH_UNREADABLE_MESSAGE.format(code=output.returncode),))
+    lines = output.stdout.strip().splitlines()
+    if len(output.stdout) > PUBLISH_OUTPUT_LIMIT or not lines:
+        return unreadable
+    try:
+        data = json.loads(lines[-1], parse_constant=schema_check.reject_constant)
+    except (ValueError, RecursionError):
+        return unreadable
+    if not isinstance(data, dict):
+        return unreadable
+    pushed, url, problems = data.get("pushed"), data.get("pr_url"), data.get("problems")
+    valid_url = url is None or (isinstance(url, str) and closing.PR_URL_PATTERN.fullmatch(url) is not None)
+    if not isinstance(pushed, bool) or not valid_url or not isinstance(problems, list):
+        return unreadable
+    if not all(isinstance(problem, str) for problem in problems):
+        return unreadable
+    clean = tuple(run_log.one_line(ctx.mask(problem), REPORT_LIMIT) for problem in problems[:MAX_PUBLISH_PROBLEMS])
+    return Publication(True, mode, pushed, url, clean)
+
+
+def publish_branch(record: RunRecord, mode: str, data: Dict[str, Any], git: GitRunner) -> Publication:
+    """Run ``publish.py`` inside the container as ``root`` with ``GH_TOKEN`` (the only call that carries it).
+
+    The request, the base and the URL come from the host; ``expected-head`` is the tip of the branch that the
+    host just fetched from the verified bundle. A ``Ctrl-C``, a host timeout or any error is a problem, never an
+    exception: the rescue must still run.
+
+    Args:
+        record: The run (its ``publish`` plan is set when ``--publish`` was given).
+        mode: ``publish_mode`` of this run.
+        data: The request document, validated by the host; it goes to ``publish.py`` by stdin.
+        git: Git runner of the host.
+
+    Returns:
+        What the step did; nothing is launched when ``--publish`` was not given or the mode is ``none``.
+    """
+    plan = record.publish
+    if plan is None:
+        return Publication()
+    if mode == MODE_NONE:
+        return Publication(requested=True, mode=mode)
+    ctx = record.ctx
+
+    def failed(problem: str) -> Publication:
+        return Publication(True, mode, False, None, (problem,))
+
+    try:
+        tip = git(str(record.repo), [part.format(branch=record.branch) for part in TIP_ARGS_TEMPLATE]).strip()
+        command = [
+            rescue.CONTAINER_PYTHON,
+            "-I",
+            PUBLISH_SCRIPT,
+            f"--bundle={BUNDLE_CONTAINER_PATH}",
+            f"--remote-url={plan.remote_url}",
+            f"--base-sha={plan.base_sha}",
+            f"--base-branch={plan.base_branch}",
+            f"--expected-head={tip}",
+            *([PULL_REQUEST_FLAG] if mode == MODE_PULL_REQUEST else []),
+        ]
+        output = ctx.run_github(
+            command, PUBLISH_HOST_TIMEOUT_S, user=PUBLISH_USER, stdin=json.dumps(data, ensure_ascii=False)
+        )
+    except KeyboardInterrupt:
+        return failed(PUBLISH_INTERRUPTED_MESSAGE)
+    except Exception as error:  # noqa: BLE001 - a failed publication must not stop the rescue
+        return failed(describe_error(ctx, error))
+    if output.returncode == experiments.COMMAND_TIMEOUT_CODE:
+        return failed(PUBLISH_TIMEOUT_MESSAGE)
+    return read_publication(ctx, output, mode)
+
+
 def wait_for_close(record: RunRecord) -> bool:
     """Poll until the ``pids.json`` of the job is gone (the coordinator closed), up to the cap.
 
@@ -604,35 +823,48 @@ def cut_coordinator(record: RunRecord) -> StopInfo:
     return info
 
 
-def finish_run(record: RunRecord, git: GitRunner, stop_needed: bool) -> Finish:
-    """Close a run: ordered stop (if needed), branch home and rescue. Shared by the launcher and ``rescatar``.
+def finish_run(
+    record: RunRecord,
+    git: GitRunner,
+    stop_needed: bool,
+    publish: Optional[Callable[[BranchHome], Publication]] = None,
+) -> Finish:
+    """Close a run: ordered stop, branch home, publication (if asked) and rescue. Shared with ``rescatar``.
 
     Args:
         record: The run.
         git: Git runner of the host.
         stop_needed: Whether the coordinator may still be running.
+        publish: Publishes the branch once it is home; ``None`` (always in ``rescatar``) publishes nothing.
 
     Returns:
         What happened in each part.
     """
     stop = cut_coordinator(record) if stop_needed else StopInfo()
     home = recover_branch(record, git)
-    return Finish(stop, home, rescue_traces(record, home))
+    publication = Publication() if publish is None else publish(home)
+    return Finish(stop, home, rescue_traces(record, home), publication)
 
 
-def finish_or_cut(record: RunRecord, git: GitRunner, stop_needed: bool) -> Optional[Finish]:
+def finish_or_cut(
+    record: RunRecord,
+    git: GitRunner,
+    stop_needed: bool,
+    publish: Optional[Callable[[BranchHome], Publication]] = None,
+) -> Optional[Finish]:
     """Run ``finish_run``; a ``Ctrl-C`` that cuts the closing short leaves the container alive.
 
     Args:
         record: The run.
         git: Git runner of the host.
         stop_needed: Whether the coordinator may still be running.
+        publish: Publishes the branch once it is home, or ``None``.
 
     Returns:
         What the closing did, or ``None`` if it was cut short (the notice names ``rescatar``).
     """
     try:
-        return finish_run(record, git, stop_needed)
+        return finish_run(record, git, stop_needed, publish)
     except KeyboardInterrupt:
         print(CUT_SHORT_LINE.format(container=record.container, run_id=record.run_id))
         return None
@@ -683,24 +915,30 @@ def execute_run(ctx: experiments.Context, data: Dict[str, Any], total_timeout_s:
     return outcome
 
 
-def exit_code_for(outcome: RunOutcome, home: BranchHome, rescued: rescue.RescueResult) -> int:
+def exit_code_for(
+    outcome: RunOutcome, home: BranchHome, rescued: rescue.RescueResult, publication: Publication = Publication()
+) -> int:
     """Combine what happened into the exit code of the launcher.
 
     Args:
         outcome: What the coordinator run left.
         home: What happened to the branch.
         rescued: Result of the rescue.
+        publication: What the publication step did.
 
     Returns:
         ``5`` if the branch or the rescue failed, ``3`` if the host cut the run, else the code of
-        ``run.py`` (``5`` if it is not one of its codes).
+        ``run.py`` (``5`` if it is not one of its codes); an accepted run (``0``) whose publication failed
+        gives ``4`` (D168), and a not accepted one keeps ``1``.
     """
     if home.problem or rescued.returncode:
         return EXIT_INFRA
     if outcome.stopped_by:
         return EXIT_STOPPED
-    if outcome.run_code is None or not 0 <= outcome.run_code <= MAX_RUN_EXIT_CODE:
+    if outcome.run_code is None or not run_flow.EXIT_OK <= outcome.run_code <= MAX_RUN_EXIT_CODE:
         return EXIT_INFRA
+    if publication.failed and outcome.run_code == run_flow.EXIT_OK:
+        return EXIT_PUBLISH_PROBLEM
     return outcome.run_code
 
 
@@ -745,6 +983,7 @@ def result_payload(record: RunRecord, code: int, finish: Finish, rescued_by: Opt
             "detail": ctx.mask(rescued.message),
         },
         "container_kept": not finish.container_closed,
+        "publish": finish.publication.payload(),
         "stop": asdict(finish.stop),
         "rescued_by": rescued_by,
     }
@@ -786,9 +1025,33 @@ def notice_lines(
         lines.append(NO_TRACES_LINE.format(detail=rescued.message))
     if home.problem:
         lines.append(ERROR_MESSAGE.format(detail=home.problem))
+    lines += publication_lines(finish.publication, branch)
     if not finish.container_closed:
         lines.append(CONTAINER_KEPT_LINE.format(container=container))
     lines.append(RESULT_FILE_LINE.format(path=record.result_path))
+    return lines
+
+
+def publication_lines(publication: Publication, branch: str) -> List[str]:
+    """Build the publication part of the notice.
+
+    Args:
+        publication: What the publication step did.
+        branch: Work branch of the request.
+
+    Returns:
+        The lines to print (none without ``--publish``).
+    """
+    if not publication.requested:
+        return []
+    lines = [PUBLISHED_LINE.format(answer=ANSWER_YES if publication.pushed else ANSWER_NO)]
+    if publication.pr_url:
+        lines.append(PR_LINE.format(url=publication.pr_url))
+    if publication.mode == MODE_NONE:
+        lines.append(NOT_PUBLISHED_LINE)
+    lines += [ERROR_MESSAGE.format(detail=problem) for problem in publication.problems]
+    if publication.failed and not publication.pushed:
+        lines.append(PUSH_HINT_LINE.format(branch=branch))
     return lines
 
 
@@ -857,6 +1120,9 @@ def parse_arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     parser.add_argument("--image", default=sandbox_config.DEFAULT_IMAGE, help="sandbox image name")
     parser.add_argument("--no-viewer", action="store_true", help="do not start the live viewer")
     parser.add_argument("--viewer-port", type=int, default=None, help="host port of the live viewer (default: a free one)")
+    parser.add_argument(
+        "--publish", action="store_true", help="push the branch and open the pull request (needs GH_TOKEN exported)"
+    )
     return parser.parse_args(argv)
 
 
@@ -896,6 +1162,25 @@ def conclude(record: RunRecord, finish: Finish, code: int, headline: str, rescue
     return notice_lines(headline, record, finish)
 
 
+def publisher_for(
+    record: RunRecord, outcome: RunOutcome, data: Dict[str, Any], git: GitRunner
+) -> Optional[Callable[[BranchHome], Publication]]:
+    """Return the publication step of this run, or ``None`` without ``--publish``.
+
+    Args:
+        record: The run.
+        outcome: What the coordinator run left (read when the branch is home).
+        data: The request document.
+        git: Git runner of the host.
+
+    Returns:
+        A function that takes what happened to the branch and publishes it.
+    """
+    if record.publish is None:
+        return None
+    return lambda home: publish_branch(record, publish_mode(outcome, home), data, git)
+
+
 def launch_run(options: argparse.Namespace, services: Services) -> int:
     """Validate, launch the container, run the coordinator, bring the branch and rescue the traces.
 
@@ -926,6 +1211,13 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     if problem:
         print(ERROR_MESSAGE.format(detail=problem), file=sys.stderr)
         return EXIT_USAGE
+    plan: Optional[PublishPlan] = None
+    if options.publish:
+        try:
+            plan = build_publish_plan(repo, services.environ, git)
+        except LaunchError as error:
+            print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
+            return EXIT_USAGE
     run_id = run_id_for(parsed.id, services.now())
     container = CONTAINER_NAME_TEMPLATE.format(run_id=run_id)
     output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
@@ -966,7 +1258,7 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
         "plugin_sha": plugin_sha,
         "viewer_url": viewer_url,
     }
-    record = RunRecord(ctx, repo, run_folder, run_id, parsed.id, parsed.branch, base)
+    record = RunRecord(ctx, repo, run_folder, run_id, parsed.id, parsed.branch, base, plan)
     save_result(record, {**base, "status": STATUS_RUNNING, "exit_code": None})
     print(START_MESSAGE.format(run_id=run_id, container=container, repo=repo))
     if viewer_url:
@@ -985,10 +1277,10 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     try:
         outcome = execute_run(ctx, data, parsed.limits.total_timeout_s)
     finally:
-        finish = finish_or_cut(record, git, outcome.run_code is None)
+        finish = finish_or_cut(record, git, outcome.run_code is None, publisher_for(record, outcome, data, git))
     if finish is None:
         return EXIT_STOPPED
-    code = exit_code_for(outcome, finish.home, finish.rescued)
+    code = exit_code_for(outcome, finish.home, finish.rescued, finish.publication)
     record = replace(record, base={**base, "run_exit_code": outcome.run_code, "stopped_by": outcome.stopped_by, "report": ctx.mask(outcome.report)})
     lines = conclude(record, finish, code, RESULT_LINE.format(text=RESULT_TEXTS[code]), None)
     for line in lines + viewer_lines(viewer, viewer_url, run_id, finish.container_closed):

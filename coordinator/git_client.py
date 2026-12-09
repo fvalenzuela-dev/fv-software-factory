@@ -14,7 +14,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 import board
 import command_guard
@@ -58,12 +58,25 @@ PUSH_FORBIDDEN_MESSAGE = "El push tiene un argumento prohibido: {error}"
 PUSH_OUTCOME_MESSAGES = command_guard.OutcomeMessages(
     timeout=PUSH_TIMEOUT_MESSAGE, unavailable=PUSH_UNAVAILABLE_MESSAGE, failed=PUSH_FAILED_MESSAGE,
 )
+BUNDLE_NOT_REGULAR_MESSAGE = "el bundle {path} no es un archivo regular"
+BUNDLE_REJECTED_MESSAGE = "el bundle no pasó la verificación o el fetch: {detail}"
+FSCK_OPTION = "transfer.fsckObjects=true"
+BRANCH_REFSPEC_TEMPLATE = "{ref}:{ref}"
 WORKTREE_DIR_NAME = "wt"
 WORKTREE_TEMP_PREFIX = "factory-worktree-"
 
 
 class GitError(RuntimeError):
-    """Raised when git cannot be queried or the repository is not in the expected state."""
+    """Raised when git cannot be queried or the repository is not in the expected state.
+
+    Attributes:
+        rejected: Whether a bundle was refused (not a regular file or failed ``bundle verify``), as opposed
+            to a git failure that says nothing about the bundle.
+    """
+
+    def __init__(self, message: str, rejected: bool = False) -> None:
+        super().__init__(message)
+        self.rejected = rejected
 
 
 @dataclass(frozen=True)
@@ -405,6 +418,40 @@ def push_branch(
         outcome, PUSH_OUTCOME_MESSAGES, lambda text: run_log.one_line(text, PUSH_ERROR_LIMIT),
     )
     return PushResult(problem is None, problem)
+
+
+def fetch_bundle(
+    root: str, bundle: Union[str, "os.PathLike[str]"], branch: str, git: Callable[[str, List[str]], str] = board.run_git,
+) -> None:
+    """Verify a bundle that came from a container and fetch its branch into ``root`` without checkout (D170).
+
+    The bundle is not trusted: it must be a regular file (never a link), pass ``bundle verify`` and its
+    objects are checked while fetching (``transfer.fsckObjects``). The refspec is explicit, so nothing is
+    checked out and neither the current branch nor the working tree change.
+
+    Args:
+        root: Repository that receives the branch.
+        bundle: Bundle file.
+        branch: Work branch contained in the bundle.
+        git: Runs ``git -C <root> <args>`` and returns its output; defaults to ``board.run_git``.
+
+    Raises:
+        GitError: With ``rejected`` true if the bundle is not a regular file or fails ``bundle verify``;
+            with ``rejected`` false if the branch name is malformed or the fetch fails.
+    """
+    path = os.fspath(bundle)
+    check_branch_name(branch)
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise GitError(BUNDLE_NOT_REGULAR_MESSAGE.format(path=path), rejected=True)
+    ref = HEADS_PREFIX + branch
+    try:
+        git(root, ["bundle", "verify", path])
+    except board.BoardError as error:
+        raise GitError(BUNDLE_REJECTED_MESSAGE.format(detail=error), rejected=True) from error
+    try:
+        git(root, ["-c", FSCK_OPTION, "fetch", "--no-tags", path, BRANCH_REFSPEC_TEMPLATE.format(ref=ref)])
+    except board.BoardError as error:
+        raise GitError(BUNDLE_REJECTED_MESSAGE.format(detail=error)) from error
 
 
 def _discard_worktree(root: str, worktree: str, temp_dir: str) -> None:

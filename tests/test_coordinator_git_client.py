@@ -416,3 +416,119 @@ def test_push_args_error_messages_are_the_expected_texts():
 
     assert str(malformed.value) == "La rama '-x' no es un nombre válido para publicar."
     assert str(protected.value) == "La rama 'main' es protegida o no es una rama de trabajo; no se publica."
+
+
+# ---------------------------------------------------------------- fetch_bundle (D170)
+
+BUNDLE_BRANCH = "feature/x"
+BUNDLE_REF = "refs/heads/feature/x"
+BUNDLE_ROOT = "/repo"
+
+
+class RecordingGit:
+    """``git(root, args)`` double: records each call and fails when the arguments contain ``fail_on``."""
+
+    def __init__(self, fail_on=None):
+        self.calls = []
+        self.fail_on = fail_on
+
+    def __call__(self, root, args):
+        self.calls.append((root, list(args)))
+        if self.fail_on is not None and self.fail_on in args:
+            raise board.BoardError("simulated git failure")
+        return ""
+
+
+@pytest.fixture
+def bundle_file(tmp_path):
+    path = tmp_path / "rama.bundle"
+    path.write_bytes(b"bundle")
+    return path
+
+
+def test_git_error_is_not_a_rejection_unless_it_says_so():
+    assert git_client.GitError("x").rejected is False
+    assert git_client.GitError("x", rejected=True).rejected is True
+
+
+def test_fetch_bundle_verifies_and_fetches_with_fsck_and_an_explicit_refspec(bundle_file):
+    git = RecordingGit()
+
+    git_client.fetch_bundle(BUNDLE_ROOT, bundle_file, BUNDLE_BRANCH, git)
+
+    assert git.calls == [
+        (BUNDLE_ROOT, ["bundle", "verify", str(bundle_file)]),
+        (BUNDLE_ROOT, [
+            "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", str(bundle_file), f"{BUNDLE_REF}:{BUNDLE_REF}",
+        ]),
+    ]
+
+
+def test_fetch_bundle_rejects_a_symbolic_link_without_calling_git(tmp_path, bundle_file):
+    link = tmp_path / "link.bundle"
+    link.symlink_to(bundle_file)
+    git = RecordingGit()
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.fetch_bundle(BUNDLE_ROOT, link, BUNDLE_BRANCH, git)
+
+    assert error.value.rejected is True
+    assert str(error.value) == git_client.BUNDLE_NOT_REGULAR_MESSAGE.format(path=link)
+    assert git.calls == []
+
+
+@pytest.mark.parametrize("kind", ["folder", "missing"])
+def test_fetch_bundle_rejects_a_folder_or_a_missing_file_without_calling_git(tmp_path, kind):
+    target = tmp_path / "thing"
+    if kind == "folder":
+        target.mkdir()
+    git = RecordingGit()
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.fetch_bundle(BUNDLE_ROOT, target, BUNDLE_BRANCH, git)
+
+    assert error.value.rejected is True
+    assert git.calls == []
+
+
+def test_fetch_bundle_marks_a_failed_verification_as_a_rejection_and_does_not_fetch(bundle_file):
+    git = RecordingGit(fail_on="verify")
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.fetch_bundle(BUNDLE_ROOT, bundle_file, BUNDLE_BRANCH, git)
+
+    assert error.value.rejected is True
+    assert "simulated git failure" in str(error.value)
+    assert str(error.value) == git_client.BUNDLE_REJECTED_MESSAGE.format(detail="simulated git failure")
+    assert len(git.calls) == 1
+
+
+def test_fetch_bundle_does_not_mark_a_failed_fetch_as_a_rejection(bundle_file):
+    git = RecordingGit(fail_on="fetch")
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.fetch_bundle(BUNDLE_ROOT, bundle_file, BUNDLE_BRANCH, git)
+
+    assert error.value.rejected is False
+    assert str(error.value) == git_client.BUNDLE_REJECTED_MESSAGE.format(detail="simulated git failure")
+    assert len(git.calls) == 2
+
+
+@pytest.mark.parametrize("branch", ["feature/a:b", "-x", "", "feature/a..b"])
+def test_fetch_bundle_rejects_a_malformed_branch_without_calling_git(bundle_file, branch):
+    git = RecordingGit()
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.fetch_bundle(BUNDLE_ROOT, bundle_file, branch, git)
+
+    assert error.value.rejected is False
+    assert git.calls == []
+
+
+def test_fetch_bundle_accepts_a_text_path(bundle_file):
+    git = RecordingGit()
+
+    git_client.fetch_bundle(BUNDLE_ROOT, str(bundle_file), BUNDLE_BRANCH, git)
+
+    assert git.calls[0] == (BUNDLE_ROOT, ["bundle", "verify", str(bundle_file)])
+

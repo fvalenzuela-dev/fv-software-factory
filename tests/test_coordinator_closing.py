@@ -1159,3 +1159,36 @@ def test_the_other_closing_types_are_frozen_too(name):
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(target, attribute, None)
+
+
+# ---------------------------------------------------------------- run_step (public, shared with publish.py)
+
+
+def test_run_step_returns_the_result_of_the_call():
+    problems = []
+
+    result = closing.run_step(problems, "the step", lambda a, b: a + b, 1, 2)
+
+    assert result == 3
+    assert problems == []
+
+
+def test_run_step_turns_an_exception_into_a_one_line_problem_and_returns_none():
+    problems = []
+
+    def boom():
+        raise RuntimeError("line one\nline two")
+
+    result = closing.run_step(problems, "the step", boom)
+
+    assert result is None
+    assert problems == [closing.STEP_FAILED_MESSAGE.format(step="the step", error="line one line two")]
+
+
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt, SystemExit])
+def test_run_step_lets_an_interruption_go_through(interruption):
+    def interrupt():
+        raise interruption()
+
+    with pytest.raises(interruption):
+        closing.run_step([], "the step", interrupt)
