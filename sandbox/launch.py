@@ -60,6 +60,7 @@ import git_client  # noqa: E402
 import infra_experiments  # noqa: E402
 import publish as publish_module  # noqa: E402
 import rescue  # noqa: E402
+import run_flow  # noqa: E402
 import request as request_module  # noqa: E402
 import run_control  # noqa: E402
 import run_log  # noqa: E402
@@ -71,9 +72,9 @@ import traces_store  # noqa: E402
 GitRunner = Callable[[str, List[str]], str]
 
 EXIT_USAGE = experiments.USAGE_ERROR_CODE
-EXIT_STOPPED = 3
+EXIT_STOPPED = run_flow.EXIT_STOPPED
 EXIT_INFRA = 5
-MAX_RUN_EXIT_CODE = 4
+MAX_RUN_EXIT_CODE = run_flow.EXIT_PROBLEMS
 RESCUE_COMMAND = "rescatar"
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
 RESULT_FILE_NAME = "resultado.json"
@@ -104,12 +105,12 @@ STOP_WAIT_CAP_S = 120.0
 PIDS_PRESENT_CODE = 0
 PIDS_GONE_CODE = 1
 REPORT_LIMIT = 300
-EXIT_PUBLISH_PROBLEM = 4
+EXIT_PUBLISH_PROBLEM = run_flow.EXIT_PROBLEMS
 MODE_NONE = "none"
 MODE_PUSH = "push"
 MODE_PULL_REQUEST = "pull_request"
-ACCEPTED_RUN_CODES = (0, 4)
-NOT_ACCEPTED_RUN_CODE = 1
+ACCEPTED_RUN_CODES = (run_flow.EXIT_OK, run_flow.EXIT_PROBLEMS)
+NOT_ACCEPTED_RUN_CODE = run_flow.EXIT_NOT_ACCEPTED
 PUBLISH_SCRIPT = f"{docker_command.PLUGIN_MOUNT_POINT}/coordinator/publish.py"
 PUBLISH_USER = "root"
 PUBLISH_HOST_MARGIN_S = 60.0
@@ -117,10 +118,10 @@ PUBLISH_HOST_TIMEOUT_S = 2 * closing.PUBLISH_TIMEOUT_S + PUBLISH_HOST_MARGIN_S
 PUBLISH_OUTPUT_LIMIT = 20_000
 MAX_PUBLISH_PROBLEMS = 20
 PULL_REQUEST_FLAG = "--pull-request"
-ORIGIN_ARGS = ["remote", "get-url", "origin"]
+ORIGIN_ARGS = ["remote", "get-url", git_client.REMOTE_NAME]
 BASE_BRANCH_ARGS = ["symbolic-ref", "--short", "HEAD"]
 BASE_SHA_ARGS = ["rev-parse", "HEAD"]
-TIP_ARGS_TEMPLATE = ["rev-parse", "--verify", "refs/heads/{branch}"]
+TIP_ARGS_TEMPLATE = ["rev-parse", "--verify", BRANCH_REF_TEMPLATE]
 ANSWER_YES = "sí"
 ANSWER_NO = "no"
 VIEWER_UP = "up"
@@ -934,9 +935,9 @@ def exit_code_for(
         return EXIT_INFRA
     if outcome.stopped_by:
         return EXIT_STOPPED
-    if outcome.run_code is None or not 0 <= outcome.run_code <= MAX_RUN_EXIT_CODE:
+    if outcome.run_code is None or not run_flow.EXIT_OK <= outcome.run_code <= MAX_RUN_EXIT_CODE:
         return EXIT_INFRA
-    if publication.failed and outcome.run_code == 0:
+    if publication.failed and outcome.run_code == run_flow.EXIT_OK:
         return EXIT_PUBLISH_PROBLEM
     return outcome.run_code
 
