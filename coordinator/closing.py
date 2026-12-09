@@ -355,7 +355,7 @@ class CloseOutcome:
         return lines
 
 
-def _step(problems: List[str], step: str, call: Any, *arguments: Any, **keywords: Any) -> Any:
+def run_step(problems: List[str], step: str, call: Any, *arguments: Any, **keywords: Any) -> Any:
     """Return ``call(*arguments, **keywords)``; an ``Exception`` becomes a problem and the result is ``None``.
 
     ``KeyboardInterrupt`` and ``SystemExit`` are not ``Exception``: they go through (D116).
@@ -371,13 +371,13 @@ def _gate(
     problems: List[str], tools: CloseTools, name: str, passed: bool, checked: str, reason: Optional[str] = None,
 ) -> None:
     """Record a gate of the closing in the trace; a failing trace is a problem, not an exception."""
-    _step(problems, STEP_GATE, tools.trace.gate, name=name, passed=passed, checked=checked, reason=reason)
+    run_step(problems, STEP_GATE, tools.trace.gate, name=name, passed=passed, checked=checked, reason=reason)
 
 
 def _commit_summary(problems: List[str], setup: CloseSetup, tools: CloseTools) -> Optional[str]:
     """Commit ``docs/tareas/<id>.md`` and return the sha, or ``None`` with a problem and a failed gate."""
     message = SUMMARY_COMMIT_TEMPLATE.format(scope=briefs.commit_scope(setup.request))
-    sha = _step(
+    sha = run_step(
         problems, STEP_COMMIT, tools.git.commit_file, tools.root, summary.summary_path(setup.request), message,
     )
     _gate(problems, tools, GATE_SUMMARY_COMMIT, sha is not None, SUMMARY_COMMIT_CHECKED, None if sha else problems[-1])
@@ -386,18 +386,18 @@ def _commit_summary(problems: List[str], setup: CloseSetup, tools: CloseTools) -
 
 def _push(problems: List[str], setup: CloseSetup, tools: CloseTools, expected_head: str) -> bool:
     """Check the branch and push it; return whether it was published (a refusal is a problem)."""
-    checks = _step(
+    checks = run_step(
         problems, STEP_CHECKS, publish_checks, setup.request, setup.base_sha, setup.start_config_digest,
         tools.root, expected_head, tools.git,
     )
     if checks is None:
         return False
-    _step(problems, STEP_GATE, gates.record_gate, tools.trace, checks, None, None)
+    run_step(problems, STEP_GATE, gates.record_gate, tools.trace, checks, None, None)
     if checks.outcome != gates.OUTCOME_PASS:
         reasons = run_log.one_line(gates.REASON_SEPARATOR.join(checks.reasons), PROBLEM_LIMIT)
         problems.append(PUBLISH_BLOCKED_MESSAGE.format(reasons=reasons))
         return False
-    pushed = _step(
+    pushed = run_step(
         problems, STEP_PUSH, git_client.push_branch, tools.root, setup.request.branch, setup.publish_timeout_s,
         tools.runner,
     )
@@ -413,7 +413,7 @@ def _pull_request(problems: List[str], setup: CloseSetup, tools: CloseTools, bod
     if setup.base_branch is None:
         problems.append(NO_BASE_BRANCH_MESSAGE)
         return None
-    opened = _step(
+    opened = run_step(
         problems, STEP_PULL_REQUEST, open_pull_request, setup.request, setup.base_branch, body, tools.root,
         setup.publish_timeout_s, tools.runner,
     )
@@ -427,11 +427,11 @@ def _pull_request(problems: List[str], setup: CloseSetup, tools: CloseTools, bod
 
 
 def _close_board(problems: List[str], tools: CloseTools, job_id: str, result: str) -> bool:
-    """Close the job in ``board.json``; a ``BoardCallError`` is traced and then raised for ``_step``."""
+    """Close the job in ``board.json``; a ``BoardCallError`` is traced and then raised for ``run_step``."""
     try:
         tools.board.close(job_id, result)
     except board_client.BoardCallError as error:
-        _step(problems, STEP_BOARD_TRACE, tools.trace.board_error, error)
+        run_step(problems, STEP_BOARD_TRACE, tools.trace.board_error, error)
         raise
     return True
 
@@ -455,16 +455,16 @@ def close_run(setup: CloseSetup, ending: summary.RunEnding, tools: CloseTools) -
     """
     problems: List[str] = []
     request = setup.request
-    _step(problems, STEP_PHASE, tools.trace.phase, PHASE_CLOSING)
-    commits = _step(problems, STEP_COMMITS, tools.git.commits, tools.root, setup.base_sha)
-    changes = _step(problems, STEP_CHANGES, tools.git.changed_paths, tools.root, setup.base_sha)
-    text = _step(
+    run_step(problems, STEP_PHASE, tools.trace.phase, PHASE_CLOSING)
+    commits = run_step(problems, STEP_COMMITS, tools.git.commits, tools.root, setup.base_sha)
+    changes = run_step(problems, STEP_CHANGES, tools.git.changed_paths, tools.root, setup.base_sha)
+    text = run_step(
         problems, STEP_RENDER, summary.render_summary, request, ending, setup.base_sha, commits, changes,
         setup.verification, tools.meter,
     )
     files = None
     if text is not None:
-        files = _step(problems, STEP_WRITE, summary.write_summary, tools.root, request, text)
+        files = run_step(problems, STEP_WRITE, summary.write_summary, tools.root, request, text)
     if files is not None:
         problems.extend(files.reasons)
     tracked = files is not None and files.tracked is not None
@@ -480,8 +480,8 @@ def close_run(setup: CloseSetup, ending: summary.RunEnding, tools: CloseTools) -
     if close_result is None:
         problems.append(UNKNOWN_RESULT_MESSAGE.format(result=run_log.one_line(ending.result, PROBLEM_LIMIT)))
     else:
-        board_closed = _step(problems, STEP_CLOSE, _close_board, problems, tools, request.id, close_result) is True
-    _step(problems, STEP_TOTALS, tools.trace.totals, tools.meter)
+        board_closed = run_step(problems, STEP_CLOSE, _close_board, problems, tools, request.id, close_result) is True
+    run_step(problems, STEP_TOTALS, tools.trace.totals, tools.meter)
     local_written = files is not None and files.local is not None
     return CloseOutcome(
         ending=ending,

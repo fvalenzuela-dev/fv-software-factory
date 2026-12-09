@@ -310,18 +310,6 @@ def prepare_publish_repo(
     return repo
 
 
-def _step(problems: List[str], step: str, call: Callable[..., Any], *arguments: Any) -> Any:
-    """Return ``call(*arguments)``; an ``Exception`` becomes a one-line problem and the result is ``None``.
-
-    ``KeyboardInterrupt`` and ``SystemExit`` go through.
-    """
-    try:
-        return call(*arguments)
-    except Exception as error:
-        problems.append(closing.STEP_FAILED_MESSAGE.format(step=step, error=run_log.one_line(error, PROBLEM_LIMIT)))
-        return None
-
-
 def _prepare(folder: str, inputs: PublishInputs, tools: PublishTools) -> str:
     """Copy the bundle and build the repository; return its path."""
     local = os.path.join(folder, BUNDLE_COPY_NAME)
@@ -356,11 +344,11 @@ def publish(inputs: PublishInputs, tools: PublishTools) -> PublishReport:
     branch = inputs.request.branch
     with tools.temp_folder() as folder:
         tools.environ.update(isolated_environment(folder))
-        repo = _step(problems, STEP_PREPARE, _prepare, folder, inputs, tools)
+        repo = closing.run_step(problems, STEP_PREPARE, _prepare, folder, inputs, tools)
         if repo is None:
             return PublishReport(False, None, tuple(problems))
-        photo = _step(problems, STEP_SNAPSHOT, tools.git.snapshot, repo)
-        tip = _step(
+        photo = closing.run_step(problems, STEP_SNAPSHOT, tools.git.snapshot, repo)
+        tip = closing.run_step(
             problems, STEP_TIP, tools.run_git, repo, ["rev-parse", "--verify", git_client.HEADS_PREFIX + branch],
         )
         if photo is None or tip is None:
@@ -370,7 +358,7 @@ def publish(inputs: PublishInputs, tools: PublishTools) -> PublishReport:
                 actual=tip.strip()[:gates.SHORT_SHA_LENGTH], expected=inputs.expected_head[:gates.SHORT_SHA_LENGTH],
             ))
             return PublishReport(False, None, tuple(problems))
-        checks = _step(
+        checks = closing.run_step(
             problems, STEP_CHECKS, closing.publish_checks, inputs.request, inputs.base_sha, photo.config_digest,
             repo, inputs.expected_head, tools.git,
         )
@@ -380,7 +368,7 @@ def publish(inputs: PublishInputs, tools: PublishTools) -> PublishReport:
             reasons = run_log.one_line(gates.REASON_SEPARATOR.join(checks.reasons), PROBLEM_LIMIT)
             problems.append(closing.PUBLISH_BLOCKED_MESSAGE.format(reasons=reasons))
             return PublishReport(False, None, tuple(problems))
-        pushed = _step(problems, STEP_PUSH, git_client.push_branch, repo, branch, closing.PUBLISH_TIMEOUT_S, tools.runner)
+        pushed = closing.run_step(problems, STEP_PUSH, git_client.push_branch, repo, branch, closing.PUBLISH_TIMEOUT_S, tools.runner)
         if pushed is None:
             return PublishReport(False, None, tuple(problems))
         if not pushed.pushed:
@@ -390,7 +378,7 @@ def publish(inputs: PublishInputs, tools: PublishTools) -> PublishReport:
         if inputs.pull_request and not inputs.base_branch:
             problems.append(closing.NO_BASE_BRANCH_MESSAGE)
         elif inputs.pull_request:
-            opened = _step(
+            opened = closing.run_step(
                 problems, STEP_PULL_REQUEST, closing.open_pull_request, inputs.request, inputs.base_branch,
                 _summary_body(repo, inputs, tools), repo, closing.PUBLISH_TIMEOUT_S, tools.runner,
             )
