@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import types
 from pathlib import Path
 
 import pytest
@@ -651,3 +652,69 @@ def test_main_requires_every_option(monkeypatch):
         publish.main(arguments(**{"expected-head": None}), stdin=io.StringIO(""), environ={})
 
     assert error.value.code == 2
+
+
+# ---------------------------------------------------------------- failures of each step (characterization)
+
+
+@pytest.mark.parametrize("method", ["snapshot"])
+def test_publish_stops_with_a_problem_when_the_photo_of_the_new_repo_cannot_be_read(tmp_path, method):
+    scene = Scene(tmp_path)
+    scene.git.fail_snapshot_at = 0
+
+    report = scene.run()
+
+    assert report.pushed is False and len(report.problems) == 1
+    assert scene.runner.calls == []
+
+
+def test_publish_stops_with_a_problem_when_the_tip_cannot_be_read(tmp_path):
+    scene = Scene(tmp_path, fail_on="--verify")
+
+    report = scene.run()
+
+    assert report.pushed is False and len(report.problems) == 1
+    assert scene.runner.calls == []
+
+
+def test_publish_stops_with_a_problem_when_the_publish_checks_raise(monkeypatch, scene):
+    def boom(*args):
+        raise RuntimeError("checks broke")
+
+    monkeypatch.setattr(closing, "publish_checks", boom)
+
+    report = scene.run()
+
+    assert report.pushed is False and "checks broke" in report.problems[0]
+    assert scene.runner.calls == []
+
+
+def test_publish_stops_with_a_problem_when_the_push_raises(monkeypatch, scene):
+    def refuse(*args):
+        raise git_client.GitError("protected")
+
+    monkeypatch.setattr(git_client, "push_branch", refuse)
+
+    report = scene.run()
+
+    assert report.pushed is False and "protected" in report.problems[0]
+    assert scene.runner.named("gh") == []
+
+
+def test_main_rejects_an_empty_bundle_path(monkeypatch, capsys):
+    code, _, fake = run_main(monkeypatch, capsys, arguments(bundle=""), request_text())
+
+    assert code == 2 and fake.inputs is None
+
+
+def test_factory_uid_is_the_uid_of_the_factory_user(monkeypatch):
+    asked = []
+
+    def lookup(name):
+        asked.append(name)
+        return types.SimpleNamespace(pw_uid=4321)
+
+    monkeypatch.setattr(publish.pwd, "getpwnam", lookup)
+
+    assert publish.factory_uid() == 4321
+    assert asked == ["factory"]

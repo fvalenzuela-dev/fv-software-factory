@@ -538,3 +538,14 @@ def test_rescatar_never_runs_publish_py_even_if_the_result_says_it_was_requested
     assert runner.matching(is_publish_script) == []
     assert all(GITHUB_TOKEN not in call.forwarded for call in runner.calls)
     assert result_json(project)["publish"] == {"requested": False}
+
+
+def test_publish_branch_without_a_plan_launches_nothing_and_is_not_requested(tmp_path, project):
+    runner = PublishLaunchRunner()
+    launch_main(tmp_path, project, runner)
+    record = launch.RunRecord(None, project, run_folder(project), RUN_ID, "humo-directo", BRANCH, {})
+
+    publication = launch.publish_branch(record, launch.MODE_PULL_REQUEST, {}, lambda root, args: "")
+
+    assert publication == launch.Publication()
+    assert runner.matching(is_publish_script) == []
