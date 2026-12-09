@@ -65,6 +65,10 @@ class PublishLaunchRunner(LaunchRunner):
 
     def answer_other(self, arguments):
         if is_publish_script(arguments):
+            if self.interrupt_when is not None and self.interrupt_when(arguments):
+                raise KeyboardInterrupt
+            if self.crash_when is not None and self.crash_when(arguments):
+                raise RuntimeError(f"boom {CLAUDE_VALUE}")
             return experiments.CommandOutput(self.publish_code, self.publish_stdout, self.publish_stderr)
         return super().answer_other(arguments)
 
@@ -268,7 +272,7 @@ def test_an_accepted_run_pushes_and_opens_the_pull_request(tmp_path, project, ru
 
     code = publish_main(tmp_path, project, runner)
 
-    assert code == 0
+    assert code == run_code
     assert "--pull-request" in runner.matching(is_publish_script)[0].args
 
 
