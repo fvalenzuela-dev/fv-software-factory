@@ -526,3 +526,40 @@ def test_push_branch_never_runs_the_command_of_an_ext_url(pushable, tmp_path):
 
     assert result.pushed is False
     assert not marker.exists()
+
+
+# ---------------------------------------------------------------- fetch_bundle (D170)
+
+
+def test_fetch_bundle_brings_the_branch_without_a_checkout(repo, tmp_path_factory):
+    source = tmp_path_factory.mktemp("source")
+    git(source, "clone", "-q", str(repo), ".")
+    git(source, "switch", "-q", "-c", BRANCH)
+    tip = commit(source, "feat: work", {"work.txt": "w"})
+    bundle = tmp_path_factory.mktemp("bundles") / "rama.bundle"
+    git(source, "bundle", "create", str(bundle), f"refs/heads/{BRANCH}")
+    head_before = git(repo, "rev-parse", "HEAD")
+
+    git_client.fetch_bundle(str(repo), bundle, BRANCH)
+
+    assert git(repo, "rev-parse", f"refs/heads/{BRANCH}") == tip
+    assert git(repo, "branch", "--show-current") == DEFAULT_BRANCH
+    assert git(repo, "rev-parse", "HEAD") == head_before
+    assert not (repo / "work.txt").exists()
+
+
+def test_fetch_bundle_rejects_a_truncated_bundle_as_a_rejection(repo, tmp_path_factory):
+    source = tmp_path_factory.mktemp("source")
+    git(source, "clone", "-q", str(repo), ".")
+    git(source, "switch", "-q", "-c", BRANCH)
+    commit(source, "feat: work", {"work.txt": "w"})
+    bundle = tmp_path_factory.mktemp("bundles") / "rama.bundle"
+    git(source, "bundle", "create", str(bundle), f"refs/heads/{BRANCH}")
+    data = bundle.read_bytes()
+    bundle.write_bytes(data[: len(data) // 2])
+
+    with pytest.raises(git_client.GitError) as error:
+        git_client.fetch_bundle(str(repo), bundle, BRANCH)
+
+    assert error.value.rejected is True
+    assert git(repo, "branch", "--list", BRANCH) == ""

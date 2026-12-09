@@ -847,3 +847,35 @@ def test_run_with_claude_token_forwards_only_the_claude_token_by_name(tmp_path: 
     assert GITHUB_TOKEN not in call.env
     assert call.stdin == "input"
     assert call.timeout == 5.0
+
+
+def make_github_context(tmp_path: Path):
+    runner = FakeRunner()
+    config = sandbox_config.SandboxConfig(repo_path=tmp_path, plugin_snapshot=tmp_path, rescue_dir=tmp_path)
+    return experiments.Context(config, runner, ENVIRON, lambda: 0.0), runner
+
+
+def test_run_github_with_user_and_stdin_keeps_stdin_open_and_forwards_only_gh_token_by_name(tmp_path: Path):
+    ctx, runner = make_github_context(tmp_path)
+
+    ctx.run_github(["publish"], 7.0, user="root", stdin="request")
+
+    call = runner.calls[0]
+    assert call.args == [
+        "docker", "exec", "-i", "-u", "root", "-e", GITHUB_TOKEN, ctx.config.container_name, "publish",
+    ]
+    assert call.stdin == "request"
+    assert call.forwarded == [GITHUB_TOKEN]
+    assert call.env[GITHUB_TOKEN] == GITHUB_VALUE
+    assert CLAUDE_TOKEN not in call.env and CLAUDE_VALUE not in call.env.values()
+    assert not any(GITHUB_VALUE in part for part in call.args)
+
+
+def test_run_github_turns_a_timeout_into_the_timeout_code(tmp_path: Path):
+    config = sandbox_config.SandboxConfig(repo_path=tmp_path, plugin_snapshot=tmp_path, rescue_dir=tmp_path)
+    runner = FakeRunner(raise_when=lambda args, stdin: True)
+    ctx = experiments.Context(config, runner, ENVIRON, lambda: 0.0)
+
+    output = ctx.run_github(["x"], 1.0, user="root", stdin="y")
+
+    assert output.returncode == experiments.COMMAND_TIMEOUT_CODE
