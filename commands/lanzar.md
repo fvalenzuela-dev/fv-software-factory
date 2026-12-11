@@ -4,7 +4,7 @@ argument-hint: "<texto del pedido o clave de Jira> [--no-publish]"
 allowed-tools: Bash(python3:*), Read, Write
 ---
 
-Lanza una corrida de la fábrica para el proyecto actual. Tú armas el pedido con la persona, el lanzador (`launch.py`) hace el resto en segundo plano. Sigue los pasos en orden y no te saltes ninguno.
+Lanza una corrida de la fábrica para el proyecto actual. Tú armas el pedido solo, a partir del texto que dio la persona, y el lanzador (`launch.py`) hace el resto en segundo plano. Sigue los pasos en orden y no te saltes ninguno.
 
 Si `${CLAUDE_PLUGIN_ROOT}` no aparece reemplazado por una ruta, busca el `installPath` de `fabrica@fabrica-marketplace` en `~/.claude/plugins/installed_plugins.json` y usa `<installPath>/sandbox/launch.py` donde abajo dice `${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py`.
 
@@ -28,13 +28,13 @@ Arma un objeto JSON con las claves de `schemas/request.schema.json` (la fuente d
 - `path`: `directo` (cambio chico y claro) o `completo` (con plan y etapas); si no se sabe, déjalo ausente o `null` (va por `completo`).
 - `limits`: topes opcionales (`budget_usd`, `agent_timeout_s`, `total_timeout_s`); si la persona no los pide, no los incluyas.
 
-Pregunta lo que falte, todas juntas, en un solo mensaje: criterios de aceptación concretos, el `kind` y el `path`. No sigas con criterios vagos como «que funcione».
+No preguntes nada: esta fábrica no tiene a una persona en el ciclo. Si faltan criterios de aceptación, el `kind` o el `path`, infiérelos del pedido con criterio razonable: criterios concretos y verificables (nunca vagos como «que funcione»), `kind` `feature` por defecto y `path` `directo` si el cambio es chico y claro, si no `completo`.
 
 El `<id>` del trabajo es `<ticket>-<slug>` con ticket, o `<slug>` sin él.
 
 ## 2. Guardar
 
-Guarda el pedido con `Write` en `.harness/pedidos/<id>.json` (dentro del proyecto actual). Si el archivo ya existe, pregunta antes de reemplazarlo.
+Guarda el pedido con `Write` en `.harness/pedidos/<id>.json` (dentro del proyecto actual). Si el archivo ya existe, no preguntes: usa un `slug` nuevo con sufijo (`-2`, `-3`, …) para no pisar un pedido anterior ni chocar con una rama existente, y guarda el pedido con ese `<id>` nuevo.
 
 ## 3. Validar
 
@@ -44,18 +44,16 @@ Corre, desde el proyecto actual:
 python3 "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py" --check --request .harness/pedidos/<id>.json
 ```
 
-Este comando **publica por defecto**: toda corrida termina con la rama subida y, si fue aceptada, con un PR. Pasa `--publish` también a `--check` (forma `--check --publish --request`), salvo que `$ARGUMENTS` traiga `--no-publish`: así la falta de `GH_TOKEN` o de un `origin` de GitHub aparece antes de pedir la confirmación.
+Este comando **publica por defecto**: toda corrida termina con la rama subida y, si fue aceptada, con un PR. Pasa `--publish` también a `--check` (forma `--check --publish --request`), salvo que `$ARGUMENTS` traiga `--no-publish`: así la falta de `GH_TOKEN` o de un `origin` de GitHub aparece antes de lanzar.
 
 `--check` valida el pedido, el repo (rama libre, base al día) y el entorno sin tocar Docker; dentro de `.harness/pedidos/` exige que el archivo se llame `<id>.json`. Según el código de salida:
 
-- **0:** imprime `Pedido válido: …`; sigue al paso 4.
-- **2:** muestra los motivos (uno por línea), corrige el pedido con la persona, guárdalo de nuevo y repite `--check` hasta que dé `0`. Si el motivo es que falta el token de Claude, dile a la persona que debe exportar `FABRICA_CLAUDE_TOKEN` en su terminal **antes de abrir `claude`** (Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de sus comandos; el README trae una función de shell que lo lee del Llavero) y reiniciar la sesión; nunca lo leas, lo imprimas ni lo pidas en el chat. Si el motivo es que falta `GH_TOKEN` (o el `origin` de GitHub), dile que debe exportar `GH_TOKEN` antes de abrir `claude` (mismas reglas: nunca lo leas ni lo pidas) o, si no quiere publicar, volver a escribir el comando con `--no-publish`.
+- **0:** imprime `Pedido válido: …`; sigue al paso 4 sin detenerte.
+- **2:** muestra los motivos (uno por línea). Si puedes corregirlos tú (por ejemplo un `slug` que choca o un campo del pedido), corrige el pedido, guárdalo de nuevo y repite `--check` hasta que dé `0`. Si no puedes, no lances: informa el motivo y cómo resolverlo. Si el motivo es que falta el token de Claude, dile a la persona que debe exportar `FABRICA_CLAUDE_TOKEN` en su terminal **antes de abrir `claude`** (Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de sus comandos; el README trae una función de shell que lo lee del Llavero) y reiniciar la sesión; nunca lo leas, lo imprimas ni lo pidas en el chat. Si el motivo es que falta `GH_TOKEN` (o el `origin` de GitHub), dile que debe exportar `GH_TOKEN` antes de abrir `claude` (mismas reglas: nunca lo leas ni lo pidas) o, si no quiere publicar, volver a escribir el comando con `--no-publish`.
 
-## 4. Confirmar y lanzar
+## 4. Lanzar
 
-Muestra **una vez** el resumen del pedido validado (id, rama, camino, topes y si publicará: sí, salvo `--no-publish`) y pide confirmación: una corrida gasta suscripción. No lances sin un sí explícito.
-
-Con la confirmación, lanza en segundo plano:
+Sin preguntar: en cuanto `--check` da `0`, lanza de inmediato, en segundo plano:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py" --detach --publish --request .harness/pedidos/<id>.json
@@ -63,7 +61,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py" --detach --publish --request .
 
 Pasa `--publish` también a `--detach` (forma `--detach --publish --request`) y quítalo **solo si `$ARGUMENTS` trae `--no-publish`**; sin él se publica. Publicar necesita `GH_TOKEN` exportado antes de abrir `claude` y un `origin` de GitHub.
 
-El lanzador valida de nuevo, lanza el proceso en otra sesión y vuelve enseguida. Responde con lo que imprimió: el `run_id`, la URL del visor en vivo, la ruta de `lanzador.log` y cómo consultar el estado. Con la corrida ya terminada, la copia rescatada se abre con `/fabrica:tablero <run_id>`.
+El lanzador valida de nuevo, lanza el proceso en otra sesión y vuelve enseguida. Después de lanzar, muestra **una vez** el resumen del pedido (id, rama, camino, topes y si publica: sí, salvo `--no-publish`) junto con lo que imprimió: el `run_id`, la URL del visor en vivo, la ruta de `lanzador.log` y cómo consultar el estado. Con la corrida ya terminada, la copia rescatada se abre con `/fabrica:tablero <run_id>`.
 
 Códigos de salida: `0` lanzada, `2` error de validación (muestra los motivos; no se lanzó nada) y `5` si no se pudo lanzar el proceso.
 
