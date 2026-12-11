@@ -44,6 +44,8 @@ Corre, desde el proyecto actual:
 python3 "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py" --check --request .harness/pedidos/<id>.json
 ```
 
+Si la persona escribió `--publish` en los argumentos, pásalo también a `--check` (`--check --publish --request …`): así la falta de `GH_TOKEN` o de un `origin` de GitHub aparece antes de pedir la confirmación.
+
 `--check` valida el pedido, el repo (rama libre, base al día) y el entorno sin tocar Docker; dentro de `.harness/pedidos/` exige que el archivo se llame `<id>.json`. Según el código de salida:
 
 - **0:** imprime `Pedido válido: …`; sigue al paso 4.

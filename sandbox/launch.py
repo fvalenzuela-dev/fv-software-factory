@@ -131,6 +131,7 @@ EXIT_PUBLISH_PROBLEM = run_flow.EXIT_PROBLEMS
 MODE_NONE = "none"
 MODE_PUSH = "push"
 MODE_PULL_REQUEST = "pull_request"
+PUBLISH_MODES = (MODE_NONE, MODE_PUSH, MODE_PULL_REQUEST)
 ACCEPTED_RUN_CODES = (run_flow.EXIT_OK, run_flow.EXIT_PROBLEMS)
 NOT_ACCEPTED_RUN_CODE = run_flow.EXIT_NOT_ACCEPTED
 PUBLISH_SCRIPT = f"{docker_command.PLUGIN_MOUNT_POINT}/coordinator/publish.py"
@@ -213,6 +214,7 @@ STATUS_HINT_LINE = "Para ver el estado: {command}"
 STATUS_HEADLINE = "Corrida {run_id}: {state}"
 UNKNOWN_RESULT_TEXT = "resultado desconocido"
 BRANCH_LINE = "Rama: {branch}"
+NO_CONTAINER_LINE = "No se creó el contenedor: la instantánea del plugin falló antes de docker run; no hay nada que rescatar."
 NOT_STARTED_LINE = "La corrida {run_id} no arrancó o sigue validando; solo hay registro del lanzador."
 LOG_HEADER_LINE = "Últimas líneas del registro del lanzador:"
 LOG_TEXT_LINE = "  {line}"
@@ -240,7 +242,7 @@ NOT_PUBLISHED_LINE = "No se publicó: la corrida no terminó con un resultado qu
 PUSH_HINT_LINE = "Para publicarla a mano, desde el repo local: git push origin {branch}"
 BRANCH_HOME_LINE = "Rama traída al repo local (sin checkout): {branch}"
 BRANCH_MISSING_LINE = "La corrida no creó la rama {branch}."
-RESCUE_COMMAND_LINE = "python3 sandbox/launch.py " + RESCUE_COMMAND + " {run_id}"
+RESCUE_COMMAND_LINE = "python3 " + str(LAUNCH_SCRIPT) + " " + RESCUE_COMMAND + " {run_id}"
 BRANCH_STUCK_LINE = (
     "La rama {branch} no volvió al repo local; sigue en el contenedor {container}. "
     "Para traerla: " + RESCUE_COMMAND_LINE
@@ -772,6 +774,24 @@ def publish_mode(outcome: "RunOutcome", home: BranchHome) -> str:
     return MODE_NONE
 
 
+def is_pull_request_url(url: Any) -> bool:
+    """Tell whether ``url`` is ``None`` or the address of a pull request (the shape ``closing`` reads)."""
+    return url is None or (isinstance(url, str) and closing.PR_URL_PATTERN.fullmatch(url) is not None)
+
+
+def clean_problems(ctx: experiments.Context, problems: Sequence[str]) -> Tuple[str, ...]:
+    """Keep at most ``MAX_PUBLISH_PROBLEMS`` problems, each masked, on one line and trimmed.
+
+    Args:
+        ctx: Context that masks secrets.
+        problems: Texts that came from a file or a process of the container (not trusted).
+
+    Returns:
+        The cleaned problems.
+    """
+    return tuple(run_log.one_line(ctx.mask(problem), REPORT_LIMIT) for problem in problems[:MAX_PUBLISH_PROBLEMS])
+
+
 def read_publication(ctx: experiments.Context, output: experiments.CommandOutput, mode: str) -> Publication:
     """Read the JSON line that ``publish.py`` printed, as untrusted input (read once, capped and typed).
 
@@ -794,13 +814,11 @@ def read_publication(ctx: experiments.Context, output: experiments.CommandOutput
     if not isinstance(data, dict):
         return unreadable
     pushed, url, problems = data.get("pushed"), data.get("pr_url"), data.get("problems")
-    valid_url = url is None or (isinstance(url, str) and closing.PR_URL_PATTERN.fullmatch(url) is not None)
-    if not isinstance(pushed, bool) or not valid_url or not isinstance(problems, list):
+    if not isinstance(pushed, bool) or not is_pull_request_url(url) or not isinstance(problems, list):
         return unreadable
     if not all(isinstance(problem, str) for problem in problems):
         return unreadable
-    clean = tuple(run_log.one_line(ctx.mask(problem), REPORT_LIMIT) for problem in problems[:MAX_PUBLISH_PROBLEMS])
-    return Publication(True, mode, pushed, url, clean)
+    return Publication(True, mode, pushed, url, clean_problems(ctx, problems))
 
 
 def publish_branch(record: RunRecord, mode: str, data: Dict[str, Any], git: GitRunner) -> Publication:
@@ -1328,6 +1346,68 @@ def print_launch_error(error: LaunchError) -> None:
         print(ERROR_MESSAGE.format(detail=reason), file=sys.stderr)
 
 
+def check_safe_run_id(run_id: str) -> None:
+    """Require a run id that is safe to use as a folder name (the one rule of ``rescue.check_run_id``).
+
+    Args:
+        run_id: Identifier of a run.
+
+    Raises:
+        LaunchError: If it is not safe.
+    """
+    try:
+        rescue.check_run_id(run_id)
+    except ValueError as error:
+        raise LaunchError(RESCUE_RUN_ID_MESSAGE.format(detail=error)) from error
+
+
+@dataclass(frozen=True)
+class RunLocation:
+    """Where the run named on the command line lives.
+
+    Attributes:
+        run_id: Identifier of the run (a safe folder name).
+        repo: Project folder on the host (resolved).
+        output_dir: Folder of the runs.
+        run_folder: ``<output dir>/<run id>``.
+        config: Validated sandbox settings of the run's container.
+    """
+
+    run_id: str
+    repo: Path
+    output_dir: Path
+    run_folder: Path
+    config: sandbox_config.SandboxConfig
+
+
+def run_location(options: argparse.Namespace) -> RunLocation:
+    """Resolve the run that ``rescatar`` or ``estado`` was asked about.
+
+    Args:
+        options: Parsed options with ``run_id``, ``repo`` and ``output_dir``.
+
+    Returns:
+        Where the run lives and its validated settings.
+
+    Raises:
+        LaunchError: If the run id is not safe or the settings are invalid.
+    """
+    run_id = options.run_id
+    check_safe_run_id(run_id)
+    repo = options.repo.resolve()
+    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    try:
+        config = sandbox_config.SandboxConfig(
+            repo_path=repo,
+            plugin_snapshot=repo,
+            container_name=CONTAINER_NAME_TEMPLATE.format(run_id=run_id),
+            rescue_dir=output_dir,
+        )
+    except ValueError as error:
+        raise LaunchError(INVALID_CONFIG_MESSAGE.format(detail=error)) from error
+    return RunLocation(run_id, repo, output_dir, output_dir / run_id, config)
+
+
 def checked_run_id(run_id: str, job_id: str, output_dir: Path) -> str:
     """Accept the run id that a detached launch received only if it is safe, of this job and unused.
 
@@ -1343,10 +1423,7 @@ def checked_run_id(run_id: str, job_id: str, output_dir: Path) -> str:
         LaunchError: If it is not a safe folder name, does not start with ``<job id>-`` or its
             folder already has a ``resultado.json``.
     """
-    try:
-        rescue.check_run_id(run_id)
-    except ValueError as error:
-        raise LaunchError(RESCUE_RUN_ID_MESSAGE.format(detail=error)) from error
+    check_safe_run_id(run_id)
     if not run_id_matches(run_id, job_id):
         raise LaunchError(RUN_ID_MISMATCH_MESSAGE.format(run_id=run_id, job_id=job_id))
     result_path = output_dir / run_id / RESULT_FILE_NAME
@@ -1464,7 +1541,14 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     print(START_MESSAGE.format(run_id=run_id, container=container, repo=repo))
     if viewer_url:
         print(VIEWER_LINE.format(url=viewer_url))
-    failure = experiments.prepare_container(ctx, experiments.FACTORY_ROOT, source)
+    failure = experiments.snapshot_plugin(ctx, experiments.FACTORY_ROOT, source)
+    if failure:
+        print(failure, file=sys.stderr)
+        print(NO_CONTAINER_LINE, file=sys.stderr)
+        save_result(record, {**base, "status": STATUS_FINISHED, "exit_code": EXIT_INFRA, "report": ctx.mask(failure)})
+        experiments.discard_snapshot(snapshot)
+        return EXIT_INFRA
+    failure = experiments.start_container(ctx)
     if failure:
         print(failure, file=sys.stderr)
         print(PREPARATION_KEPT_MESSAGE.format(container=container), file=sys.stderr)
@@ -1550,29 +1634,15 @@ def rescue_run(options: argparse.Namespace, services: Services) -> int:
         ``0`` if everything was recovered and the container closed, ``2`` for a usage error, ``5`` if
         something failed (the container stays alive).
     """
-    run_id = options.run_id
     try:
-        rescue.check_run_id(run_id)
-    except ValueError as error:
-        print(ERROR_MESSAGE.format(detail=RESCUE_RUN_ID_MESSAGE.format(detail=error)), file=sys.stderr)
-        return EXIT_USAGE
-    repo = options.repo.resolve()
-    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
-    run_folder = output_dir / run_id
-    try:
-        stored, job_id, branch = read_stored_result(run_folder / RESULT_FILE_NAME, run_id)
+        location = run_location(options)
+        stored, job_id, branch = read_stored_result(location.run_folder / RESULT_FILE_NAME, location.run_id)
     except LaunchError as error:
         print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
         return EXIT_USAGE
-    container = CONTAINER_NAME_TEMPLATE.format(run_id=run_id)
-    try:
-        config = sandbox_config.SandboxConfig(
-            repo_path=repo, plugin_snapshot=repo, container_name=container, rescue_dir=output_dir
-        )
-    except ValueError as error:
-        print(ERROR_MESSAGE.format(detail=INVALID_CONFIG_MESSAGE.format(detail=error)), file=sys.stderr)
-        return EXIT_USAGE
-    ctx = services.context(config)
+    run_id, repo, output_dir, run_folder = location.run_id, location.repo, location.output_dir, location.run_folder
+    container = location.config.container_name
+    ctx = services.context(location.config)
     state = ctx.run_plain([*CONTAINER_STATE_ARGS, container], STATE_TIMEOUT_S)
     if state.returncode:
         missing = (
@@ -1724,6 +1794,7 @@ def detach_run(options: argparse.Namespace, services: Services) -> int:
     ctx = services.context(inputs.config)
     run_folder = inputs.output_dir / inputs.run_id
     log_path = run_folder / LOG_FILE_NAME
+    board.ensure_git_exclude(str(inputs.repo))
     try:
         run_folder.mkdir(parents=True, exist_ok=True)
         log = log_path.open("xb")
@@ -1771,7 +1842,10 @@ def read_log_tail(path: Path) -> Tuple[Optional[str], List[str]]:
     except OSError:
         return None, []
     with os.fdopen(descriptor, "rb") as log:
-        start = max(0, info.st_size - LOG_TAIL_BYTES)
+        opened = os.fstat(log.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            return None, []
+        start = max(0, opened.st_size - LOG_TAIL_BYTES)
         log.seek(start)
         data = log.read(LOG_TAIL_BYTES)
     lines = data.decode("utf-8", errors="replace").splitlines()
@@ -1784,8 +1858,9 @@ def read_log_tail(path: Path) -> Tuple[Optional[str], List[str]]:
 def launcher_is_alive(stored: Dict[str, Any], read_start_token: TokenReader) -> bool:
     """Tell whether the launcher process of a run that says ``running`` still exists.
 
-    A run from before ``launcher`` was stored cannot be checked and counts as alive. Otherwise the
-    stored start fingerprint must be text and equal to the one the system gives now for that pid.
+    A run from before ``launcher`` was stored, or whose start fingerprint could not be read when it
+    started (``None``), cannot be checked and counts as alive. Otherwise the stored fingerprint must be
+    text and equal to the one the system gives now for that pid.
 
     Args:
         stored: The ``resultado.json`` document.
@@ -1799,9 +1874,11 @@ def launcher_is_alive(stored: Dict[str, Any], read_start_token: TokenReader) -> 
     block = stored[LAUNCHER_KEY]
     pid = block.get("pid") if isinstance(block, dict) else None
     start = block.get("start") if isinstance(block, dict) else None
-    if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(start, str):
+    if isinstance(pid, bool) or not isinstance(pid, int):
         return False
-    return read_start_token(pid) == start
+    if start is None:
+        return True
+    return isinstance(start, str) and read_start_token(pid) == start
 
 
 def stored_publication(ctx: experiments.Context, block: Any) -> Publication:
@@ -1817,13 +1894,15 @@ def stored_publication(ctx: experiments.Context, block: Any) -> Publication:
     if not isinstance(block, dict) or block.get("requested") is not True:
         return Publication()
     problems = block.get("problems")
-    texts = [typed_value(ctx, item, str) for item in (problems if isinstance(problems, list) else [])]
+    texts = [item for item in (problems if isinstance(problems, list) else []) if isinstance(item, str)]
+    mode = block.get("mode")
+    url = block.get("pr_url")
     return Publication(
         requested=True,
-        mode=typed_value(ctx, block.get("mode"), str) or MODE_NONE,
+        mode=mode if mode in PUBLISH_MODES else MODE_NONE,
         pushed=block.get("pushed") is True,
-        pr_url=typed_value(ctx, block.get("pr_url"), str),
-        problems=tuple(text for text in texts if text),
+        pr_url=typed_value(ctx, url, str) if is_pull_request_url(url) else None,
+        problems=clean_problems(ctx, texts),
     )
 
 
@@ -1878,15 +1957,12 @@ def status_run(options: argparse.Namespace, services: Services) -> int:
     Returns:
         ``0`` if the run was found (even if it did not start yet), ``2`` otherwise.
     """
-    run_id = options.run_id
     try:
-        rescue.check_run_id(run_id)
-    except ValueError as error:
-        print(ERROR_MESSAGE.format(detail=RESCUE_RUN_ID_MESSAGE.format(detail=error)), file=sys.stderr)
+        location = run_location(options)
+    except LaunchError as error:
+        print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
         return EXIT_USAGE
-    repo = options.repo.resolve()
-    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
-    run_folder = output_dir / run_id
+    run_id, output_dir, run_folder = location.run_id, location.output_dir, location.run_folder
     result_path = run_folder / RESULT_FILE_NAME
     notice, log_lines = read_log_tail(run_folder / LOG_FILE_NAME)
     lines: List[str] = []
@@ -1896,9 +1972,8 @@ def status_run(options: argparse.Namespace, services: Services) -> int:
         except LaunchError as error:
             print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
             return EXIT_USAGE
-        config = sandbox_config.SandboxConfig(repo_path=repo, plugin_snapshot=repo, rescue_dir=output_dir)
         alive = launcher_is_alive(stored, services.read_start_token)
-        lines = status_lines(services.context(config), stored, run_id, branch, alive)
+        lines = status_lines(services.context(location.config), stored, run_id, branch, alive)
     elif notice or log_lines:
         lines = [NOT_STARTED_LINE.format(run_id=run_id)]
     else:

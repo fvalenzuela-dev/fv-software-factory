@@ -658,13 +658,8 @@ def discard_snapshot(snapshot: Path) -> None:
     snapshot_tarball(snapshot).unlink(missing_ok=True)
 
 
-def prepare_container(
-    ctx: Context, factory_root: Path, source: str = plugin_snapshot.SOURCE_GIT
-) -> Optional[str]:
-    """Snapshot the plugin, start the container, apply the firewall and clone the repo.
-
-    The steps run in order and none receives a token. The first one that fails stops the
-    preparation; the container is left as it is for inspection and no agent is launched.
+def snapshot_plugin(ctx: Context, factory_root: Path, source: str = plugin_snapshot.SOURCE_GIT) -> Optional[str]:
+    """Take the snapshot of the plugin into the snapshot folder; nothing of Docker exists yet.
 
     Args:
         ctx: Shared context; the plugin snapshot folder must already exist.
@@ -674,13 +669,11 @@ def prepare_container(
             is not a git repo (``plugin_snapshot``).
 
     Returns:
-        An error message, or ``None`` if the container is ready.
+        An error message, or ``None`` if the snapshot is ready (no container was created either way).
     """
-    config = ctx.config
-    snapshot = config.plugin_snapshot
+    snapshot = ctx.config.plugin_snapshot
     tarball = snapshot_tarball(snapshot)
-    clone, make_harness = docker_command.clone_args(config)
-    steps = []
+    steps: List[Tuple[str, List[str]]] = []
     if source == plugin_snapshot.SOURCE_GIT:
         steps.append(
             ("git archive", ["git", "-C", str(factory_root), "archive", "--format=tar", "-o", str(tarball), "HEAD"])
@@ -690,23 +683,69 @@ def prepare_container(
             plugin_snapshot.write_tarball(factory_root, tarball)
         except (plugin_snapshot.SnapshotError, OSError) as error:
             return SNAPSHOT_FAILED_MESSAGE.format(detail=error)
-    steps += [
-        ("tar", ["tar", "-x", "-f", str(tarball), "-C", str(snapshot)]),
-        ("docker run", docker_command.run_args(config)),
-        (
-            "firewall",
-            docker_command.exec_args(
-                config, [rescue.CONTAINER_PYTHON, FIREWALL_SCRIPT], user=ROOT_USER
-            ),
-        ),
-        ("clone", clone),
-        ("mkdir", make_harness),
-    ]
+    steps.append(("tar", ["tar", "-x", "-f", str(tarball), "-C", str(snapshot)]))
+    return run_preparation_steps(ctx, steps)
+
+
+def run_preparation_steps(ctx: Context, steps: List[Tuple[str, List[str]]]) -> Optional[str]:
+    """Run the preparation steps in order; the first one that fails stops them.
+
+    Args:
+        ctx: Shared context.
+        steps: ``(label, command)`` pairs.
+
+    Returns:
+        The failure message of the first step that failed, or ``None``.
+    """
     for label, args in steps:
         code = ctx.run_plain(args, PREPARATION_TIMEOUT_S).returncode
         if code:
             return PREPARATION_FAILED_MESSAGE.format(step=label, code=code)
     return None
+
+
+def start_container(ctx: Context) -> Optional[str]:
+    """Start the container, apply the firewall and clone the repo (none of them receives a token).
+
+    The first step that fails stops the preparation; the container is left as it is for inspection
+    and no agent is launched.
+
+    Args:
+        ctx: Shared context whose plugin snapshot is ready.
+
+    Returns:
+        An error message, or ``None`` if the container is ready.
+    """
+    config = ctx.config
+    clone, make_harness = docker_command.clone_args(config)
+    return run_preparation_steps(
+        ctx,
+        [
+            ("docker run", docker_command.run_args(config)),
+            (
+                "firewall",
+                docker_command.exec_args(config, [rescue.CONTAINER_PYTHON, FIREWALL_SCRIPT], user=ROOT_USER),
+            ),
+            ("clone", clone),
+            ("mkdir", make_harness),
+        ],
+    )
+
+
+def prepare_container(
+    ctx: Context, factory_root: Path, source: str = plugin_snapshot.SOURCE_GIT
+) -> Optional[str]:
+    """Snapshot the plugin, start the container, apply the firewall and clone the repo.
+
+    Args:
+        ctx: Shared context; the plugin snapshot folder must already exist.
+        factory_root: Absolute path of this repository (never the current directory).
+        source: Where the snapshot comes from (see ``snapshot_plugin``).
+
+    Returns:
+        An error message, or ``None`` if the container is ready.
+    """
+    return snapshot_plugin(ctx, factory_root, source) or start_container(ctx)
 
 
 @dataclass(frozen=True)
