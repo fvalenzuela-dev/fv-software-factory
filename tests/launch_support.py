@@ -49,6 +49,7 @@ MAX_CLOCK_CALLS = 1000
 OTHER_REQUEST_SLUG = "otro-pedido"
 SPAWN_PID = 4242
 LAUNCHER_START = "start-token-1"
+ALIAS_VALUE = "centinela-alias-123"
 
 
 def is_run_script(args: List[str]) -> bool:
@@ -380,6 +381,15 @@ def rescue_main(
         git=FakeGit(runner) if git is None else git,
         sleep=ticker.sleep,
     )
+
+
+def alias_environ(standard: Optional[str] = None) -> Dict[str, str]:
+    """Return the test environment with only the Claude token alias (and the standard token if given)."""
+    environ = {key: value for key, value in ENVIRON.items() if key != experiments.CLAUDE_TOKEN_NAME}
+    environ[experiments.CLAUDE_TOKEN_ALIAS_NAME] = ALIAS_VALUE
+    if standard is not None:
+        environ[experiments.CLAUDE_TOKEN_NAME] = standard
+    return environ
 
 
 def run_folder(project: Path) -> Path:

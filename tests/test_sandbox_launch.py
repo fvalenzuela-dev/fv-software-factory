@@ -8,10 +8,12 @@ from typing import Any, Dict, Optional, Tuple
 
 import pytest
 
+import experiments
 import factory_experiments
 import launch
 import sandbox_config
 from launch_support import (  # noqa: F401 - ``project`` is a fixture used by name
+    ALIAS_VALUE,
     BRANCH,
     CONTAINER,
     JOB_ID,
@@ -22,6 +24,7 @@ from launch_support import (  # noqa: F401 - ``project`` is a fixture used by na
     RUN_SCRIPT,
     FakeGit,
     LaunchRunner,
+    alias_environ,
     assert_in_order,
     git_in,
     is_branch_check,
@@ -531,3 +534,63 @@ def test_a_custom_output_dir_holds_the_run_folder(tmp_path, project):
 
     assert code == 0
     assert (output / RUN_ID / "resultado.json").is_file()
+
+
+# ---------------------------------------------------------------- the alias of the Claude token
+
+
+def test_a_run_with_only_the_alias_forwards_the_standard_token_by_name_and_never_the_alias(tmp_path, project, capsys):
+    runner = LaunchRunner()
+
+    code = launch_main(tmp_path, project, runner, environ=alias_environ())
+
+    run = runner.matching(is_run_script)[0]
+    assert code == 0
+    assert run.forwarded == [CLAUDE_TOKEN]
+    assert run.env[CLAUDE_TOKEN] == ALIAS_VALUE
+    for call in runner.calls:
+        joined = " ".join(call.args)
+        assert ALIAS_VALUE not in joined and experiments.CLAUDE_TOKEN_ALIAS_NAME not in joined
+        assert experiments.CLAUDE_TOKEN_ALIAS_NAME not in call.env
+        if call is not run:
+            assert CLAUDE_TOKEN not in call.env and CLAUDE_TOKEN not in call.forwarded
+    captured = capsys.readouterr()
+    stored = (run_folder(project) / "resultado.json").read_text(encoding="utf-8")
+    for text in (stored, captured.out, captured.err):
+        assert ALIAS_VALUE not in text
+
+
+def test_with_both_variables_the_run_uses_the_standard_token(tmp_path, project):
+    runner = LaunchRunner()
+
+    launch_main(tmp_path, project, runner, environ=alias_environ(standard=CLAUDE_VALUE))
+
+    run = runner.matching(is_run_script)[0]
+    assert run.env[CLAUDE_TOKEN] == CLAUDE_VALUE
+    assert all(experiments.CLAUDE_TOKEN_ALIAS_NAME not in call.env for call in runner.calls)
+
+
+def test_without_any_claude_token_the_message_names_both_variables_and_docker_is_not_touched(
+    tmp_path, project, capsys
+):
+    runner = LaunchRunner()
+    environ = {key: value for key, value in ENVIRON.items() if key != CLAUDE_TOKEN}
+
+    code = launch_main(tmp_path, project, runner, environ=environ)
+
+    err = capsys.readouterr().err
+    assert code == launch.EXIT_USAGE
+    assert launch.MISSING_CLAUDE_TOKEN_MESSAGE in err
+    assert CLAUDE_TOKEN in launch.MISSING_CLAUDE_TOKEN_MESSAGE
+    assert experiments.CLAUDE_TOKEN_ALIAS_NAME in launch.MISSING_CLAUDE_TOKEN_MESSAGE
+    assert runner.calls == []
+
+
+def test_publish_without_the_github_token_still_names_only_that_token_with_the_alias(tmp_path, project, capsys):
+    runner = LaunchRunner()
+    environ = {key: value for key, value in alias_environ().items() if key != GITHUB_TOKEN}
+
+    code = launch_main(tmp_path, project, runner, environ=environ, extra=["--publish"])
+
+    assert code == launch.EXIT_USAGE
+    assert launch.MISSING_TOKEN_MESSAGE.format(name=GITHUB_TOKEN) in capsys.readouterr().err

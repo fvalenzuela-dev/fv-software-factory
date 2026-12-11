@@ -18,6 +18,7 @@ import experiments
 import factory_experiments
 import launch
 from launch_support import (  # noqa: F401 - ``project`` is a fixture used by name
+    ALIAS_VALUE,
     BRANCH,
     CONTAINER,
     JOB_ID,
@@ -27,6 +28,7 @@ from launch_support import (  # noqa: F401 - ``project`` is a fixture used by na
     FakeGit,
     FakeSpawn,
     LaunchRunner,
+    alias_environ,
     git_in,
     is_image_inspect,
     launch_main,
@@ -989,3 +991,29 @@ def test_detach_never_carries_the_token_values_in_the_command_or_the_output(tmp_
     everything = " ".join(" ".join(command) for command in spawn.commands) + capsys.readouterr().out
     assert CLAUDE_VALUE not in everything
     assert GITHUB_VALUE not in everything
+
+
+# ---------------------------------------------------------------- the alias of the Claude token
+
+
+def test_check_with_only_the_alias_exits_0_and_never_prints_its_value(tmp_path, project, capsys):
+    runner = LaunchRunner()
+
+    code = check_main(tmp_path, project, runner, environ=alias_environ())
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert ALIAS_VALUE not in captured.out + captured.err
+    assert runner.calls == []
+
+
+def test_detach_with_only_the_alias_starts_a_command_without_the_value_or_the_alias_name(tmp_path, project, capsys):
+    spawn = FakeSpawn()
+
+    code = detach_main(tmp_path, project, LaunchRunner(), spawn, environ=alias_environ())
+
+    everything = " ".join(" ".join(command) for command in spawn.commands) + capsys.readouterr().out
+    assert code == 0
+    assert len(spawn.commands) == 1
+    assert ALIAS_VALUE not in everything
+    assert experiments.CLAUDE_TOKEN_ALIAS_NAME not in everything
