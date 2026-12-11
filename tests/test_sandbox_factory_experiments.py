@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Sequence
 
 import pytest
 
+import claude_command
 import experiment_checks
 import experiments
 import factory_experiments
@@ -365,7 +366,7 @@ def test_the_job_id_and_the_branch_match_the_ones_the_coordinator_derives(data: 
 def test_the_exit_codes_and_the_agent_prefix_match_the_coordinator():
     assert experiment_checks.EXIT_ACCEPTED == run_flow.EXIT_OK
     assert experiment_checks.EXIT_NOT_ACCEPTED == run_flow.EXIT_NOT_ACCEPTED
-    assert experiment_checks.HARNESS_AGENT_PREFIX + "x" == launcher.agent_id("x")
+    assert claude_command.plugin_agent("x") == launcher.agent_id("x")
 
 
 def make_context(tmp_path: Path, runner: FakeRunner) -> experiments.Context:

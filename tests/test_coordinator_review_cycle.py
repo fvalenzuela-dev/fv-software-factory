@@ -57,9 +57,9 @@ DIRECT_SCOPE = "(campo-telefono)"
 MEASURE_TIMEOUT = 120.0
 PLAN_FILES = ("src/a.py",)
 CHANGE = git_client.ChangedPath("src/a.py", "100644", False)
-IMPLEMENTER = "harness:implementer"
-REVIEWER_AGENT = "harness:reviewer"
-TEST_REVIEWER_AGENT = "harness:test-reviewer"
+IMPLEMENTER = "fabrica:implementer"
+REVIEWER_AGENT = "fabrica:reviewer"
+TEST_REVIEWER_AGENT = "fabrica:test-reviewer"
 APPROVE = {"action": "approve", "reasons": [], "reject": None}
 RETURN = {"action": "return", "reasons": ["reviewer rechazó la etapa."], "reject": None}
 FAKE_GIT_MESSAGE = "fake git failure"
@@ -1119,7 +1119,7 @@ def agent_run(error=None, with_session=True):
     result = None
     if with_session:
         result = claude_command.parse_result(claude_output_text("Hecho"))
-    return agent_runner.AgentRun("harness:implementer", result, 1, 0, False, error)
+    return agent_runner.AgentRun("fabrica:implementer", result, 1, 0, False, error)
 
 
 def claude_output_text(text):

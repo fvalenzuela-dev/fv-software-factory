@@ -201,7 +201,7 @@ class FactoryExperiment:
         experiment_id: ``E13`` or ``E14``.
         name: Name shown in the results.
         request: Request of the job, as the JSON document ``run.py`` reads.
-        expected_agents: Agent names (without the ``harness:`` prefix) that must have run.
+        expected_agents: Agent names (without the ``fabrica:`` prefix) that must have run.
     """
 
     def __init__(

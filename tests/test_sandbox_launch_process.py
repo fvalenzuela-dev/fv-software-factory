@@ -1,7 +1,10 @@
 """Tests of the launcher with real processes: a clean interpreter and git bundles in temporary repos."""
 
+import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -100,6 +103,94 @@ def test_a_bundle_that_is_a_symbolic_link_is_refused(tmp_path, source_and_target
 def test_the_rescue_subcommand_starts_in_a_clean_interpreter_and_lists_its_run_id():
     completed = subprocess.run(
         [sys.executable, "-I", str(LAUNCH_SCRIPT), "rescatar", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_S,
+        check=False,
+    )
+
+    assert completed.returncode == 0
+    assert "run_id" in completed.stdout
+
+
+CHILD_SCRIPT = (
+    "import json, os, sys; "
+    "data = {'sid': os.getsid(0), 'pid': os.getpid(), 'stdin': sys.stdin.read(), "
+    "'arg': sys.argv[2], 'probe': os.environ.get('SPAWN_PROBE')}; "
+    "open(sys.argv[1], 'w').write(json.dumps(data)); print('hello-from-child')"
+)
+SPAWN_WAIT_S = 30
+POLL_S = 0.05
+SPACED_ARGUMENT = "a b; echo no-shell"
+PROBE_VALUE = "inherited-value"
+MINIMAL_ENVIRONMENT_KEYS = ("PATH",)
+
+
+def wait_until(condition) -> bool:
+    """Poll ``condition`` until it holds or the cap is reached (no fixed sleeps)."""
+    deadline = time.monotonic() + SPAWN_WAIT_S
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(POLL_S)
+    return False
+
+
+def test_a_detached_process_runs_in_a_new_session_without_a_shell_or_stdin_and_writes_to_the_log(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SPAWN_PROBE", PROBE_VALUE)
+    marker = tmp_path / "marker.txt"
+    log_path = tmp_path / "child.log"
+
+    with log_path.open("xb") as log:
+        pid = launch.spawn_detached([sys.executable, "-c", CHILD_SCRIPT, str(marker), SPACED_ARGUMENT], log)
+    arrived = wait_until(lambda: "hello-from-child" in log_path.read_text(encoding="utf-8"))
+    os.waitpid(pid, 0)
+
+    assert arrived
+    seen = json.loads(marker.read_text(encoding="utf-8"))
+    assert seen["sid"] != os.getsid(0)
+    assert seen["pid"] == pid
+    assert seen["stdin"] == ""
+    assert seen["arg"] == SPACED_ARGUMENT
+    assert seen["probe"] == PROBE_VALUE
+
+
+def test_check_in_a_clean_interpreter_without_the_token_exits_2_without_docker(tmp_path):
+    environment = {key: os.environ[key] for key in MINIMAL_ENVIRONMENT_KEYS if key in os.environ}
+    request = tmp_path / "pedido.json"
+    request.write_text("{}", encoding="utf-8")
+
+    completed = subprocess.run(
+        [sys.executable, "-I", str(LAUNCH_SCRIPT), "--check", "--request", str(request), "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_S,
+        env=environment,
+        check=False,
+    )
+
+    assert completed.returncode == 2
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in completed.stderr
+
+
+def test_status_in_a_clean_interpreter_exits_2_for_a_run_that_does_not_exist(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, "-I", str(LAUNCH_SCRIPT), "estado", "algo-20261211-101500", "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_S,
+        check=False,
+    )
+
+    assert completed.returncode == 2
+    assert "algo-20261211-101500" in completed.stderr
+
+
+def test_the_subcommand_help_starts_in_a_clean_interpreter():
+    completed = subprocess.run(
+        [sys.executable, "-I", str(LAUNCH_SCRIPT), "estado", "--help"],
         capture_output=True,
         text=True,
         timeout=TIMEOUT_S,

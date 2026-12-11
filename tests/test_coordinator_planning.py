@@ -46,8 +46,8 @@ BASE_SHA = "e7fed296efb88aeeaa3f3c6194033c7edf5da91b"
 OTHER_SHA = "89abcdef0123456789abcdef0123456789abcdef"
 OWN_REF = "refs/heads/" + BRANCH
 TODAY = "20261208"
-EXPLORER = "harness:explorer"
-PLANNER = "harness:planner"
+EXPLORER = "fabrica:explorer"
+PLANNER = "fabrica:planner"
 UNREADABLE_REPORT = "Respuesta sin las secciones obligatorias."
 
 

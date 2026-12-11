@@ -185,7 +185,7 @@ def test_complete_round_runs_both_reviewers_in_order_and_registers_each_verdict(
 
     result = harness.run()
 
-    assert harness.agents() == ["harness:reviewer", "harness:test-reviewer"]
+    assert harness.agents() == ["fabrica:reviewer", "fabrica:test-reviewer"]
     assert harness.board.named("review_start") == [
         {"job_id": "campo-telefono", "iteration": ITERATION, "base_sha": BASE_SHA,
          "reviewers": [REVIEWER, TEST_REVIEWER], "stage": 1}
@@ -257,7 +257,7 @@ def test_round_without_test_reviewer_launches_only_the_reviewer(tmp_path):
 
     result = harness.run()
 
-    assert harness.agents() == ["harness:reviewer"]
+    assert harness.agents() == ["fabrica:reviewer"]
     assert harness.board.named("review_start")[0]["reviewers"] == [REVIEWER]
     assert fact(harness.prompt(0), briefs.FACT_WITH_TEST_REVIEWER) == briefs.NO
     assert len(harness.board.named("verdict")) == 1
@@ -269,7 +269,7 @@ def test_direct_round_has_one_reviewer_and_no_stage(tmp_path):
 
     result = harness.run()
 
-    assert harness.agents() == ["harness:reviewer"]
+    assert harness.agents() == ["fabrica:reviewer"]
     assert harness.board.named("review_start") == [
         {"job_id": "campo-telefono", "iteration": ITERATION, "base_sha": BASE_SHA, "reviewers": [REVIEWER], "stage": None}
     ]
@@ -290,7 +290,7 @@ def test_a_rejection_does_not_stop_the_other_reviewer(tmp_path):
 
     result = harness.run()
 
-    assert harness.agents() == ["harness:reviewer", "harness:test-reviewer"]
+    assert harness.agents() == ["fabrica:reviewer", "fabrica:test-reviewer"]
     assert [item["result"] for item in harness.board.named("verdict")] == ["RECHAZADA", "APROBADA"]
     assert result.decision == COMBINED
 
@@ -320,7 +320,7 @@ def test_an_unreadable_verdict_is_saved_but_not_registered(tmp_path):
     assert result.answers[0].check.gate.outcome == gates.OUTCOME_OMITTED
     assert result.answers[0].file == harness.verdict_file(REVIEWER)
     assert (REVIEWER, run_log.VERDICT_UNREADABLE) in [(entry.actor, entry.text) for entry in harness.log.entries]
-    assert harness.agents() == ["harness:reviewer", "harness:test-reviewer"]
+    assert harness.agents() == ["fabrica:reviewer", "fabrica:test-reviewer"]
 
 
 def test_a_reviewer_without_text_leaves_no_file_and_the_next_one_runs(tmp_path):
@@ -328,7 +328,7 @@ def test_a_reviewer_without_text_leaves_no_file_and_the_next_one_runs(tmp_path):
 
     result = harness.run()
 
-    assert harness.agents() == ["harness:reviewer", "harness:test-reviewer"]
+    assert harness.agents() == ["fabrica:reviewer", "fabrica:test-reviewer"]
     assert not os.path.exists(harness.verdict_file(REVIEWER))
     assert [item["reviewer"] for item in harness.board.named("verdict")] == [TEST_REVIEWER]
     assert harness.board.named("verdict_path") == [
@@ -416,7 +416,7 @@ def test_a_reviewer_that_touches_the_repo_ends_the_round_in_failure(tmp_path, ho
     expected = gates.check_untouched(snapshot(), after, BRANCH, EMPTY_ANCESTRY, dirty, False)
     assert expected.outcome == gates.OUTCOME_FAIL
     assert result.failure == expected.reasons
-    assert harness.agents() == ["harness:reviewer"]
+    assert harness.agents() == ["fabrica:reviewer"]
     assert harness.board.named("verdict") == []
     assert harness.board.named("combine") == []
     assert harness.board.named("verdict_path") == []
@@ -474,7 +474,7 @@ def test_a_stop_after_the_first_reviewer_processes_it_and_ends_the_round(tmp_pat
     result = harness.run()
 
     assert result.stop == run_control.STOP_EXTERNAL
-    assert harness.agents() == ["harness:reviewer"]
+    assert harness.agents() == ["fabrica:reviewer"]
     assert read_bytes(harness.verdict_file(REVIEWER)) == APPROVED.encode("utf-8")
     assert [item["reviewer"] for item in harness.board.named("verdict")] == [REVIEWER]
     assert harness.board.named("combine") == []
@@ -511,7 +511,7 @@ def test_a_board_error_is_traced_and_the_round_goes_on(tmp_path, method):
     assert len(harness.trace.board_errors) == len(harness.board.named(method))
     assert len(harness.trace.board_errors) >= 1
     assert harness.trace.board_errors[0].subcommand == method
-    assert harness.agents() == ["harness:reviewer", "harness:test-reviewer"]
+    assert harness.agents() == ["fabrica:reviewer", "fabrica:test-reviewer"]
     assert len(harness.board.named("combine")) == 1
     assert result.decision == COMBINED
     assert result.failure == ()
@@ -554,7 +554,7 @@ def assert_outside_failure(harness, result, other):
     assert list(other.rglob("*")) == []
     assert harness.board.named("verdict") == []
     assert harness.board.named("combine") == []
-    assert harness.agents() == ["harness:reviewer"]
+    assert harness.agents() == ["fabrica:reviewer"]
     assert result.decision is None
 
 
@@ -619,7 +619,7 @@ def test_a_write_error_ends_the_round_in_failure(tmp_path, monkeypatch):
     assert result.failure == (review_round.VERDICT_WRITE_FAILED_MESSAGE.format(reviewer=REVIEWER),)
     assert harness.board.named("verdict") == []
     assert harness.board.named("combine") == []
-    assert harness.agents() == ["harness:reviewer"]
+    assert harness.agents() == ["fabrica:reviewer"]
     assert [item.file for item in result.answers] == [None]
 
 
@@ -726,7 +726,7 @@ def test_round_observations_keep_reading_after_an_answer_without_a_verdict():
 
 def test_an_agent_run_with_an_error_gives_no_text_even_if_it_carries_a_result(tmp_path):
     run = agent_runner.AgentRun(
-        agent="harness:reviewer", result=SimpleNamespace(result=APPROVED), pid=1, returncode=0,
+        agent="fabrica:reviewer", result=SimpleNamespace(result=APPROVED), pid=1, returncode=0,
         timed_out=True, error=agent_runner.ERROR_TIMEOUT,
     )
     stub = StubLauncher([launcher.Launch(run, None, None, None)] * 2)
@@ -786,7 +786,7 @@ def agent_run(error=None, result=True):
     parsed = None
     if result:
         parsed = claude_command.parse_result(claude_output(result="Texto final"))
-    return agent_runner.AgentRun("harness:implementer", parsed, 1, 0, False, error)
+    return agent_runner.AgentRun("fabrica:implementer", parsed, 1, 0, False, error)
 
 
 def test_answer_text_returns_the_final_text_of_a_clean_run():

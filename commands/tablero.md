@@ -1,5 +1,5 @@
 ---
-description: Abre el tablero en vivo de las corridas de la fábrica, o la copia rescatada de una corrida con /harness:tablero <run_id>, en http://127.0.0.1 (servidor local con lista blanca; nunca expone traces.db ni los planes)
+description: Abre el tablero en vivo de las corridas de la fábrica, o la copia rescatada de una corrida con /fabrica:tablero <run_id>, en http://127.0.0.1 (servidor local con lista blanca; nunca expone traces.db ni los planes)
 argument-hint: "[run_id]"
 allowed-tools: Bash(python3:*)
 ---
@@ -12,7 +12,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/board/board.py" dashboard
 
 Si la persona pasó un `<run_id>` (`$ARGUMENTS`), ábrele la copia rescatada de esa corrida (`.harness/corridas/<run_id>/traces.db`) en vez del tablero vivo: agrega `--run <run_id>` al comando (`dashboard --run <run_id>`). El script valida el nombre y exige que la copia exista (si no, sale con `2`); el servidor que imprime usa `--traces <ruta>` en lugar de `--root`: sirve esa sola base en solo lectura, sin `board.json` ni veredictos. Nunca armes tú la ruta ni pases otro archivo.
 
-Si `${CLAUDE_PLUGIN_ROOT}` no aparece reemplazado por una ruta, busca el `installPath` de `harness@harness-marketplace` en `~/.claude/plugins/installed_plugins.json` y usa `<installPath>/board/board.py`.
+Si `${CLAUDE_PLUGIN_ROOT}` no aparece reemplazado por una ruta, busca el `installPath` de `fabrica@fabrica-marketplace` en `~/.claude/plugins/installed_plugins.json` y usa `<installPath>/board/board.py`.
 
 El script (sin `--run`) prepara `.harness/` y no copia ningún archivo; con `--run` no crea nada. En ambos casos imprime dos líneas: el comando del servidor y la URL. Según el código de salida:
 

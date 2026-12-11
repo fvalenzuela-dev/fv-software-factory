@@ -19,6 +19,8 @@ from sandbox_config import (
     check_positive_number,
 )
 
+PLUGIN_NAME = "fabrica"
+PLUGIN_AGENT_FORMAT = PLUGIN_NAME + ":{name}"
 KILL_AFTER_S = 30
 HOST_MARGIN_S = 30
 PERMISSION_MODE = "bypassPermissions"
@@ -192,6 +194,20 @@ def host_timeout(timeout_s: float) -> float:
     return timeout_s + KILL_AFTER_S + HOST_MARGIN_S
 
 
+def plugin_agent(name: str) -> str:
+    """Return the name that ``--agent`` takes for an agent of the plugin.
+
+    This is the only place that builds the plugin prefix of an agent name.
+
+    Args:
+        name: Agent name without the plugin prefix, for example ``reviewer``.
+
+    Returns:
+        The name with the plugin prefix, for example ``fabrica:reviewer``.
+    """
+    return PLUGIN_AGENT_FORMAT.format(name=name)
+
+
 def claude_args(
     agent: str,
     plugin_dir: str,
@@ -205,7 +221,7 @@ def claude_args(
     The prompt is not an argument: send it through stdin.
 
     Args:
-        agent: Agent name, for example ``harness:implementer``.
+        agent: Agent name, for example ``fabrica:implementer``.
         plugin_dir: Folder of the plugin inside the container.
         budget_usd: Spending cap passed to ``--max-budget-usd``.
         timeout_s: Inner timeout enforced by ``timeout``.

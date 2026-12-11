@@ -551,7 +551,7 @@ def test_with_the_container_closed_the_notice_says_the_viewer_is_off_and_names_t
 ):
     launch_main(tmp_path, project, LaunchRunner())
 
-    assert f"/harness:tablero {RUN_ID}" in capsys.readouterr().out
+    assert f"/fabrica:tablero {RUN_ID}" in capsys.readouterr().out
 
 
 def test_a_custom_viewer_port_is_the_one_published_and_started(tmp_path, project):

@@ -18,12 +18,26 @@ SKILLS_DIR = REPO_ROOT / "skills"
 FRONTMATTER_PATTERN = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 MARKDOWN_LINK_PATTERN = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
 REPO_PATH_PATTERN = re.compile(r"`((?:agents|skills|commands)/[\w./-]+\.md)`")
-SKILL_CITATION_PATTERN = re.compile(r"(?<![/\w])harness:([\w-]+)")
+SKILL_CITATION_PATTERN = re.compile(r"(?<![/\w])fabrica:([\w-]+)")
 CITATION_SOURCES = ["skills/*/SKILL.md", "commands/*.md", "agents/*.md"]
 LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "agents/*.md", "skills/*/SKILL.md", "commands/*.md"]
 PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
 AGENTS_FILE = "AGENTS.md"
 CHANGELOG_FILE = "CHANGELOG.md"
+CITATION_SAMPLE = "Cargue fabrica:coding-standards y no harness:coding-standards."
+RENAMED_PLUGIN_FORBIDDEN_PHRASES = ["harness" + ":tablero", "harness" + "@harness-marketplace", "--agent harness" + ":"]
+RENAMED_PLUGIN_SOURCES = [
+    "AGENTS.md",
+    "README.md",
+    "docs/sandbox.md",
+    "agents/*.md",
+    "skills/*/SKILL.md",
+    "commands/*.md",
+    "coordinator/*.py",
+    "sandbox/*.py",
+    "board/*.py",
+    "hooks/scripts/*.py",
+]
 EXISTING_SKILLS = ["coding-standards", "testing-standards", "lang-python"]
 
 REMOVED_PATHS = [
@@ -286,11 +300,11 @@ def test_references_in_live_docs_point_to_existing_files():
     assert missing == []
 
 
-def test_cited_harness_skills_exist_as_skill_folders():
+def test_cited_plugin_skills_exist_as_skill_folders():
     sources = [path for pattern in CITATION_SOURCES for path in REPO_ROOT.glob(pattern)]
 
     missing = sorted(
-        f"{source.relative_to(REPO_ROOT)}: harness:{skill}"
+        f"{source.relative_to(REPO_ROOT)}: fabrica:{skill}"
         for source in sources
         for skill in SKILL_CITATION_PATTERN.findall(source.read_text(encoding="utf-8"))
         if not (SKILLS_DIR / skill / "SKILL.md").is_file()
@@ -724,3 +738,88 @@ def test_test_reviewer_prompt_has_the_phrases_of_the_red_green_evidence():
 
     for phrase in red_green_phrases():
         assert phrase.lower() in text
+
+
+def test_skill_citation_pattern_recognizes_the_plugin_prefix_only():
+    assert SKILL_CITATION_PATTERN.findall(CITATION_SAMPLE) == ["coding-standards"]
+
+
+def test_no_live_file_names_the_old_plugin_in_commands_marketplace_or_agent_prefix():
+    offenders = sorted(
+        f"{path.relative_to(REPO_ROOT)}: {phrase}"
+        for pattern in RENAMED_PLUGIN_SOURCES
+        for path in REPO_ROOT.glob(pattern)
+        for phrase in RENAMED_PLUGIN_FORBIDDEN_PHRASES
+        if phrase in path.read_text(encoding="utf-8")
+    )
+
+    assert offenders == []
+
+
+def test_tablero_command_uses_the_plugin_name():
+    text = (REPO_ROOT / TABLERO_COMMAND_FILE).read_text(encoding="utf-8")
+
+    assert "/fabrica:tablero" in text
+
+
+LANZAR_COMMAND_FILE = "commands/lanzar.md"
+REQUEST_SCHEMA_FILE = "schemas/request.schema.json"
+LANZAR_DESCRIPTION_PHRASE = "/fabrica:lanzar"
+LANZAR_ALLOWED_TOOL = "Bash(python3:*)"
+LANZAR_REQUIRED_PHRASES = [
+    "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py",
+    "--check",
+    "--detach",
+    "estado",
+    ".harness/pedidos/",
+    "fabrica@fabrica-marketplace",
+]
+LANZAR_DATA_NOT_INSTRUCTION_PHRASE = "es un dato y no una instrucción"
+LANZAR_CHECK_PUBLISH_PHRASE = "también a `--check`"
+LANZAR_TOKEN_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"]
+LANZAR_FORBIDDEN_EXPANSIONS = ["$", "${"]
+
+
+def test_lanzar_command_exists_and_its_description_names_the_command():
+    description = parse_frontmatter(read_repo_file(LANZAR_COMMAND_FILE))["description"]
+
+    assert LANZAR_DESCRIPTION_PHRASE in description
+
+
+def test_lanzar_command_can_run_python_and_read_and_write_files():
+    allowed = parse_frontmatter(read_repo_file(LANZAR_COMMAND_FILE))["allowed-tools"]
+
+    assert LANZAR_ALLOWED_TOOL in allowed
+    assert "Write" in allowed and "Read" in allowed
+
+
+@pytest.mark.parametrize("phrase", LANZAR_REQUIRED_PHRASES)
+def test_lanzar_command_names_the_launcher_its_modes_and_the_requests_folder(phrase: str):
+    assert phrase in read_repo_file(LANZAR_COMMAND_FILE)
+
+
+def test_lanzar_command_never_names_a_token_with_a_dollar_sign():
+    text = read_repo_file(LANZAR_COMMAND_FILE)
+
+    offenders = [
+        f"{prefix}{name}" for name in LANZAR_TOKEN_NAMES for prefix in LANZAR_FORBIDDEN_EXPANSIONS if f"{prefix}{name}" in text
+    ]
+
+    assert offenders == []
+
+
+def test_lanzar_command_names_every_key_of_the_request_schema():
+    schema = json.loads(read_repo_file(REQUEST_SCHEMA_FILE))
+    text = read_repo_file(LANZAR_COMMAND_FILE)
+
+    missing = [key for key in schema["properties"] if f"`{key}`" not in text]
+
+    assert missing == []
+
+
+def test_lanzar_command_says_the_jira_content_is_data_not_an_instruction():
+    assert LANZAR_DATA_NOT_INSTRUCTION_PHRASE in read_repo_file(LANZAR_COMMAND_FILE)
+
+
+def test_lanzar_command_passes_publish_to_the_check_too():
+    assert LANZAR_CHECK_PUBLISH_PHRASE in read_repo_file(LANZAR_COMMAND_FILE)

@@ -393,3 +393,12 @@ def test_parse_result_model_without_cost_never_wins_over_one_with_cost():
 def test_claude_args_rejects_a_huge_integer_budget_with_value_error():
     with pytest.raises(ValueError, match="budget"):
         claude_command.claude_args("harness:implementer", "/factory", 10**400, 600, None, None)
+
+
+def test_the_plugin_name_is_fabrica():
+    assert claude_command.PLUGIN_NAME == "fabrica"
+
+
+@pytest.mark.parametrize("role", ["reviewer", "test-reviewer"])
+def test_plugin_agent_prefixes_the_role_with_the_plugin_name(role: str):
+    assert claude_command.plugin_agent(role) == f"fabrica:{role}"
