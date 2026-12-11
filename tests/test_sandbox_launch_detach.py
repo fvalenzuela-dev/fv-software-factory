@@ -851,3 +851,26 @@ def test_the_spawn_default_is_the_real_one(monkeypatch):
 
     assert seen["services"].spawn is launch.spawn_detached
     assert seen["services"].read_start_token.__name__ == "read_start_token"
+
+
+def test_a_run_folder_that_cannot_be_created_exits_5_without_starting(tmp_path, project, capsys):
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("file", encoding="utf-8")
+    spawn = FakeSpawn()
+
+    code = detach_main(tmp_path, project, LaunchRunner(), spawn, extra=["--output-dir", str(blocker)])
+
+    assert code == launch.EXIT_INFRA
+    assert spawn.commands == []
+    assert "NotADirectoryError" in capsys.readouterr().err
+
+
+def test_a_log_that_is_not_a_regular_file_is_ignored(project, capsys):
+    write_status(project)
+    (run_folder(project) / LOG_FILE).mkdir()
+
+    code, out, _ = status_out(project, capsys)
+
+    assert code == 0
+    assert launch.LOG_HEADER_LINE not in out
+    assert BRANCH in out
