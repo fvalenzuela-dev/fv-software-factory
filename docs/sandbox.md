@@ -197,6 +197,21 @@ El aviso dice `Publicada: sí|no` y `PR: <url>`; si algo falló da un problema p
 
 Límites: sin `--publish` no publica; una corrida desacoplada (`--detach`) no se corta con `Ctrl-C` (el proceso va en otra sesión): la acotan `total_timeout_s` del pedido y el timeout del host, y una que sigue viva se corta con `docker exec -u factory fabrica-<run_id> python3 -I /factory/coordinator/stop.py --repo /workspace/repo --id <id>`; `docker start` deja solo `sleep infinity` sin cortafuegos (si `rescatar` lanzara algún día un agente habría que reaplicarlo); un `pids.json` huérfano (el coordinador murió sin cerrar) cuesta el tope de 120 s.
 
+### Corrida real (Fase 3)
+
+Corridas del pedido 5 de la Fase 3, hechas por la persona el 2026-12-11 contra `kuroroluzbell/fabrica-juguete`, con la imagen `fabrica-sandbox` reconstruida y la fábrica en `main` con los pedidos 1 a 4 de la Fase 3:
+
+| Corrida | Camino y opciones | Resultado | Gasto |
+|---|---|---|---|
+| `real-contar-palabras-20261211-182903` | directo, sin `--publish`, en primer plano | aceptada, código 0; rama `feature/real-contar-palabras` traída al host sin checkout; `plugin_source: git` | 0,41 USD de 2 |
+| `real-slugify-largo-20261211-183136` | completo, `--detach --publish` | aceptada (`run.py` 0); el lanzador salió con 4 («aceptada con problemas al publicar») | 0,82 USD de 5 |
+| `real-publicar-20261211-184421` | directo, `--publish`, token regenerado | aceptada, código 0; `Publicada: sí`; PR real `https://github.com/kuroroluzbell/fabrica-juguete/pull/2` | 0,31 USD de 2 |
+
+- **Publicación fallida (segunda corrida):** el push falló con `remote: Invalid username or token … Authentication failed` (código 128), porque el `GH_TOKEN` exportado no era válido (la persona lo regeneró después). Demostró que `estado` funciona con una corrida desacoplada, que un fallo de publicación da el código 4 sin perder la rama (quedó en el host) y que el aviso da `git push origin <rama>` para publicarla a mano.
+- **`gh pr create` confirmado:** la tercera corrida abrió un PR real desde el repo nuevo y sin checkout que arma `publish.py`. Era el riesgo abierto de la publicación (D153, pedido `fase-3-publicacion`) y quedó confirmado.
+- **Inconsistencia conocida, observada:** el resumen versionado (`docs/tareas/<id>.md`) y el `report` de `run.py` dicen «Publicada: no | PR: sin PR» aunque el lanzador sí publicó, porque `run.py` corre con `--no-publish` y la publicación es un paso posterior. La verdad está en `resultado.json` (`publish`) y en `estado`.
+- Las preguntas 1 y 2 de «Preguntas de la medición» siguen abiertas tras la Fase 3 (a cargo de la persona).
+
 ## Experimentos
 
 Resultados de las corridas reales del 2026-12-05 (Claude Code `2.1.337`, imagen `fabrica-sandbox`). Para cada experimento vale la corrida más reciente: la corrida 1 (`20261205-200256`) fue completa y la corrida 2 (`20261205-201834`, `--only E3,E4,E6,E11`) repitió lo que falló tras las correcciones de esta etapa. El rescate de `traces.db` terminó `ok` en ambas.
