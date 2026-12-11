@@ -33,6 +33,7 @@ from launch_support import (  # noqa: F401 - ``project`` is a fixture used by na
     is_image_inspect,
     launch_main,
     project,
+    rescue_main,
     result_json,
     run_folder,
     status_main,
@@ -1017,3 +1018,14 @@ def test_detach_with_only_the_alias_starts_a_command_without_the_value_or_the_al
     assert len(spawn.commands) == 1
     assert ALIAS_VALUE not in everything
     assert experiments.CLAUDE_TOKEN_ALIAS_NAME not in everything
+
+
+def test_estado_and_rescatar_do_not_ask_for_any_claude_token(tmp_path, project, capsys, monkeypatch):
+    monkeypatch.delenv(CLAUDE_TOKEN, raising=False)
+
+    rescue_code = rescue_main(project, LaunchRunner(), environ={})
+    status_code = status_main(project, LaunchRunner())
+
+    err = capsys.readouterr().err
+    assert rescue_code == launch.EXIT_USAGE and status_code == launch.EXIT_USAGE
+    assert CLAUDE_TOKEN not in err
