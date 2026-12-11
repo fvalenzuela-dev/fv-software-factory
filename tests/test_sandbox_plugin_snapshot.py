@@ -96,7 +96,7 @@ def test_the_tar_has_the_plugin_files_with_relative_names(tmp_path: Path):
 
     plugin_snapshot.write_tarball(root, tarball)
 
-    assert sorted(names_in(tarball)) == ["agents/x.md", MANIFEST_RELATIVE, "sandbox/launch.py"]
+    assert sorted(names_in(tarball)) == sorted(["agents/x.md", MANIFEST_RELATIVE, "sandbox/launch.py"])
 
 
 def test_the_content_of_a_file_is_kept(tmp_path: Path):
