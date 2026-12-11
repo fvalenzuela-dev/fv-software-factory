@@ -1,9 +1,9 @@
 {
-  "name": "harness",
+  "name": "fabrica",
   "version": "0.14.0",
   "description": "Harness de desarrollo: sub-agentes (explorer, planner, implementer, reviewer, test-reviewer), reglas de código y pruebas (con skills por lenguaje, como lang-python), desarrollo guiado por pruebas (TDD estricto), y hooks de seguridad que bloquean el acceso a secretos y a bases de datos remotas.",
   "author": {
     "name": "Fernando Valenzuela"
   },
-  "keywords": ["harness", "agents", "code-review", "testing", "security"]
+  "keywords": ["fabrica", "harness", "agents", "code-review", "testing", "security"]
 }

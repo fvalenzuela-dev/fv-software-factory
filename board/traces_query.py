@@ -160,7 +160,7 @@ def job_events(conn: sqlite3.Connection, job_id: str, after_id: int = 0) -> List
 
 
 def bare_agent_type(agent_type: Optional[str]) -> Optional[str]:
-    """Return the agent type without its plugin prefix (``harness:planner`` -> ``planner``)."""
+    """Return the agent type without its plugin prefix (``fabrica:planner`` -> ``planner``)."""
     if agent_type is None:
         return None
     return agent_type.rpartition(AGENT_TYPE_SEPARATOR)[2]

@@ -114,7 +114,7 @@ def run_agent(
     is a valid result with ``is_error`` set, so its cost is still recorded.
 
     Args:
-        agent: Agent name, for example ``harness:implementer``.
+        agent: Agent name, for example ``fabrica:implementer``.
         prompt: Text sent through stdin.
         cwd: Directory where Claude runs.
         plugin_dir: Plugin folder passed to ``--plugin-dir``.

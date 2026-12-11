@@ -71,7 +71,7 @@ La Fase 0 valida las piezas básicas de la fábrica dentro de un contenedor Dock
 
 Para **lanzar una corrida real** desde su proyecto: `python3 sandbox/launch.py --repo <proyecto> --request <pedido.json>`, con `CLAUDE_CODE_OAUTH_TOKEN` exportado (con `--publish` y `GH_TOKEN` exportado, un token fino limitado al repo con `Contents` y `Pull requests`, también publica la rama y abre el PR; el token actúa como su dueño, ver el riesgo en `docs/sandbox.md`). Prepara el contenedor, corre el coordinador, trae la rama al repo local (sin checkout), rescata `traces.db` en `<proyecto>/.harness/corridas/<run_id>/` y cierra el contenedor; detalle y códigos de salida en [`docs/sandbox.md`](./docs/sandbox.md), "Lanzador (Fase 3)".
 
-Antes de empezar revisa que su rama no esté detrás de su upstream (`git pull`) y que la imagen exista; con `Ctrl-C` o al vencer el tiempo corta en orden (corre `stop.py` dentro y espera a que el coordinador cierre su trabajo) y rescata igual. Si el host se cae o algo falla y el contenedor queda vivo: `python3 sandbox/launch.py rescatar <run_id>` (trae la rama, rescata `traces.db` y cierra el contenedor; no necesita token). Mientras corre, el visor en vivo está en la URL que imprime (`http://127.0.0.1:<puerto>/`; `--no-viewer` lo apaga, `--viewer-port` fija el puerto); una corrida ya rescatada se abre con `/harness:tablero <run_id>`.
+Antes de empezar revisa que su rama no esté detrás de su upstream (`git pull`) y que la imagen exista; con `Ctrl-C` o al vencer el tiempo corta en orden (corre `stop.py` dentro y espera a que el coordinador cierre su trabajo) y rescata igual. Si el host se cae o algo falla y el contenedor queda vivo: `python3 sandbox/launch.py rescatar <run_id>` (trae la rama, rescata `traces.db` y cierra el contenedor; no necesita token). Mientras corre, el visor en vivo está en la URL que imprime (`http://127.0.0.1:<puerto>/`; `--no-viewer` lo apaga, `--viewer-port` fija el puerto); una corrida ya rescatada se abre con `/fabrica:tablero <run_id>`.
 
 Para cortar una corrida colgada desde fuera, donde corre el coordinador (en el contenedor, con `docker exec`): `python3 coordinator/stop.py --repo <ruta> --id <id>`. Escribe una marca de parada, corta solo el grupo de procesos del agente de esa corrida y nunca toca otro proceso; sale con `0` si pidió el corte, `2` ante un error y `3` si no hay una corrida en curso.
 
@@ -82,8 +82,10 @@ Para lanzar una corrida de punta a punta (sin agente orquestador): `python3 -I c
 Hoy el plugin (`.claude-plugin/plugin.json`) **se carga desde una carpeta local**, igual que lo hace el sandbox:
 
 ```bash
-claude --plugin-dir /ruta/a/harness
+claude --plugin-dir /ruta/a/fabrica
 ```
+
+El plugin se llama `fabrica` (agentes `fabrica:<agente>`, comandos `/fabrica:<comando>`), así que **convive** con el plugin interactivo `harness` (sus comandos y agentes ya no chocan con los de la fábrica).
 
 Requisitos: Claude Code instalado, `python3` (3.9 o superior) en el `PATH` y un clon de este repositorio. **Instalarlo desde un marketplace todavía no es posible:** el repo no tiene `.claude-plugin/marketplace.json`; depende del ítem "Publicar el repositorio git e instalarlo en el equipo" del [Roadmap](#roadmap). Las secciones "Actualizar" y "Aviso de actualización" describen cómo funcionará con ese marketplace y no aplican a una carga con `--plugin-dir`.
 
@@ -92,11 +94,11 @@ Requisitos: Claude Code instalado, `python3` (3.9 o superior) en el `PATH` y un 
 Para ver las corridas de la fábrica del proyecto por fase, con las fichas de cada revisor, ejecutar en Claude Code:
 
 ```
-/harness:tablero
+/fabrica:tablero
 ```
 
 - Levanta en segundo plano un servidor propio del plugin (`board/trace_server.py`) y muestra la URL (por defecto `http://127.0.0.1:8765/`; si el puerto está ocupado, propone otro con `--port`). Además del estado de los trabajos, el servidor responde con las trazas y las estadísticas guardadas en `.harness/traces.db` (la base se abre solo en lectura).
-- `/harness:tablero <run_id>` abre la copia rescatada de una corrida (`.harness/corridas/<run_id>/traces.db`) en solo lectura, sin `board.json` ni veredictos.
+- `/fabrica:tablero <run_id>` abre la copia rescatada de una corrida (`.harness/corridas/<run_id>/traces.db`) en solo lectura, sin `board.json` ni veredictos.
 - Solo escucha en `127.0.0.1` (la opción `--bind all` existe únicamente para el contenedor del sandbox, ver `docs/sandbox.md`; este comando nunca la usa), rechaza cualquier `Host` ajeno y sirve únicamente una lista blanca de archivos (la página del tablero, `/traces.js`, `/stats.js`, `board.json` y los veredictos de cada trabajo): nunca la base de trazas, los planes ni el código y los archivos con secretos del proyecto.
 - Un `.harness/index.html` que dejó el tablero anterior ya no se usa (el servidor nunca lo sirve) y se puede borrar.
 - Tiene tres pestañas: "Tablero" (los trabajos por fase), "Trazas" y "Estadísticas". En "Trazas" se elige un trabajo de la lista y se ve su **cascada**: un carril por agente agrupado por etapa e iteración (los datos viejos que traen tanda se ven como "Tanda N (histórica)"), con la duración de cada barra, los revisores en paralelo y los tokens al pasar el cursor. Al pulsar una barra se ven las herramientas de ese agente (nombre, estado, duración, entrada y resultado ya redactados). El carril de la sesión principal (grupo "Sesión principal") se acota al tramo de eventos del trabajo y sus tokens y duración se marcan "de la sesión (compartido)", porque la sesión pudo atender otros trabajos.
@@ -113,8 +115,8 @@ En un proyecto que ya tiene la carpeta `.harness/`, el harness guarda solo, medi
 > Depende del marketplace, que aún no existe (ver "Instalación"). Con `--plugin-dir` basta con actualizar el clon.
 
 ```bash
-claude plugin marketplace update harness-marketplace
-claude plugin update harness@harness-marketplace
+claude plugin marketplace update fabrica-marketplace
+claude plugin update fabrica@fabrica-marketplace
 ```
 
 Ejecutar `/reload-plugins` o reiniciar Claude Code para aplicar los cambios.
@@ -123,10 +125,10 @@ Ejecutar `/reload-plugins` o reiniciar Claude Code para aplicar los cambios.
 
 > Depende del marketplace (ver "Instalación"): sin él, el hook no encuentra el clon del marketplace y queda en silencio.
 
-Al abrir Claude Code (evento `SessionStart`, solo al iniciar la sesión), el harness revisa en GitHub si hay una versión más nueva del plugin. Si la hay, muestra este aviso en pantalla:
+Al abrir Claude Code (evento `SessionStart`, solo al iniciar la sesión), la fábrica revisa en GitHub si hay una versión más nueva del plugin. Si la hay, muestra este aviso en pantalla:
 
 ```
-Hay una actualización del harness disponible: 0.1.0 → 0.2.0. Para instalarla: /plugin marketplace update harness-marketplace y luego /plugin update harness@harness-marketplace. Luego ejecute /reload-plugins o reinicie Claude Code.
+Hay una actualización de la fábrica disponible: 0.1.0 → 0.2.0. Para instalarla: /plugin marketplace update fabrica-marketplace y luego /plugin update fabrica@fabrica-marketplace. Luego ejecute /reload-plugins o reinicie Claude Code.
 ```
 
 Cómo funciona:
@@ -143,7 +145,7 @@ Para forzar una nueva consulta, o si algo no funciona, se puede borrar `update-c
 ### Probar cambios locales (para quien mantiene el harness)
 
 ```bash
-claude --plugin-dir /ruta/a/harness
+claude --plugin-dir /ruta/a/fabrica
 ```
 
 Carga la versión de la carpeta solo para esa sesión, sin instalarla.

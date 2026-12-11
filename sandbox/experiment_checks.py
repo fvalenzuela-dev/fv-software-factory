@@ -56,7 +56,6 @@ PREFIX_COUNT_SQL = 'SELECT COUNT(*) AS total FROM "{table}" WHERE instr("{column
 IDENTIFIER_QUOTE = '"'
 FACTORY_EVENTS_SQL = "SELECT kind, detail_json FROM events WHERE job_id = ? AND kind IN (?, ?, ?) ORDER BY id"
 FACTORY_EVENT_KINDS = (board.TRACE_KIND_AGENT_RUN, board.TRACE_KIND_RUN_TOTALS, board.TRACE_KIND_CLOSE)
-HARNESS_AGENT_PREFIX = "harness:"
 EXIT_ACCEPTED = 0
 EXIT_NOT_ACCEPTED = 1
 SUMMARY_MISSING_ITEM = "the summary in the work branch"
@@ -342,7 +341,7 @@ def evaluate_agent_role(result: AgentResult, role: str) -> Outcome:
     """Evaluate E2: the plugin loads and the chosen agent answers.
 
     Args:
-        result: Parsed result of a call made with ``--agent harness:<role>``.
+        result: Parsed result of a call made with ``--agent fabrica:<role>``.
         role: Role name the agent should mention, for example ``implementer``.
 
     Returns:
@@ -552,7 +551,7 @@ def evaluate_factory_run(
         job_id: Job id of the run (the request ``slug``).
         exit_code: Exit code of ``run.py``.
         summary_present: Whether ``docs/tareas/<id>.md`` exists in the work branch.
-        expected_agents: Agent names without the ``harness:`` prefix that must have an ``agent_run``.
+        expected_agents: Agent names without the plugin prefix that must have an ``agent_run``.
 
     Returns:
         ``passed`` for an accepted run (code ``0``) with every record, ``partial`` for a
@@ -561,7 +560,7 @@ def evaluate_factory_run(
     """
     events = _factory_events(conn, job_id)
     seen = {
-        str(detail.get("agent", "")).replace(HARNESS_AGENT_PREFIX, "", 1)
+        traces_query.bare_agent_type(str(detail.get("agent", "")))
         for kind, detail in events
         if kind == board.TRACE_KIND_AGENT_RUN
     }

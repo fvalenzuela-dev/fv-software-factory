@@ -13,13 +13,13 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 import agent_runner
+import claude_command
 import process_runner
 import run_control
 import run_log
 import run_trace
 import spending
 
-PLUGIN_AGENT_FORMAT = "harness:{name}"
 FAILURE_LIMIT = 300
 NOT_LAUNCHED_TEXT = "no se lanzó: {reason}"
 LAUNCH_FAILED_TEXT = "no se lanzó, argumento inválido: {reason}"
@@ -32,9 +32,9 @@ def agent_id(name: str) -> str:
         name: Agent name without the plugin prefix, for example ``reviewer``.
 
     Returns:
-        The name with the plugin prefix, for example ``harness:reviewer``.
+        The name with the plugin prefix, for example ``fabrica:reviewer``.
     """
-    return PLUGIN_AGENT_FORMAT.format(name=name)
+    return claude_command.plugin_agent(name)
 
 
 @dataclass(frozen=True)

@@ -27,7 +27,8 @@ CACHE_TEMP_SUFFIX = ".tmp"
 CHECKED_AT_KEY = "checked_at"
 REMOTE_VERSION_KEY = "remote_version"
 CHECK_INTERVAL_SECONDS = 86400
-MARKETPLACE_NAME = "harness-marketplace"
+PLUGIN_NAME = "fabrica"
+MARKETPLACE_NAME = "fabrica-marketplace"
 KNOWN_MARKETPLACES_RELATIVE_PATH = os.path.join("plugins", "known_marketplaces.json")
 DEFAULT_MARKETPLACE_RELATIVE_PATH = os.path.join("plugins", "marketplaces", MARKETPLACE_NAME)
 INSTALL_LOCATION_KEY = "installLocation"
@@ -50,9 +51,9 @@ HOME_SHORTCUT = "~"
 SUCCESS_EXIT_CODE = 0
 SYSTEM_MESSAGE_KEY = "systemMessage"
 UPDATE_MESSAGE_TEMPLATE = (
-    "Hay una actualización del harness disponible: {installed} → {remote}. "
+    "Hay una actualización de la fábrica disponible: {installed} → {remote}. "
     "Para instalarla: /plugin marketplace update " + MARKETPLACE_NAME + " "
-    "y luego /plugin update harness@" + MARKETPLACE_NAME + ". "
+    "y luego /plugin update " + PLUGIN_NAME + "@" + MARKETPLACE_NAME + ". "
     "Luego ejecute /reload-plugins o reinicie Claude Code."
 )
 
@@ -190,7 +191,7 @@ def find_marketplace_dir(config_dir):
 
     Uses ``installLocation`` from ``<config_dir>/plugins/known_marketplaces.json``
     when it points to an existing directory; otherwise falls back to the default
-    ``<config_dir>/plugins/marketplaces/harness-marketplace``. Returns ``None``
+    ``<config_dir>/plugins/marketplaces/fabrica-marketplace``. Returns ``None``
     when neither exists or ``config_dir`` is not a string. The registry file is
     internal to Claude Code, so any unexpected content is ignored.
     """

@@ -52,6 +52,7 @@ for _folder in (SANDBOX_DIR, ROOT_DIR / "board", ROOT_DIR / "coordinator", ROOT_
         sys.path.insert(0, str(_folder))
 
 import board  # noqa: E402
+import claude_command  # noqa: E402
 import closing  # noqa: E402
 import docker_command  # noqa: E402
 import experiments  # noqa: E402
@@ -215,7 +216,7 @@ RESULT_FILE_LINE = "Detalle de la corrida: {path}"
 VIEWER_LINE = "Visor en vivo: {url}"
 VIEWER_FAILED_LINE = "El visor en vivo no arrancó; la corrida siguió sin él."
 VIEWER_STOPPED_LINE = "El visor en vivo se apagó con el contenedor."
-BOARD_HINT_LINE = "Para ver la copia rescatada: /harness:tablero {run_id}"
+BOARD_HINT_LINE = "Para ver la copia rescatada: /" + claude_command.PLUGIN_NAME + ":tablero {run_id}"
 CUT_SHORT_LINE = (
     "Se cortó el rescate: el contenedor {container} sigue vivo. Para recuperarlo: "
     "python3 sandbox/launch.py " + RESCUE_COMMAND + " {run_id}"

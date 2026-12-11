@@ -69,10 +69,10 @@ DETAIL_LIMIT = 500
 SECRET_MASK = "[masked]"
 USAGE_ERROR_CODE = 2
 
-EXPLORER_AGENT = "harness:explorer"
-PLANNER_AGENT = "harness:planner"
 IMPLEMENTER_ROLE = "implementer"
-IMPLEMENTER_AGENT = f"harness:{IMPLEMENTER_ROLE}"
+EXPLORER_AGENT = claude_command.plugin_agent("explorer")
+PLANNER_AGENT = claude_command.plugin_agent("planner")
+IMPLEMENTER_AGENT = claude_command.plugin_agent(IMPLEMENTER_ROLE)
 E8_BUDGET_USD = 0.01
 WORD_SEED = 20261205
 WORD_PREFIX = "kiwi-"
