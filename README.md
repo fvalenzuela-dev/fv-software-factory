@@ -97,7 +97,7 @@ Con el plugin cargado, desde Claude Code y en el proyecto donde quiere el cambio
 /fabrica:lanzar <texto del pedido o clave de Jira> [--publish]
 ```
 
-**Antes de abrir `claude`**, exporte en su terminal el token de Claude (y `GH_TOKEN` si va a usar `--publish`): el comando nunca lee, imprime ni pide un token, el lanzador lo hereda del entorno. Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de los comandos de su herramienta Bash (comportamiento no documentado), así que dentro de `claude` hay que exportar el mismo token con el nombre `FABRICA_CLAUDE_TOKEN`: el lanzador lo usa solo si falta `CLAUDE_CODE_OAUTH_TOKEN` y nunca lo pasa a otro proceso. Una función de zsh que lee ambos del Llavero de macOS y los pone solo en el entorno de `claude` (los nombres de servicio del Llavero son de ejemplo; adáptelos):
+**Antes de abrir `claude`**, exporte en su terminal el token de Claude (y `GH_TOKEN` si va a usar `--publish`): el comando nunca lee, imprime ni pide un token, el lanzador lo hereda del entorno. Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de los comandos de su herramienta Bash (comportamiento no documentado), así que dentro de `claude` hay que exportar el mismo token con el nombre `FABRICA_CLAUDE_TOKEN`: el lanzador lo usa solo si falta `CLAUDE_CODE_OAUTH_TOKEN` y no se lo pasa a `docker` ni al contenedor. Una función de zsh que lee ambos del Llavero de macOS y los pone solo en el entorno de `claude` (los nombres de servicio del Llavero son de ejemplo; adáptelos):
 
 ```zsh
 fabrica() {

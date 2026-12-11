@@ -227,7 +227,7 @@ def with_claude_token_alias(environ: Mapping[str, str]) -> Dict[str, str]:
     Claude Code removes the standard token variable from the environment of the commands of its Bash
     tool, so a launch started from a Claude Code session never sees it. The alias is a second name
     that Claude Code leaves alone: it only fills the standard name when that one is missing or
-    empty, and it is always dropped from the copy so it never reaches a child process.
+    empty, and it is always dropped from the copy so it never reaches a process started with this environment.
 
     Args:
         environ: Environment of the terminal; it is never modified.

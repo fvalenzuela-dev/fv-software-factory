@@ -188,7 +188,7 @@ Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de los comandos de su he
 - **D190:** mecanismo por variable de entorno; no se lee el Llavero ni un archivo desde el código (`S-01`). La lectura del Llavero queda en la función de shell del README.
 - **D191:** `sandbox/experiments.py` (E1 a E14) no acepta el alias; los corre la persona en su terminal.
 
-`launch.main` aplica `experiments.with_claude_token_alias` una sola vez: la copia del entorno lleva `CLAUDE_CODE_OAUTH_TOKEN` y nunca el alias, así que ningún proceso hijo lo hereda y el `docker exec` del coordinador sigue pasando solo el nombre estándar con `-e`. `--detach` hereda el entorno del padre y su propio `main` lo resuelve otra vez. `protect_secrets.py` bloquea leer el alias por nombre (`S-02`).
+`launch.main` aplica `experiments.with_claude_token_alias` una sola vez: la copia del entorno lleva `CLAUDE_CODE_OAUTH_TOKEN` y nunca el alias, así que el alias no llega a los procesos que lanza el ejecutor de comandos del lanzador (`docker`, con `plain_env` o `claude_env`) ni al contenedor (`docker_command.ALLOWED_SECRET_NAMES` no cambia); el git del host y el proceso de `--detach` heredan el entorno de la terminal, igual que hoy con `CLAUDE_CODE_OAUTH_TOKEN` y `GH_TOKEN`. El `docker exec` del coordinador sigue pasando solo el nombre estándar con `-e`. `--detach` hereda el entorno de la terminal (con el alias) y su propio `main` lo resuelve otra vez. `protect_secrets.py` bloquea leer el alias por nombre (`S-02`).
 
 ### `rescatar`
 
