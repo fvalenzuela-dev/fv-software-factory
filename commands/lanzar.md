@@ -49,7 +49,7 @@ Si la persona escribió `--publish` en los argumentos, pásalo también a `--che
 `--check` valida el pedido, el repo (rama libre, base al día) y el entorno sin tocar Docker; dentro de `.harness/pedidos/` exige que el archivo se llame `<id>.json`. Según el código de salida:
 
 - **0:** imprime `Pedido válido: …`; sigue al paso 4.
-- **2:** muestra los motivos (uno por línea), corrige el pedido con la persona, guárdalo de nuevo y repite `--check` hasta que dé `0`. Si el motivo es que falta el token de Claude, dile a la persona que debe exportarlo en su terminal **antes de abrir `claude`** (por ejemplo `export CLAUDE_CODE_OAUTH_TOKEN=...`) y reiniciar la sesión; nunca lo leas, lo imprimas ni lo pidas en el chat.
+- **2:** muestra los motivos (uno por línea), corrige el pedido con la persona, guárdalo de nuevo y repite `--check` hasta que dé `0`. Si el motivo es que falta el token de Claude, dile a la persona que debe exportar `FABRICA_CLAUDE_TOKEN` en su terminal **antes de abrir `claude`** (Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de sus comandos; el README trae una función de shell que lo lee del Llavero) y reiniciar la sesión; nunca lo leas, lo imprimas ni lo pidas en el chat.
 
 ## 4. Confirmar y lanzar
 
@@ -79,6 +79,6 @@ y resume lo que imprime (en curso o terminada, resultado, rama, PR y las última
 
 ## Reglas
 
-- Nunca leas, imprimas ni pongas en un comando el token de Claude ni el de GitHub: el lanzador los hereda del entorno de la terminal.
+- Nunca leas, imprimas ni pongas en un comando el token de Claude (ni su alias `FABRICA_CLAUDE_TOKEN`) ni el de GitHub: el lanzador los hereda del entorno de la terminal.
 - No edites `.harness/` a mano salvo el pedido de este comando; no toques `board.json` ni las carpetas de corridas.
 - No intentes arreglar un error de Docker, de la imagen o de git por tu cuenta: muestra el mensaje del lanzador y deja que la persona decida.

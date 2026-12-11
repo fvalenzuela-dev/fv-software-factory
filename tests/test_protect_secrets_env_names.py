@@ -38,12 +38,18 @@ BLOCKED_COMMANDS = [
     "docker container inspect fabrica-x",
     "docker ps && docker inspect fabrica-x",
     "docker run -e GH_TOKEN=$GH_TOKEN imagen",
+    "echo $FABRICA_CLAUDE_TOKEN",
+    'echo "${FABRICA_CLAUDE_TOKEN}"',
+    "printenv FABRICA_CLAUDE_TOKEN",
+    "python3 -c \"import os; print(os.environ['FABRICA_CLAUDE_TOKEN'])\"",
+    "node -e 'console.log(process.env.FABRICA_CLAUDE_TOKEN)'",
 ]
 
 ALLOWED_COMMANDS = [
     "docker exec -e CLAUDE_CODE_OAUTH_TOKEN fabrica claude -p hola",
     "docker run -e GH_TOKEN imagen",
     "docker exec -e GH_TOKEN -e GITHUB_TOKEN fabrica gh auth status",
+    "docker exec -e FABRICA_CLAUDE_TOKEN x true",
     "echo $GH_TOKENS_COUNT",
     "echo $MY_GH_TOKEN",
     "echo $HOME",
@@ -131,3 +137,7 @@ def test_hook_ignores_non_string_command():
     result = run_hook(payload)
 
     assert result.returncode == ALLOW_CODE
+
+
+def test_the_claude_token_alias_is_a_sensitive_variable_name():
+    assert "FABRICA_CLAUDE_TOKEN" in protect_secrets.SENSITIVE_VARIABLE_NAMES

@@ -175,6 +175,11 @@ IMAGE_MISSING_MESSAGE = (
 MISSING_TOKEN_MESSAGE = (
     "falta {name} en el entorno; expórtela en esta terminal antes de lanzar (no se pasa como argumento)"
 )
+MISSING_CLAUDE_TOKEN_MESSAGE = (
+    f"falta {experiments.CLAUDE_TOKEN_NAME} en el entorno; expórtela en esta terminal antes de lanzar o, "
+    "si lanza desde Claude Code (que la quita del entorno de sus comandos), exporte "
+    f"{experiments.CLAUDE_TOKEN_ALIAS_NAME} antes de abrir claude (nunca como argumento)"
+)
 INVALID_REQUEST_MESSAGE = "pedido inválido ({path}): {reason}"
 INVALID_CONFIG_MESSAGE = "configuración inválida: {detail}"
 ERROR_MESSAGE = "error: {detail}"
@@ -383,8 +388,8 @@ class Finish:
 def spawn_detached(command: List[str], log: BinaryIO) -> int:
     """Start ``command`` in a new session, without a shell or stdin, with its output in ``log``.
 
-    The environment is inherited as it is (``env=None``): the token of the terminal reaches the
-    process without this module ever naming it, and it never travels in the command line.
+    The environment is inherited as it is (``env=None``): the token of the terminal, or its alias, reaches
+    the process, whose own ``main`` resolves it again, and it never travels in the command line.
 
     Args:
         command: Program and arguments.
@@ -1451,7 +1456,7 @@ def validate_launch(options: argparse.Namespace, services: Services, check_docke
         LaunchError: With the reason (``RequestRejectedError`` carries every reason of the request).
     """
     if not services.environ.get(experiments.CLAUDE_TOKEN_NAME):
-        raise LaunchError(MISSING_TOKEN_MESSAGE.format(name=experiments.CLAUDE_TOKEN_NAME))
+        raise LaunchError(MISSING_CLAUDE_TOKEN_MESSAGE)
     try:
         data = schema_check.read_json(str(options.request))
     except ValueError as error:
@@ -2022,7 +2027,7 @@ def main(
     arguments = list(sys.argv[1:] if argv is None else argv)
     services = Services(
         runner=runner or experiments.system_command_runner,
-        environ=os.environ if environ is None else environ,
+        environ=experiments.with_claude_token_alias(os.environ if environ is None else environ),
         now=now or datetime.now,
         clock=clock or time.monotonic,
         git=git,

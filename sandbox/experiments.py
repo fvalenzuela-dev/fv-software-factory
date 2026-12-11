@@ -52,6 +52,7 @@ TARBALL_SUFFIX = ".tar"
 RESULTS_FILE_NAME = "results.json"
 RUN_ID_FORMAT = "%Y%m%d-%H%M%S"
 CLAUDE_TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
+CLAUDE_TOKEN_ALIAS_NAME = "FABRICA_CLAUDE_TOKEN"
 GITHUB_TOKEN_NAME = "GH_TOKEN"
 GITHUB_EXPERIMENT_ID = "E9"
 OPT_IN_EXPERIMENTS = ("E13", "E14")
@@ -218,6 +219,27 @@ def make_secret_word(seed: int = WORD_SEED) -> str:
     """
     digits = random.Random(seed).randrange(10**WORD_DIGITS)
     return f"{WORD_PREFIX}{digits:0{WORD_DIGITS}d}"
+
+
+def with_claude_token_alias(environ: Mapping[str, str]) -> Dict[str, str]:
+    """Return a copy of ``environ`` where the Claude token alias backs up the standard name.
+
+    Claude Code removes the standard token variable from the environment of the commands of its Bash
+    tool, so a launch started from a Claude Code session never sees it. The alias is a second name
+    that Claude Code leaves alone: it only fills the standard name when that one is missing or
+    empty, and it is always dropped from the copy so it never reaches a process started with this environment.
+
+    Args:
+        environ: Environment of the terminal; it is never modified.
+
+    Returns:
+        A new mapping without the alias key and with the standard name set from the alias when needed.
+    """
+    resolved = {key: value for key, value in environ.items() if key != CLAUDE_TOKEN_ALIAS_NAME}
+    alias_value = environ.get(CLAUDE_TOKEN_ALIAS_NAME)
+    if not resolved.get(CLAUDE_TOKEN_NAME) and alias_value:
+        resolved[CLAUDE_TOKEN_NAME] = alias_value
+    return resolved
 
 
 @dataclass

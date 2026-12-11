@@ -953,3 +953,73 @@ def test_a_snapshot_over_the_limit_fails_the_preparation_before_docker_run(
     assert "snapshot" in failure
     assert not runner.has(is_run)
     assert not runner.has(is_tar)
+
+
+# ---------------------------------------------------------------- token alias for launches from Claude Code
+
+ALIAS_VALUE = "alias-value-1a2b3c"
+STANDARD_VALUE = "standard-value-4d5e6f"
+OTHER_VARIABLES = {"PATH": "/bin"}
+
+
+def test_the_claude_token_alias_name_is_the_agreed_one():
+    assert experiments.CLAUDE_TOKEN_ALIAS_NAME == "FABRICA_CLAUDE_TOKEN"
+
+
+def test_an_alias_alone_becomes_the_standard_token_and_is_removed():
+    environ = {experiments.CLAUDE_TOKEN_ALIAS_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
+
+    resolved = experiments.with_claude_token_alias(environ)
+
+    assert resolved == {experiments.CLAUDE_TOKEN_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
+
+
+def test_the_standard_token_wins_over_the_alias_and_the_alias_is_removed():
+    environ = {
+        experiments.CLAUDE_TOKEN_NAME: STANDARD_VALUE,
+        experiments.CLAUDE_TOKEN_ALIAS_NAME: ALIAS_VALUE,
+        **OTHER_VARIABLES,
+    }
+
+    resolved = experiments.with_claude_token_alias(environ)
+
+    assert resolved == {experiments.CLAUDE_TOKEN_NAME: STANDARD_VALUE, **OTHER_VARIABLES}
+
+
+def test_an_empty_standard_token_counts_as_missing_and_the_alias_fills_it():
+    environ = {
+        experiments.CLAUDE_TOKEN_NAME: "",
+        experiments.CLAUDE_TOKEN_ALIAS_NAME: ALIAS_VALUE,
+        **OTHER_VARIABLES,
+    }
+
+    resolved = experiments.with_claude_token_alias(environ)
+
+    assert resolved == {experiments.CLAUDE_TOKEN_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
+
+
+def test_the_standard_token_alone_is_returned_unchanged():
+    environ = {experiments.CLAUDE_TOKEN_NAME: STANDARD_VALUE, **OTHER_VARIABLES}
+
+    assert experiments.with_claude_token_alias(environ) == environ
+
+
+def test_without_any_token_the_environment_is_returned_unchanged():
+    assert experiments.with_claude_token_alias(OTHER_VARIABLES) == OTHER_VARIABLES
+
+
+def test_an_empty_alias_without_the_standard_token_adds_nothing_and_is_removed():
+    environ = {experiments.CLAUDE_TOKEN_ALIAS_NAME: "", **OTHER_VARIABLES}
+
+    resolved = experiments.with_claude_token_alias(environ)
+
+    assert resolved == OTHER_VARIABLES
+
+
+def test_resolving_the_alias_does_not_modify_the_given_mapping():
+    environ = {experiments.CLAUDE_TOKEN_ALIAS_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
+    before = dict(environ)
+
+    experiments.with_claude_token_alias(environ)
+
+    assert environ == before
