@@ -608,6 +608,32 @@ def test_an_accepted_run_with_all_its_evidence_passes_and_reports_the_spend(conn
     assert "0.42" in outcome.detail
 
 
+@pytest.mark.parametrize("recorded", ["fabrica:planner", "harness:planner", "planner"])
+def test_an_agent_run_counts_whatever_the_plugin_prefix_it_was_recorded_with(
+    conn: sqlite3.Connection, recorded: str
+):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, ("implementer",))
+    traces_store.append_event(
+        conn, "agent_run", at=sandbox_support.FACTORY_EVENT_AT, job_id=FACTORY_JOB, detail={"agent": recorded}
+    )
+
+    outcome = evaluate_factory(conn, expected=("implementer", "planner"))
+
+    assert outcome.status == experiment_checks.PASSED
+
+
+def test_an_agent_run_without_an_agent_name_does_not_count(conn: sqlite3.Connection):
+    sandbox_support.seed_factory_events(conn, FACTORY_JOB, ("implementer",))
+    traces_store.append_event(
+        conn, "agent_run", at=sandbox_support.FACTORY_EVENT_AT, job_id=FACTORY_JOB, detail={"model": "m"}
+    )
+
+    outcome = evaluate_factory(conn, expected=("implementer", "reviewer"))
+
+    assert outcome.status == experiment_checks.FAILED
+    assert "reviewer" in outcome.detail
+
+
 def test_the_complete_path_passes_with_the_four_agents(conn: sqlite3.Connection):
     sandbox_support.seed_factory_events(conn, FACTORY_JOB, COMPLETE_AGENTS)
 

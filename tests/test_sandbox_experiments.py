@@ -160,7 +160,7 @@ def test_claude_runs_inside_the_working_clone_with_the_plugin_and_an_explicit_ag
         start = call.args.index(sandbox_config.DEFAULT_CONTAINER_NAME) + 1
         assert call.args[start : start + 3] == ["env", "-C", docker_command.WORKSPACE_REPO]
         assert option_value(call.args, "--plugin-dir") == docker_command.PLUGIN_MOUNT_POINT
-        assert option_value(call.args, "--agent").startswith("harness:")
+        assert option_value(call.args, "--agent").startswith("fabrica:")
         assert "--bare" not in call.args
 
 
@@ -784,7 +784,7 @@ def test_e6_runs_with_the_planner_agent_and_the_schema(tmp_path: Path):
     run_main(tmp_path, runner, ["--only", "E6"])
 
     call = runner.claude_calls()[0]
-    assert option_value(call.args, "--agent") == "harness:planner"
+    assert option_value(call.args, "--agent") == "fabrica:planner"
     assert "--json-schema" in call.args
 
 

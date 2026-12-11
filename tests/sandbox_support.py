@@ -101,7 +101,7 @@ def default_handler(args: List[str], stdin: Optional[str]) -> experiments.Comman
         return claude_output(result=experiments.make_secret_word(), session_id=option_value(args, "--resume"))
     if "--json-schema" in args:
         return claude_output(structured_output={"answer": "ok", "number": 3})
-    if option_value(args, "--agent") == "harness:implementer":
+    if option_value(args, "--agent") == "fabrica:implementer":
         return claude_output(result="implementer")
     if float(option_value(args, "--max-budget-usd")) == experiments.E8_BUDGET_USD:
         return claude_output(is_error=True, subtype="error_max_budget_usd", result=None)
@@ -154,7 +154,7 @@ def seed_factory_events(
     """Insert what a coordinator run leaves for one job: ``agent_run`` per agent, ``run_totals`` and ``close``."""
     for name in agents:
         traces_store.append_event(
-            conn, "agent_run", at=FACTORY_EVENT_AT, job_id=job_id, detail={"agent": f"harness:{name}"}
+            conn, "agent_run", at=FACTORY_EVENT_AT, job_id=job_id, detail={"agent": f"fabrica:{name}"}
         )
     if totals:
         traces_store.append_event(

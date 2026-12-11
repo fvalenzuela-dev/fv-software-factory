@@ -18,6 +18,7 @@ import pytest
 from check_plugin_update import (
     BARE_REPOSITORY_NAME,
     CHECK_INTERVAL_SECONDS,
+    DEFAULT_MARKETPLACE_RELATIVE_PATH,
     MARKETPLACE_NAME,
     build_output,
     drain_input,
@@ -34,9 +35,9 @@ HOOKS_JSON_PATH = os.path.join(REPOSITORY_ROOT, "hooks", "hooks.json")
 MANIFEST_RELATIVE_PATH = os.path.join(".claude-plugin", "plugin.json")
 NOW = 1_800_000_000
 EXPECTED_MESSAGE = (
-    "Hay una actualización del harness disponible: 0.1.0 → 0.2.0. "
-    "Para instalarla: /plugin marketplace update harness-marketplace "
-    "y luego /plugin update harness@harness-marketplace. "
+    "Hay una actualización de la fábrica disponible: 0.1.0 → 0.2.0. "
+    "Para instalarla: /plugin marketplace update fabrica-marketplace "
+    "y luego /plugin update fabrica@fabrica-marketplace. "
     "Luego ejecute /reload-plugins o reinicie Claude Code."
 )
 
@@ -86,7 +87,7 @@ def run_real_git(*arguments, cwd=None):
     subprocess.run(command, cwd=cwd, check=True, capture_output=True)
 
 
-def create_marketplace(tmp_path, remote_version):
+def create_marketplace(tmp_path, remote_version, marketplace_name=MARKETPLACE_NAME):
     """Create a local origin and a clone of it where Claude Code keeps marketplaces.
 
     Returns the configuration directory that holds the clone.
@@ -99,7 +100,7 @@ def create_marketplace(tmp_path, remote_version):
     run_real_git("add", ".", cwd=origin)
     run_real_git("commit", "--quiet", "-m", "initial", cwd=origin)
     config_dir = tmp_path / "config"
-    clone_dir = config_dir / "plugins" / "marketplaces" / MARKETPLACE_NAME
+    clone_dir = config_dir / "plugins" / "marketplaces" / marketplace_name
     clone_dir.parent.mkdir(parents=True)
     run_real_git("clone", "--quiet", origin.as_uri(), str(clone_dir))
     return str(config_dir)
@@ -138,6 +139,29 @@ def test_build_output_contains_only_the_system_message():
     output = json.loads(build_output("0.1.0", "0.2.0"))
 
     assert output == {"systemMessage": EXPECTED_MESSAGE}
+
+
+LEGACY_MARKETPLACE_NAME = "harness-marketplace"
+EXPECTED_MARKETPLACE_NAME = "fabrica-marketplace"
+
+
+def test_marketplace_name_is_the_one_of_the_factory():
+    assert MARKETPLACE_NAME == EXPECTED_MARKETPLACE_NAME
+
+
+def test_default_marketplace_path_ends_with_the_factory_marketplace():
+    assert DEFAULT_MARKETPLACE_RELATIVE_PATH.endswith(os.path.join("marketplaces", EXPECTED_MARKETPLACE_NAME))
+
+
+def test_main_stays_silent_when_only_the_legacy_marketplace_has_a_newer_version(session):
+    session.variables["CLAUDE_CONFIG_DIR"] = create_marketplace(
+        session.tmp_path, "0.9.0", marketplace_name=LEGACY_MARKETPLACE_NAME
+    )
+
+    code, stdout = run_main(session)
+
+    assert code == 0
+    assert stdout == ""
 
 
 # ---------- main: notice decisions ----------

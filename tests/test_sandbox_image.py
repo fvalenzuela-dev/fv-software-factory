@@ -7,11 +7,14 @@ from typing import List
 
 import pytest
 
+import claude_command
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = REPO_ROOT / "sandbox" / "Dockerfile"
 DOCKERIGNORE = REPO_ROOT / "sandbox" / ".dockerignore"
 MANIFEST = REPO_ROOT / ".claude-plugin" / "plugin.json"
 
+EXPECTED_PLUGIN_NAME = "fabrica"
 PRIVILEGED_USERS = ("root", "0")
 SECRET_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
 CLAUDE_CODE_VERSION = "2.1.337"
@@ -22,7 +25,6 @@ USERADD_PATTERN = re.compile(r"useradd\b.*-u 1000\b.*\bfactory\b")
 SETUID_REMOVAL_PATTERN = re.compile(r"find / -xdev -perm /6000 -type f -exec chmod a-s \{\} \+")
 SAFE_DIRECTORY_WORD = "safe.directory"
 ALLOWED_IGNORE_NEGATIONS = ["!Dockerfile"]
-PLUGIN_NAME = "harness"
 FLOATING_TAG = "latest"
 FROM_PATTERN = re.compile(r"^FROM\s+(\S+)", re.IGNORECASE)
 WORD_BOUNDARY = r"(?<![A-Za-z0-9_-]){word}(?![A-Za-z0-9_-])"
@@ -154,7 +156,8 @@ def test_setuid_and_setgid_bits_are_removed_before_the_final_user():
 def test_plugin_manifest_is_valid_json_with_name_and_version():
     manifest = json.loads(read_artifact(MANIFEST))
 
-    assert manifest["name"] == PLUGIN_NAME
+    assert manifest["name"] == claude_command.PLUGIN_NAME
+    assert manifest["name"] == EXPECTED_PLUGIN_NAME
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
 
 

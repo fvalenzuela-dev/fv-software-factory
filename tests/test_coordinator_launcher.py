@@ -32,7 +32,7 @@ BUDGET = 5.0
 AGENT_TIMEOUT = 600
 TOTAL_TIMEOUT = 3600
 NAME = "reviewer"
-FULL_NAME = "harness:reviewer"
+FULL_NAME = "fabrica:reviewer"
 
 
 class Setup:
@@ -236,3 +236,11 @@ def test_launch_with_a_process_timeout_charges_the_allowance_and_logs_the_error(
     assert setup.meter.charges[-1].source == spending.SOURCE_ASSUMED
     assert setup.meter.charges[-1].cost_usd == BUDGET
     assert [(entry.actor, entry.text) for entry in setup.log.entries] == [(FULL_NAME, "falló (timeout)")]
+
+
+def test_the_launcher_has_no_prefix_format_of_its_own():
+    assert not hasattr(launcher, "PLUGIN_AGENT_FORMAT")
+
+
+def test_agent_id_delegates_to_the_single_prefix_of_the_plugin():
+    assert launcher.agent_id(NAME) == claude_command.plugin_agent(NAME)
