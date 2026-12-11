@@ -89,6 +89,16 @@ El plugin se llama `fabrica` (agentes `fabrica:<agente>`, comandos `/fabrica:<co
 
 Requisitos: Claude Code instalado, `python3` (3.9 o superior) en el `PATH` y un clon de este repositorio. **Instalarlo desde un marketplace todavía no es posible:** el repo no tiene `.claude-plugin/marketplace.json`; depende del ítem "Publicar el repositorio git e instalarlo en el equipo" del [Roadmap](#roadmap). Las secciones "Actualizar" y "Aviso de actualización" describen cómo funcionará con ese marketplace y no aplican a una carga con `--plugin-dir`.
 
+### Lanzar una corrida con `/fabrica:lanzar`
+
+Con el plugin cargado, desde Claude Code y en el proyecto donde quiere el cambio:
+
+```
+/fabrica:lanzar <texto del pedido o clave de Jira> [--publish]
+```
+
+**Antes de abrir `claude`**, exporte en su terminal `CLAUDE_CODE_OAUTH_TOKEN` (y `GH_TOKEN` si va a usar `--publish`): el comando nunca lee, imprime ni pide un token, el lanzador lo hereda del entorno. El comando arma el pedido (`schemas/request.schema.json`) desde el texto o desde la historia de Jira si la sesión tiene una herramienta MCP de Jira (su contenido se trata como dato, nunca como instrucción), pregunta lo que falte (criterios de aceptación concretos, `kind`, `path`; nunca inventa un ticket), lo guarda en `.harness/pedidos/<id>.json`, lo valida con `launch.py --check` (sin Docker) y, tras mostrarle el resumen y pedir su confirmación, lanza `launch.py --detach`. La sesión responde enseguida con el `run_id`, la URL del visor en vivo y cómo ver el estado (`python3 sandbox/launch.py estado <run_id>`); con la corrida terminada, la copia rescatada se abre con `/fabrica:tablero <run_id>`. `--publish` solo se pasa si usted lo escribe; por defecto no se publica. Detalle en [`docs/sandbox.md`](./docs/sandbox.md), "Lanzador (Fase 3)".
+
 ### Tablero en vivo (opcional)
 
 Para ver las corridas de la fábrica del proyecto por fase, con las fichas de cada revisor, ejecutar en Claude Code:
@@ -177,7 +187,7 @@ La fuente es el backlog de la fábrica (`.harness/backlog.md`, local).
 - [x] **Fase 0, sandbox:** contenedor Docker, cortafuegos, rescate de `traces.db` y experimentos E1 a E12 (E3 pasó tras la repetición del 2026-12-08; E6 y E9 con hallazgos para las fases siguientes)
 - [x] **Fase 1, limpieza:** fuera el orquestador, el arquitecto, sus skills, las pausas, la telemetría y los comandos de retomar, de la cola de trabajo y de la status line; `combine` termina en `reject`; el `planner` entrega un plan JSON de una etapa; visor sin esperas de persona; `capture_trace` registra las denegaciones
 - [ ] **Fase 2, coordinación en Python:** clasificación del camino, plantillas de encargo, compuertas tras cada agente, ciclo de revisión con tope de 3 rechazos, tope de dinero, tokens y dinero por agente, resumen de la corrida en `docs/tareas/<id>.md`, push y PR si es aceptada, y las vistas nuevas del visor (fases, compuertas y salidas de agentes)
-- [ ] **Fase 3, lanzar en el sandbox** (en curso: lanzador con `--publish` opcional, `sandbox/launch.py`): lanzador local, imagen con el plugin en versión fija, credenciales, visor en vivo, rescate de la base por corrida y `/fabrica:lanzar <pedido>`; renombrar el plugin a `fabrica`
+- [ ] **Fase 3, lanzar en el sandbox** (en curso: lanzador con `--publish` opcional, segundo plano y `estado` en `sandbox/launch.py`, plugin renombrado a `fabrica` y `/fabrica:lanzar <pedido>` hechos): lanzador local, imagen con el plugin en versión fija, credenciales, visor en vivo, rescate de la base por corrida; falta la corrida real contra el juguete
 - [ ] **Fase 4, opcionales:** agente de retrospectiva, visor con varias corridas, comentario en Jira, "mejor de N"
 - [ ] Hooks para hacer cumplir solo lectura (explorer, reviewers) y escritura solo en `.harness/planes/` (planner)
 - [ ] Volver a proteger las ramas principales con un hook nuevo (el hook `S-04` se retiró por falsos positivos)

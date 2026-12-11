@@ -168,7 +168,7 @@ Códigos de salida: `0` a `4` son los de `run.py` (`0` aceptada, `1` no aceptada
 
 ### `--check`
 
-`python3 sandbox/launch.py --check --request <pedido.json> [--repo <proyecto>] [--publish]` corre las validaciones del paso 1 (`validate_launch`) **sin** preguntarle nada a Docker (tampoco la imagen) y sale: `0` con `Pedido válido: <id> (rama <rama>, camino <camino>)` o `2` con un motivo por línea (token, pedido, repo, rama libre, base al día y, con `--publish`, `GH_TOKEN` y `origin`). Si el pedido está dentro de `<repo>/.harness/pedidos/`, el archivo debe llamarse `<id>.json` (el `id` que deriva `coordinator/request.py`). Su única escritura es dejar `.harness/` en `.git/info/exclude` (la misma que hace todo lanzamiento). Es lo que corre `/fabrica:lanzar` antes de confirmar.
+`python3 sandbox/launch.py --check --request <pedido.json> [--repo <proyecto>] [--publish]` corre las validaciones del paso 1 (`validate_launch`) **sin** preguntarle nada a Docker (tampoco la imagen) y sale: `0` con `Pedido válido: <id> (rama <rama>, camino <camino>)` o `2` con un motivo por línea (token, pedido, repo, rama libre, base al día y, con `--publish`, `GH_TOKEN` y `origin`). Si el pedido está dentro de `<repo>/.harness/pedidos/`, el archivo debe llamarse `<id>.json` (el `id` que deriva `coordinator/request.py`). Su única escritura es dejar `.harness/` en `.git/info/exclude` (la misma que hace todo lanzamiento). Es lo que corre `/fabrica:lanzar` antes de confirmar (`commands/lanzar.md`: arma el pedido, lo guarda en `.harness/pedidos/<id>.json`, lo valida con `--check` y lanza con `--detach`).
 
 ### Segundo plano (`--detach`)
 
