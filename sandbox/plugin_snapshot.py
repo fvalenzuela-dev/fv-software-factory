@@ -19,13 +19,15 @@ import tarfile
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-for _folder in (ROOT_DIR / "board", ROOT_DIR / "hooks" / "scripts"):
+SANDBOX_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SANDBOX_DIR.parent
+for _folder in (SANDBOX_DIR, ROOT_DIR / "board", ROOT_DIR / "hooks" / "scripts"):
     if str(_folder) not in sys.path:
         sys.path.insert(0, str(_folder))
 
 import board  # noqa: E402
 import protect_secrets  # noqa: E402
+import rescue  # noqa: E402
 import schema_check  # noqa: E402
 
 GitRunner = Callable[[str, List[str]], str]
@@ -35,11 +37,9 @@ SOURCE_COPY = "copy"
 MAX_SNAPSHOT_BYTES = 50 * 1024 * 1024
 EXCLUDED_FOLDER_NAMES = frozenset({".git", ".harness", "__pycache__", ".venv"})
 TOPLEVEL_ARGS = ["rev-parse", "--show-toplevel"]
-PARTIAL_SUFFIX = ".partial"
 TAR_WRITE_MODE = "w"
 MANIFEST_RELATIVE_PATH = ".claude-plugin/plugin.json"
 VERSION_KEY = "version"
-PATH_SEPARATOR = "/"
 
 SIZE_MESSAGE = (
     "the plugin snapshot is larger than {limit} bytes ({size} bytes); check that the plugin folder is the right one"
@@ -88,7 +88,7 @@ def collect_files(root: Path) -> List[Tuple[str, str, int]]:
         for name in sorted(names):
             path = os.path.join(folder, name)
             info = os.lstat(path)
-            relative = os.path.relpath(path, str(root)).replace(os.sep, PATH_SEPARATOR)
+            relative = os.path.relpath(path, str(root)).replace(os.sep, board.PATH_SEPARATOR)
             if stat.S_ISREG(info.st_mode) and not protect_secrets.is_secret_path(relative):
                 found.append((path, relative, info.st_size))
     return found
@@ -110,7 +110,7 @@ def write_tarball(root: Path, tarball: Path, max_bytes: Optional[int] = None) ->
     size = sum(entry[2] for entry in files)
     if size > limit:
         raise SnapshotError(SIZE_MESSAGE.format(limit=limit, size=size))
-    partial = tarball.with_name(tarball.name + PARTIAL_SUFFIX)
+    partial = tarball.with_name(tarball.name + rescue.PARTIAL_SUFFIX)
     try:
         with tarfile.open(str(partial), TAR_WRITE_MODE) as archive:
             for path, relative, _ in files:

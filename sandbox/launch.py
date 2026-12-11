@@ -84,6 +84,8 @@ EXIT_INFRA = 5
 MAX_RUN_EXIT_CODE = run_flow.EXIT_PROBLEMS
 RESCUE_COMMAND = "rescatar"
 STATUS_COMMAND = "estado"
+RESCUE_DESCRIPTION = "Rescue the branch and traces of a run that stayed alive."
+STATUS_DESCRIPTION = "Show the state of a run, without Docker or a token."
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
 RUN_ID_SEPARATOR = "-"
 RESULT_FILE_NAME = "resultado.json"
@@ -1221,38 +1223,31 @@ def parse_arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def parse_rescue_arguments(argv: Sequence[str]) -> argparse.Namespace:
-    """Parse the command line of ``rescatar``.
+def parse_run_arguments(command: str, description: str, argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line of a command that works on one run (``rescatar`` and ``estado``).
 
     Args:
-        argv: Arguments after the ``rescatar`` word.
+        command: The command word (the program is shown as ``launch.py <command>``).
+        description: What the command does, for ``--help``.
+        argv: Arguments after the command word.
 
     Returns:
         The parsed options.
     """
-    parser = argparse.ArgumentParser(
-        prog="launch.py " + RESCUE_COMMAND, description="Rescue the branch and traces of a run that stayed alive."
-    )
+    parser = argparse.ArgumentParser(prog="launch.py " + command, description=description)
     parser.add_argument("run_id", help="identifier of the run (its folder under .harness/corridas)")
     add_repo_option(parser)
     return parser.parse_args(argv)
+
+
+def parse_rescue_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line of ``rescatar`` (arguments after the ``rescatar`` word)."""
+    return parse_run_arguments(RESCUE_COMMAND, RESCUE_DESCRIPTION, argv)
 
 
 def parse_status_arguments(argv: Sequence[str]) -> argparse.Namespace:
-    """Parse the command line of ``estado``.
-
-    Args:
-        argv: Arguments after the ``estado`` word.
-
-    Returns:
-        The parsed options.
-    """
-    parser = argparse.ArgumentParser(
-        prog="launch.py " + STATUS_COMMAND, description="Show the state of a run, without Docker or a token."
-    )
-    parser.add_argument("run_id", help="identifier of the run (its folder under .harness/corridas)")
-    add_repo_option(parser)
-    return parser.parse_args(argv)
+    """Parse the command line of ``estado`` (arguments after the ``estado`` word)."""
+    return parse_run_arguments(STATUS_COMMAND, STATUS_DESCRIPTION, argv)
 
 
 def conclude(record: RunRecord, finish: Finish, code: int, headline: str, rescued_by: Optional[str]) -> List[str]:
