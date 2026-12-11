@@ -78,6 +78,7 @@ EXIT_INFRA = 5
 MAX_RUN_EXIT_CODE = run_flow.EXIT_PROBLEMS
 RESCUE_COMMAND = "rescatar"
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
+RUN_ID_SEPARATOR = "-"
 RESULT_FILE_NAME = "resultado.json"
 RESULT_TEMP_PREFIX = "resultado-"
 STATUS_RUNNING = "running"
@@ -405,7 +406,20 @@ def run_id_for(job_id: str, now: datetime) -> str:
     Returns:
         The run id; it is also part of the container name and the run folder.
     """
-    return f"{job_id}-{now.strftime(experiments.RUN_ID_FORMAT)}"
+    return f"{job_id}{RUN_ID_SEPARATOR}{now.strftime(experiments.RUN_ID_FORMAT)}"
+
+
+def run_id_matches(run_id: str, job_id: str) -> bool:
+    """Tell whether ``run_id`` belongs to the job ``job_id`` (it starts with ``<job id>-``).
+
+    Args:
+        run_id: Identifier of a run.
+        job_id: ``id`` of the request.
+
+    Returns:
+        ``True`` if the run id was built for that job.
+    """
+    return run_id.startswith(job_id + RUN_ID_SEPARATOR)
 
 
 def pick_free_port() -> int:
@@ -1182,6 +1196,101 @@ def publisher_for(
     return lambda home: publish_branch(record, publish_mode(outcome, home), data, git)
 
 
+class RequestRejectedError(LaunchError):
+    """The request has errors; ``reasons`` has every one of them (one line each)."""
+
+    def __init__(self, reasons: Sequence[str]) -> None:
+        super().__init__("\n".join(reasons))
+        self.reasons = tuple(reasons)
+
+
+@dataclass(frozen=True)
+class LaunchInputs:
+    """What every launch needs, validated before Docker.
+
+    Attributes:
+        data: The request document.
+        parsed: The request, parsed.
+        repo: Project folder on the host (resolved).
+        plan: What ``--publish`` needs, or ``None`` without it.
+        config: Validated sandbox settings (the plugin snapshot is still the repo, a placeholder).
+        run_id: Identifier of the run.
+        output_dir: Folder of the runs.
+        viewer_port: Host port of the live viewer, or ``None`` without a viewer.
+    """
+
+    data: Dict[str, Any]
+    parsed: request_module.Request
+    repo: Path
+    plan: Optional[PublishPlan]
+    config: sandbox_config.SandboxConfig
+    run_id: str
+    output_dir: Path
+    viewer_port: Optional[int]
+
+
+def print_launch_error(error: LaunchError) -> None:
+    """Print every reason of a launch error to ``stderr``, one ``error:`` line each."""
+    reasons = error.reasons if isinstance(error, RequestRejectedError) else (str(error),)
+    for reason in reasons:
+        print(ERROR_MESSAGE.format(detail=reason), file=sys.stderr)
+
+
+def validate_launch(options: argparse.Namespace, services: Services) -> LaunchInputs:
+    """Validate everything a launch needs before touching Docker (the only place that does).
+
+    In order: the Claude token, the request file, the request, the host repo (free branch, base
+    not behind its upstream), what ``--publish`` needs, the run id and the sandbox settings, and
+    that the image exists.
+
+    Args:
+        options: Parsed options of a launch.
+        services: Borders of the launcher.
+
+    Returns:
+        The validated inputs.
+
+    Raises:
+        LaunchError: With the reason (``RequestRejectedError`` carries every reason of the request).
+    """
+    if not services.environ.get(experiments.CLAUDE_TOKEN_NAME):
+        raise LaunchError(MISSING_TOKEN_MESSAGE.format(name=experiments.CLAUDE_TOKEN_NAME))
+    try:
+        data = schema_check.read_json(str(options.request))
+    except ValueError as error:
+        raise LaunchError(str(error)) from error
+    try:
+        parsed = request_module.parse_request(data)
+    except request_module.RequestError as error:
+        raise RequestRejectedError(
+            [INVALID_REQUEST_MESSAGE.format(path=options.request, reason=reason) for reason in error.errors]
+        ) from error
+    repo = options.repo.resolve()
+    git = services.git
+    problem = check_host_repo(repo, parsed.branch, git) or check_base_freshness(repo, git)
+    if problem:
+        raise LaunchError(problem)
+    plan = build_publish_plan(repo, services.environ, git) if options.publish else None
+    run_id = run_id_for(parsed.id, services.now())
+    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    viewer_port = None if options.no_viewer else options.viewer_port or services.pick_port()
+    try:
+        config = sandbox_config.SandboxConfig(
+            repo_path=repo,
+            plugin_snapshot=repo,
+            image=options.image,
+            container_name=CONTAINER_NAME_TEMPLATE.format(run_id=run_id),
+            rescue_dir=output_dir,
+            viewer_port=viewer_port,
+        )
+    except ValueError as error:
+        raise LaunchError(INVALID_CONFIG_MESSAGE.format(detail=error)) from error
+    problem = check_image(services.context(config))
+    if problem:
+        raise LaunchError(problem)
+    return LaunchInputs(data, parsed, repo, plan, config, run_id, output_dir, viewer_port)
+
+
 def launch_run(options: argparse.Namespace, services: Services) -> int:
     """Validate, launch the container, run the coordinator, bring the branch and rescue the traces.
 
@@ -1192,58 +1301,20 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     Returns:
         The exit code described in the module docstring.
     """
-    if not services.environ.get(experiments.CLAUDE_TOKEN_NAME):
-        print(ERROR_MESSAGE.format(detail=MISSING_TOKEN_MESSAGE.format(name=experiments.CLAUDE_TOKEN_NAME)), file=sys.stderr)
-        return EXIT_USAGE
     try:
-        data = schema_check.read_json(str(options.request))
-    except ValueError as error:
-        print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
+        inputs = validate_launch(options, services)
+    except LaunchError as error:
+        print_launch_error(error)
         return EXIT_USAGE
-    try:
-        parsed = request_module.parse_request(data)
-    except request_module.RequestError as error:
-        for reason in error.errors:
-            print(ERROR_MESSAGE.format(detail=INVALID_REQUEST_MESSAGE.format(path=options.request, reason=reason)), file=sys.stderr)
-        return EXIT_USAGE
-    repo = options.repo.resolve()
+    data, parsed, repo, plan = inputs.data, inputs.parsed, inputs.repo, inputs.plan
+    run_id, output_dir, viewer_port = inputs.run_id, inputs.output_dir, inputs.viewer_port
+    container = inputs.config.container_name
     git = services.git
-    problem = check_host_repo(repo, parsed.branch, git) or check_base_freshness(repo, git)
-    if problem:
-        print(ERROR_MESSAGE.format(detail=problem), file=sys.stderr)
-        return EXIT_USAGE
-    plan: Optional[PublishPlan] = None
-    if options.publish:
-        try:
-            plan = build_publish_plan(repo, services.environ, git)
-        except LaunchError as error:
-            print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
-            return EXIT_USAGE
-    run_id = run_id_for(parsed.id, services.now())
-    container = CONTAINER_NAME_TEMPLATE.format(run_id=run_id)
-    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
-    viewer_port = None if options.no_viewer else options.viewer_port or services.pick_port()
-    try:
-        validated = sandbox_config.SandboxConfig(
-            repo_path=repo,
-            plugin_snapshot=repo,
-            image=options.image,
-            container_name=container,
-            rescue_dir=output_dir,
-            viewer_port=viewer_port,
-        )
-    except ValueError as error:
-        print(ERROR_MESSAGE.format(detail=INVALID_CONFIG_MESSAGE.format(detail=error)), file=sys.stderr)
-        return EXIT_USAGE
-    problem = check_image(services.context(validated))
-    if problem:
-        print(ERROR_MESSAGE.format(detail=problem), file=sys.stderr)
-        return EXIT_USAGE
     run_folder = output_dir / run_id
     snapshot = run_folder / experiments.SNAPSHOT_DIR_NAME
     snapshot.mkdir(parents=True, exist_ok=True)
     board.ensure_git_exclude(str(repo))
-    ctx = services.context(replace(validated, plugin_snapshot=snapshot))
+    ctx = services.context(replace(inputs.config, plugin_snapshot=snapshot))
 
     try:
         plugin_sha: Optional[str] = git(str(experiments.FACTORY_ROOT), ["rev-parse", "HEAD"]).strip()
@@ -1331,7 +1402,7 @@ def read_stored_result(path: Path, run_id: str) -> Tuple[Dict[str, Any], str, st
         expected = board.plan_job_id(branch)
     except board.BoardError as error:
         raise LaunchError(RESCUE_RESULT_INVALID_MESSAGE.format(path=path, detail=error)) from error
-    if expected != job_id or not run_id.startswith(job_id + "-"):
+    if expected != job_id or not run_id_matches(run_id, job_id):
         detail = RESCUE_MISMATCH.format(branch=branch, job_id=job_id, run_id=run_id)
         raise LaunchError(RESCUE_RESULT_INVALID_MESSAGE.format(path=path, detail=detail))
     return stored, job_id, branch
