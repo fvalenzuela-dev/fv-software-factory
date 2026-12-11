@@ -781,6 +781,9 @@ LANZAR_PUBLISH_DEFAULT_PHRASE = "publica por defecto"
 LANZAR_NO_PUBLISH_FLAG = "--no-publish"
 LANZAR_HINT_NO_PUBLISH = "[--no-publish]"
 LANZAR_HINT_PUBLISH = "[--publish]"
+LANZAR_CONFIRMATION_PHRASES = ["sí explícito", "pide confirmación", "pide confirmacion", "Confirmar y lanzar"]
+LANZAR_IMMEDIATE_LAUNCH_PHRASE = "en cuanto `--check` da `0`, lanza de inmediato"
+LANZAR_SUFFIX_PHRASE = "no preguntes: usa un `slug` nuevo con sufijo"
 LANZAR_TOKEN_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"]
 LANZAR_FORBIDDEN_EXPANSIONS = ["$", "${"]
 
@@ -846,3 +849,19 @@ def test_lanzar_argument_hint_shows_no_publish_instead_of_publish():
 
     assert LANZAR_HINT_NO_PUBLISH in hint
     assert LANZAR_HINT_PUBLISH not in hint
+
+
+def test_lanzar_command_does_not_ask_for_confirmation():
+    text = read_repo_file(LANZAR_COMMAND_FILE)
+
+    found = [phrase for phrase in LANZAR_CONFIRMATION_PHRASES if phrase in text]
+
+    assert found == []
+
+
+def test_lanzar_command_launches_as_soon_as_the_check_passes():
+    assert LANZAR_IMMEDIATE_LAUNCH_PHRASE in read_repo_file(LANZAR_COMMAND_FILE)
+
+
+def test_lanzar_command_does_not_ask_about_an_existing_request_and_uses_a_suffix():
+    assert LANZAR_SUFFIX_PHRASE in read_repo_file(LANZAR_COMMAND_FILE)
