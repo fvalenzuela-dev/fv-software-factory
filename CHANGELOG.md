@@ -82,6 +82,7 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 - **Cambio incompatible, `board.py`:** los subcomandos `pause`, `resume` y `note-path` (salen con `2` por uso incorrecto), el actor `human` y los eventos `pause` y `resume` de `traces.db`, la carpeta `trabajos/<id>/notas/` y `tests/test_board_resume.py`. Se acaba así la pausa a la espera de una persona.
 
 ### Corregido
+- `/fabrica:lanzar` no lanzaba desde Claude Code (`token-dentro-de-claude`): Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de sus comandos Bash y `launch.py` salía con `2`. El lanzador acepta además `FABRICA_CLAUDE_TOKEN` como respaldo (`experiments.CLAUDE_TOKEN_ALIAS_NAME` y `with_claude_token_alias`, aplicada una vez en `launch.main`; el alias nunca llega a un proceso hijo), `MISSING_CLAUDE_TOKEN_MESSAGE` nombra las dos variables, `protect_secrets.py` bloquea leer el alias por nombre (`S-02`) y `commands/lanzar.md` y el README explican cómo exportarlo, con una función de shell para el Llavero.
 - `board.py` funciona con `python3 -I` (antes fallaba con `ModuleNotFoundError: traces_store`, código 1) y `traces_redact` guarda `NaN` e `inf` como `null` en lugar de JSON inválido.
 - `sandbox_config.check_positive_number` rechaza un entero demasiado grande para un `float` con `ValueError` (antes `OverflowError`); `coordinator/request.py` ya no lo atrapa aparte.
 
