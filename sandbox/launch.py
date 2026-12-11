@@ -36,14 +36,16 @@ Exit codes: ``0`` to ``4`` are the ones of ``run.py``; ``2`` is also a usage err
 import argparse
 import json
 import os
+import shlex
 import socket
+import stat
 import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, BinaryIO, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 SANDBOX_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SANDBOX_DIR.parent
@@ -59,6 +61,7 @@ import experiments  # noqa: E402
 import factory_experiments  # noqa: E402
 import git_client  # noqa: E402
 import infra_experiments  # noqa: E402
+import plugin_snapshot  # noqa: E402
 import publish as publish_module  # noqa: E402
 import rescue  # noqa: E402
 import run_flow  # noqa: E402
@@ -71,15 +74,30 @@ import stop as stop_module  # noqa: E402
 import traces_store  # noqa: E402
 
 GitRunner = Callable[[str, List[str]], str]
+SpawnFunction = Callable[[List[str], BinaryIO], int]
+TokenReader = Callable[[int], Optional[str]]
+LAUNCH_SCRIPT = Path(__file__).resolve()
 
 EXIT_USAGE = experiments.USAGE_ERROR_CODE
 EXIT_STOPPED = run_flow.EXIT_STOPPED
 EXIT_INFRA = 5
 MAX_RUN_EXIT_CODE = run_flow.EXIT_PROBLEMS
 RESCUE_COMMAND = "rescatar"
+STATUS_COMMAND = "estado"
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
 RUN_ID_SEPARATOR = "-"
 RESULT_FILE_NAME = "resultado.json"
+LOG_FILE_NAME = "lanzador.log"
+REQUEST_FILE_TEMPLATE = "{id}.json"
+LAUNCHER_KEY = "launcher"
+LOG_TAIL_BYTES = 64 * 1024
+STATUS_LOG_LINES = 20
+STATE_RUNNING = "en curso"
+STATE_FINISHED = "terminada"
+STATE_LAUNCHER_GONE = "el lanzador ya no corre"
+STATE_UNKNOWN = "estado desconocido"
+PYTHON_COMMAND = "python3"
+ISOLATED_FLAG = "-I"
 RESULT_TEMP_PREFIX = "resultado-"
 STATUS_RUNNING = "running"
 STATUS_FINISHED = "finished"
@@ -132,6 +150,8 @@ VIEWER_OFF = "off"
 COPIED_RESULT_TYPES = {
     "image": str,
     "plugin_sha": str,
+    "plugin_source": str,
+    "plugin_version": str,
     "viewer_url": str,
     "run_exit_code": int,
     "stopped_by": str,
@@ -175,6 +195,26 @@ RESCUE_FIELDS_MISSING = "faltan job_id o branch"
 RESCUE_MISMATCH = "la rama {branch} no corresponde al trabajo {job_id} de la corrida {run_id}"
 CONTAINER_MISSING_MESSAGE = "el contenedor {container} no existe; no hay nada que rescatar"
 CONTAINER_START_FAILED_MESSAGE = "no se pudo iniciar el contenedor {container} (código {code})"
+RUN_ID_MISMATCH_MESSAGE = "el run_id {run_id} no corresponde al trabajo {job_id} del pedido"
+RUN_ID_TAKEN_MESSAGE = "la corrida ya tiene un resultado en {path}; elija otro run_id"
+REQUEST_NAME_MESSAGE = (
+    "el pedido está en {folder}, donde cada archivo se llama como su trabajo: renómbrelo a {expected}"
+)
+LOG_EXISTS_MESSAGE = "ya existe {path}; la corrida ya fue lanzada o el registro quedó de otra"
+DETACH_FAILED_MESSAGE = "no se pudo lanzar el proceso en segundo plano: {detail}"
+RUN_NOT_FOUND_MESSAGE = "no hay ninguna corrida {run_id} en {path}"
+
+CHECK_OK_LINE = "Pedido válido: {id} (rama {branch}, camino {path})"
+DETACHED_LINE = "Corrida {run_id} lanzada en segundo plano."
+LOG_LINE = "Registro del lanzador: {path}"
+STATUS_HINT_LINE = "Para ver el estado: {command}"
+STATUS_HEADLINE = "Corrida {run_id}: {state}"
+UNKNOWN_RESULT_TEXT = "resultado desconocido"
+BRANCH_LINE = "Rama: {branch}"
+NOT_STARTED_LINE = "La corrida {run_id} no arrancó o sigue validando; solo hay registro del lanzador."
+LOG_HEADER_LINE = "Últimas líneas del registro del lanzador:"
+LOG_TEXT_LINE = "  {line}"
+LOG_LINK_LINE = "El registro del lanzador es un enlace simbólico; no se lee."
 
 START_MESSAGE = (
     "Lanzando {run_id} en el contenedor {container}. "
@@ -198,9 +238,13 @@ NOT_PUBLISHED_LINE = "No se publicó: la corrida no terminó con un resultado qu
 PUSH_HINT_LINE = "Para publicarla a mano, desde el repo local: git push origin {branch}"
 BRANCH_HOME_LINE = "Rama traída al repo local (sin checkout): {branch}"
 BRANCH_MISSING_LINE = "La corrida no creó la rama {branch}."
+RESCUE_COMMAND_LINE = "python3 sandbox/launch.py " + RESCUE_COMMAND + " {run_id}"
 BRANCH_STUCK_LINE = (
     "La rama {branch} no volvió al repo local; sigue en el contenedor {container}. "
-    "Para traerla: python3 sandbox/launch.py " + RESCUE_COMMAND + " {run_id}"
+    "Para traerla: " + RESCUE_COMMAND_LINE
+)
+LAUNCHER_GONE_LINE = (
+    "La corrida no avanza. Para traer la rama y las trazas del contenedor: " + RESCUE_COMMAND_LINE
 )
 BRANCH_REJECTED_LINE = (
     "La rama {branch} no volvió al repo local: el bundle {bundle} no pasó la verificación y no se "
@@ -219,8 +263,7 @@ VIEWER_FAILED_LINE = "El visor en vivo no arrancó; la corrida siguió sin él."
 VIEWER_STOPPED_LINE = "El visor en vivo se apagó con el contenedor."
 BOARD_HINT_LINE = "Para ver la copia rescatada: /" + claude_command.PLUGIN_NAME + ":tablero {run_id}"
 CUT_SHORT_LINE = (
-    "Se cortó el rescate: el contenedor {container} sigue vivo. Para recuperarlo: "
-    "python3 sandbox/launch.py " + RESCUE_COMMAND + " {run_id}"
+    "Se cortó el rescate: el contenedor {container} sigue vivo. Para recuperarlo: " + RESCUE_COMMAND_LINE
 )
 
 
@@ -333,6 +376,33 @@ class Finish:
         return self.rescued.returncode == 0 and self.home.problem is None
 
 
+def spawn_detached(command: List[str], log: BinaryIO) -> int:
+    """Start ``command`` in a new session, without a shell or stdin, with its output in ``log``.
+
+    The environment is inherited as it is (``env=None``): the token of the terminal reaches the
+    process without this module ever naming it, and it never travels in the command line.
+
+    Args:
+        command: Program and arguments.
+        log: Open binary file that receives the standard output and error of the process.
+
+    Returns:
+        The process id; the caller does not wait for the process.
+
+    Raises:
+        OSError: If the process cannot start.
+    """
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+    return process.pid
+
+
 @dataclass(frozen=True)
 class Services:
     """The borders of the launcher, injected so no test touches Docker, the network or the clock."""
@@ -345,6 +415,8 @@ class Services:
     fetch: experiments.HttpFetcher
     sleep: Callable[[float], None]
     pick_port: Callable[[], int]
+    spawn: SpawnFunction = spawn_detached
+    read_start_token: TokenReader = run_control.read_start_token
 
     def context(self, config: sandbox_config.SandboxConfig) -> experiments.Context:
         """Build the shared context of the experiments machinery for ``config``."""
@@ -1138,6 +1210,14 @@ def parse_arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     parser.add_argument(
         "--publish", action="store_true", help="push the branch and open the pull request (needs GH_TOKEN exported)"
     )
+    parser.add_argument("--run-id", default=None, help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check", action="store_true", help="validate the request and the repo without Docker and exit"
+    )
+    mode.add_argument(
+        "--detach", action="store_true", help="run in the background (log in the run folder; see the estado command)"
+    )
     return parser.parse_args(argv)
 
 
@@ -1152,6 +1232,23 @@ def parse_rescue_arguments(argv: Sequence[str]) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         prog="launch.py " + RESCUE_COMMAND, description="Rescue the branch and traces of a run that stayed alive."
+    )
+    parser.add_argument("run_id", help="identifier of the run (its folder under .harness/corridas)")
+    add_repo_option(parser)
+    return parser.parse_args(argv)
+
+
+def parse_status_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line of ``estado``.
+
+    Args:
+        argv: Arguments after the ``estado`` word.
+
+    Returns:
+        The parsed options.
+    """
+    parser = argparse.ArgumentParser(
+        prog="launch.py " + STATUS_COMMAND, description="Show the state of a run, without Docker or a token."
     )
     parser.add_argument("run_id", help="identifier of the run (its folder under .harness/corridas)")
     add_repo_option(parser)
@@ -1236,16 +1333,44 @@ def print_launch_error(error: LaunchError) -> None:
         print(ERROR_MESSAGE.format(detail=reason), file=sys.stderr)
 
 
-def validate_launch(options: argparse.Namespace, services: Services) -> LaunchInputs:
+def checked_run_id(run_id: str, job_id: str, output_dir: Path) -> str:
+    """Accept the run id that a detached launch received only if it is safe, of this job and unused.
+
+    Args:
+        run_id: The value of ``--run-id``.
+        job_id: ``id`` of the request.
+        output_dir: Folder of the runs.
+
+    Returns:
+        ``run_id`` itself.
+
+    Raises:
+        LaunchError: If it is not a safe folder name, does not start with ``<job id>-`` or its
+            folder already has a ``resultado.json``.
+    """
+    try:
+        rescue.check_run_id(run_id)
+    except ValueError as error:
+        raise LaunchError(RESCUE_RUN_ID_MESSAGE.format(detail=error)) from error
+    if not run_id_matches(run_id, job_id):
+        raise LaunchError(RUN_ID_MISMATCH_MESSAGE.format(run_id=run_id, job_id=job_id))
+    result_path = output_dir / run_id / RESULT_FILE_NAME
+    if os.path.lexists(result_path):
+        raise LaunchError(RUN_ID_TAKEN_MESSAGE.format(path=result_path))
+    return run_id
+
+
+def validate_launch(options: argparse.Namespace, services: Services, check_docker: bool = True) -> LaunchInputs:
     """Validate everything a launch needs before touching Docker (the only place that does).
 
     In order: the Claude token, the request file, the request, the host repo (free branch, base
-    not behind its upstream), what ``--publish`` needs, the run id and the sandbox settings, and
-    that the image exists.
+    not behind its upstream), what ``--publish`` needs, the run id (the given ``--run-id`` or a new
+    one) and the sandbox settings, and that the image exists (unless ``check_docker`` is false).
 
     Args:
         options: Parsed options of a launch.
         services: Borders of the launcher.
+        check_docker: Whether to ask Docker if the image exists (``--check`` does not).
 
     Returns:
         The validated inputs.
@@ -1271,8 +1396,11 @@ def validate_launch(options: argparse.Namespace, services: Services) -> LaunchIn
     if problem:
         raise LaunchError(problem)
     plan = build_publish_plan(repo, services.environ, git) if options.publish else None
-    run_id = run_id_for(parsed.id, services.now())
     output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    if options.run_id is None:
+        run_id = run_id_for(parsed.id, services.now())
+    else:
+        run_id = checked_run_id(options.run_id, parsed.id, output_dir)
     viewer_port = None if options.no_viewer else options.viewer_port or services.pick_port()
     try:
         config = sandbox_config.SandboxConfig(
@@ -1285,7 +1413,7 @@ def validate_launch(options: argparse.Namespace, services: Services) -> LaunchIn
         )
     except ValueError as error:
         raise LaunchError(INVALID_CONFIG_MESSAGE.format(detail=error)) from error
-    problem = check_image(services.context(config))
+    problem = check_image(services.context(config)) if check_docker else None
     if problem:
         raise LaunchError(problem)
     return LaunchInputs(data, parsed, repo, plan, config, run_id, output_dir, viewer_port)
@@ -1316,10 +1444,13 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     board.ensure_git_exclude(str(repo))
     ctx = services.context(replace(inputs.config, plugin_snapshot=snapshot))
 
-    try:
-        plugin_sha: Optional[str] = git(str(experiments.FACTORY_ROOT), ["rev-parse", "HEAD"]).strip()
-    except board.BoardError:
-        plugin_sha = None
+    source = plugin_snapshot.snapshot_source(experiments.FACTORY_ROOT, git)
+    plugin_sha: Optional[str] = None
+    if source == plugin_snapshot.SOURCE_GIT:
+        try:
+            plugin_sha = git(str(experiments.FACTORY_ROOT), ["rev-parse", "HEAD"]).strip()
+        except board.BoardError:
+            plugin_sha = None
     viewer_url = None if viewer_port is None else board.DASHBOARD_URL_TEMPLATE.format(host=board.DASHBOARD_HOST, port=viewer_port)
     base = {
         "run_id": run_id,
@@ -1328,14 +1459,17 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
         "container": container,
         "image": options.image,
         "plugin_sha": plugin_sha,
+        "plugin_source": source,
+        "plugin_version": plugin_snapshot.read_plugin_version(experiments.FACTORY_ROOT),
         "viewer_url": viewer_url,
+        LAUNCHER_KEY: {"pid": os.getpid(), "start": services.read_start_token(os.getpid())},
     }
     record = RunRecord(ctx, repo, run_folder, run_id, parsed.id, parsed.branch, base, plan)
     save_result(record, {**base, "status": STATUS_RUNNING, "exit_code": None})
     print(START_MESSAGE.format(run_id=run_id, container=container, repo=repo))
     if viewer_url:
         print(VIEWER_LINE.format(url=viewer_url))
-    failure = experiments.prepare_container(ctx, experiments.FACTORY_ROOT)
+    failure = experiments.prepare_container(ctx, experiments.FACTORY_ROOT, source)
     if failure:
         print(failure, file=sys.stderr)
         print(PREPARATION_KEPT_MESSAGE.format(container=container), file=sys.stderr)
@@ -1482,6 +1616,298 @@ def rescue_run(options: argparse.Namespace, services: Services) -> int:
     return code
 
 
+def check_request_name(request_path: Path, inputs: LaunchInputs) -> None:
+    """Require that a request kept in ``<repo>/.harness/pedidos/`` is named after its job.
+
+    Args:
+        request_path: The request file.
+        inputs: What the validation read (the repo and the job id).
+
+    Raises:
+        LaunchError: If the file is in that folder under a name other than ``<id>.json``.
+    """
+    folder = (inputs.repo / board.HARNESS_DIR_NAME / board.REQUESTS_DIR_NAME).resolve()
+    expected = REQUEST_FILE_TEMPLATE.format(id=inputs.parsed.id)
+    resolved = request_path.resolve()
+    if resolved.parent == folder and resolved.name != expected:
+        raise LaunchError(REQUEST_NAME_MESSAGE.format(folder=folder, expected=expected))
+
+
+def check_request(options: argparse.Namespace, services: Services) -> int:
+    """Validate a request with everything a launch checks except Docker, and leave ``.harness/`` out of git.
+
+    Its only write is the ``.git/info/exclude`` entry that every launch also makes.
+
+    Args:
+        options: Parsed options of ``--check``.
+        services: Borders of the launcher.
+
+    Returns:
+        ``0`` if the request can be launched, ``2`` with every reason otherwise.
+    """
+    try:
+        inputs = validate_launch(options, services, check_docker=False)
+        check_request_name(options.request, inputs)
+    except LaunchError as error:
+        print_launch_error(error)
+        return EXIT_USAGE
+    board.ensure_git_exclude(str(inputs.repo))
+    parsed = inputs.parsed
+    print(CHECK_OK_LINE.format(id=parsed.id, branch=parsed.branch, path=parsed.path))
+    return 0
+
+
+def detached_command(options: argparse.Namespace, inputs: LaunchInputs) -> List[str]:
+    """Build the command of the process that runs the launch in the background.
+
+    The same options as this process, absolute, without ``--detach`` and with the run id and the
+    viewer port that were already chosen. The tokens are never part of it.
+
+    Args:
+        options: Parsed options of ``--detach``.
+        inputs: What the validation read.
+
+    Returns:
+        The program and its arguments.
+    """
+    command = [
+        sys.executable,
+        ISOLATED_FLAG,
+        str(LAUNCH_SCRIPT),
+        "--repo",
+        str(inputs.repo),
+        "--request",
+        str(options.request.resolve()),
+        "--image",
+        options.image,
+        "--run-id",
+        inputs.run_id,
+    ]
+    if options.output_dir:
+        command += ["--output-dir", str(options.output_dir.resolve())]
+    if options.publish:
+        command.append("--publish")
+    if inputs.viewer_port is None:
+        command.append("--no-viewer")
+    else:
+        command += ["--viewer-port", str(inputs.viewer_port)]
+    return command
+
+
+def detach_run(options: argparse.Namespace, services: Services) -> int:
+    """Validate like a launch (image included), then run the launch in a new process and return at once.
+
+    The parent chooses the run id and the viewer port, creates the run folder and the log (in
+    exclusive mode, so an existing file or link is never followed) and starts ``launch.py`` again with
+    ``--run-id``. The child validates again, which also closes the window between the two validations.
+
+    Args:
+        options: Parsed options of ``--detach``.
+        services: Borders of the launcher.
+
+    Returns:
+        ``0`` once the process started, ``2`` for a usage error (nothing was started), ``5`` if the
+        process could not start.
+    """
+    try:
+        inputs = validate_launch(options, services)
+    except LaunchError as error:
+        print_launch_error(error)
+        return EXIT_USAGE
+    ctx = services.context(inputs.config)
+    run_folder = inputs.output_dir / inputs.run_id
+    log_path = run_folder / LOG_FILE_NAME
+    try:
+        run_folder.mkdir(parents=True, exist_ok=True)
+        log = log_path.open("xb")
+    except FileExistsError:
+        print(ERROR_MESSAGE.format(detail=LOG_EXISTS_MESSAGE.format(path=log_path)), file=sys.stderr)
+        return EXIT_USAGE
+    except OSError as error:
+        print(ERROR_MESSAGE.format(detail=DETACH_FAILED_MESSAGE.format(detail=describe_error(ctx, error))), file=sys.stderr)
+        return EXIT_INFRA
+    with log:
+        try:
+            services.spawn(detached_command(options, inputs), log)
+        except OSError as error:
+            print(ERROR_MESSAGE.format(detail=DETACH_FAILED_MESSAGE.format(detail=describe_error(ctx, error))), file=sys.stderr)
+            return EXIT_INFRA
+    status_command = [PYTHON_COMMAND, str(LAUNCH_SCRIPT), STATUS_COMMAND, inputs.run_id, "--repo", str(inputs.repo)]
+    if options.output_dir:
+        status_command += ["--output-dir", str(options.output_dir.resolve())]
+    print(DETACHED_LINE.format(run_id=inputs.run_id))
+    if inputs.viewer_port is not None:
+        print(VIEWER_LINE.format(url=board.DASHBOARD_URL_TEMPLATE.format(host=board.DASHBOARD_HOST, port=inputs.viewer_port)))
+    print(LOG_LINE.format(path=log_path))
+    print(STATUS_HINT_LINE.format(command=shlex.join(status_command)))
+    return 0
+
+
+def read_log_tail(path: Path) -> Tuple[Optional[str], List[str]]:
+    """Read the last lines of ``lanzador.log``: only its end, never through a link, one safe line each.
+
+    Args:
+        path: Where the log of the launcher is.
+
+    Returns:
+        A notice (only for a symbolic link, which is not read) and the last ``STATUS_LOG_LINES``
+        lines, masked and trimmed to ``REPORT_LIMIT``; both empty if there is no regular file.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None, []
+    if stat.S_ISLNK(info.st_mode):
+        return LOG_LINK_LINE, []
+    if not stat.S_ISREG(info.st_mode):
+        return None, []
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None, []
+    with os.fdopen(descriptor, "rb") as log:
+        start = max(0, info.st_size - LOG_TAIL_BYTES)
+        log.seek(start)
+        data = log.read(LOG_TAIL_BYTES)
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if start:
+        lines = lines[1:]
+    kept = [line for line in lines if line.strip()][-STATUS_LOG_LINES:]
+    return None, [run_log.one_line(line, REPORT_LIMIT) for line in kept]
+
+
+def launcher_is_alive(stored: Dict[str, Any], read_start_token: TokenReader) -> bool:
+    """Tell whether the launcher process of a run that says ``running`` still exists.
+
+    A run from before ``launcher`` was stored cannot be checked and counts as alive. Otherwise the
+    stored start fingerprint must be text and equal to the one the system gives now for that pid.
+
+    Args:
+        stored: The ``resultado.json`` document.
+        read_start_token: Gives the start fingerprint of a pid, or ``None``.
+
+    Returns:
+        ``False`` if the process is gone, was replaced by another one or the field is malformed.
+    """
+    if LAUNCHER_KEY not in stored:
+        return True
+    block = stored[LAUNCHER_KEY]
+    pid = block.get("pid") if isinstance(block, dict) else None
+    start = block.get("start") if isinstance(block, dict) else None
+    if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(start, str):
+        return False
+    return read_start_token(pid) == start
+
+
+def stored_publication(ctx: experiments.Context, block: Any) -> Publication:
+    """Rebuild the publication of a stored run, keeping only values of the expected type.
+
+    Args:
+        ctx: Context that masks secrets in text.
+        block: The ``publish`` value of the ``resultado.json``.
+
+    Returns:
+        The publication (not requested if the block is missing or not an object).
+    """
+    if not isinstance(block, dict) or block.get("requested") is not True:
+        return Publication()
+    problems = block.get("problems")
+    texts = [typed_value(ctx, item, str) for item in (problems if isinstance(problems, list) else [])]
+    return Publication(
+        requested=True,
+        mode=typed_value(ctx, block.get("mode"), str) or MODE_NONE,
+        pushed=block.get("pushed") is True,
+        pr_url=typed_value(ctx, block.get("pr_url"), str),
+        problems=tuple(text for text in texts if text),
+    )
+
+
+def status_lines(
+    ctx: experiments.Context, stored: Dict[str, Any], run_id: str, branch: str, alive: bool
+) -> List[str]:
+    """Build the part of ``estado`` that comes from ``resultado.json``.
+
+    Args:
+        ctx: Context that masks secrets in text.
+        stored: The validated ``resultado.json`` document.
+        run_id: Identifier of the run.
+        branch: Work branch of the run.
+        alive: Whether the launcher is still running (only matters for a run that says ``running``).
+
+    Returns:
+        The lines to print; every text from the file goes through ``typed_value`` and one line.
+    """
+    status = typed_value(ctx, stored.get("status"), str)
+    running = status == STATUS_RUNNING
+    if running:
+        state = STATE_RUNNING if alive else STATE_LAUNCHER_GONE
+    else:
+        state = STATE_FINISHED if status == STATUS_FINISHED else STATE_UNKNOWN
+    lines = [STATUS_HEADLINE.format(run_id=run_id, state=state)]
+    if status == STATUS_FINISHED:
+        text = RESULT_TEXTS.get(typed_value(ctx, stored.get("exit_code"), int), UNKNOWN_RESULT_TEXT)
+        lines.append(RESULT_LINE.format(text=text))
+    lines.append(BRANCH_LINE.format(branch=run_log.one_line(branch, REPORT_LIMIT)))
+    viewer_url = typed_value(ctx, stored.get("viewer_url"), str)
+    if running and alive and viewer_url:
+        lines.append(VIEWER_LINE.format(url=run_log.one_line(viewer_url, REPORT_LIMIT)))
+    lines += publication_lines(stored_publication(ctx, stored.get("publish")), branch)
+    traces = typed_value(ctx, stored.get("traces"), str)
+    if traces:
+        lines.append(TRACES_LINE.format(path=run_log.one_line(traces, REPORT_LIMIT)))
+    if running and not alive:
+        lines.append(LAUNCHER_GONE_LINE.format(run_id=run_id))
+    return lines
+
+
+def status_run(options: argparse.Namespace, services: Services) -> int:
+    """Show the state of a run from its ``resultado.json`` and the end of its ``lanzador.log``.
+
+    It never calls Docker and needs no token. A run that says ``running`` whose launcher process is
+    gone is reported as such, with the command that recovers it.
+
+    Args:
+        options: Parsed options of ``estado``.
+        services: Borders of the launcher.
+
+    Returns:
+        ``0`` if the run was found (even if it did not start yet), ``2`` otherwise.
+    """
+    run_id = options.run_id
+    try:
+        rescue.check_run_id(run_id)
+    except ValueError as error:
+        print(ERROR_MESSAGE.format(detail=RESCUE_RUN_ID_MESSAGE.format(detail=error)), file=sys.stderr)
+        return EXIT_USAGE
+    repo = options.repo.resolve()
+    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    run_folder = output_dir / run_id
+    result_path = run_folder / RESULT_FILE_NAME
+    notice, log_lines = read_log_tail(run_folder / LOG_FILE_NAME)
+    lines: List[str] = []
+    if os.path.lexists(result_path):
+        try:
+            stored, _, branch = read_stored_result(result_path, run_id)
+        except LaunchError as error:
+            print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
+            return EXIT_USAGE
+        config = sandbox_config.SandboxConfig(repo_path=repo, plugin_snapshot=repo, rescue_dir=output_dir)
+        alive = launcher_is_alive(stored, services.read_start_token)
+        lines = status_lines(services.context(config), stored, run_id, branch, alive)
+    elif notice or log_lines:
+        lines = [NOT_STARTED_LINE.format(run_id=run_id)]
+    else:
+        print(ERROR_MESSAGE.format(detail=RUN_NOT_FOUND_MESSAGE.format(run_id=run_id, path=output_dir)), file=sys.stderr)
+        return EXIT_USAGE
+    if notice:
+        lines.append(notice)
+    if log_lines:
+        lines += [LOG_HEADER_LINE] + [LOG_TEXT_LINE.format(line=line) for line in log_lines]
+    for line in lines:
+        print(line)
+    return 0
+
+
 def main(
     argv: Optional[Sequence[str]] = None,
     runner: Optional[experiments.CommandRunner] = None,
@@ -1492,8 +1918,10 @@ def main(
     fetch: experiments.HttpFetcher = experiments.system_http_fetch,
     sleep: Callable[[float], None] = time.sleep,
     pick_port: Callable[[], int] = pick_free_port,
+    spawn: SpawnFunction = spawn_detached,
+    read_start_token: TokenReader = run_control.read_start_token,
 ) -> int:
-    """Run ``launch.py [rescatar <run_id>] ...``: a launch by default, a rescue with ``rescatar``.
+    """Run ``launch.py [rescatar|estado <run_id>] ...``: a launch by default, a rescue or the state of a run.
 
     Args:
         argv: Command-line arguments, or ``None`` for ``sys.argv``.
@@ -1505,6 +1933,8 @@ def main(
         fetch: HTTP fetcher that probes the live viewer.
         sleep: Waits some seconds (viewer and ordered stop polls).
         pick_port: Chooses the host port of the live viewer.
+        spawn: Starts the detached process of ``--detach``.
+        read_start_token: Gives the start fingerprint of a process (``estado`` checks the launcher with it).
 
     Returns:
         The exit code described in the module docstring.
@@ -1519,11 +1949,21 @@ def main(
         fetch=fetch,
         sleep=sleep,
         pick_port=pick_port,
+        spawn=spawn,
+        read_start_token=read_start_token,
     )
     if arguments and arguments[0] == RESCUE_COMMAND:
         return rescue_run(parse_rescue_arguments(arguments[1:]), services)
-    return launch_run(parse_arguments(arguments), services)
+    if arguments and arguments[0] == STATUS_COMMAND:
+        return status_run(parse_status_arguments(arguments[1:]), services)
+    options = parse_arguments(arguments)
+    if options.check:
+        return check_request(options, services)
+    if options.detach:
+        return detach_run(options, services)
+    return launch_run(options, services)
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
     sys.exit(main())

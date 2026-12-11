@@ -57,6 +57,7 @@ JOBS_DIR_NAME = "trabajos"
 VERDICTS_DIR_NAME = "veredictos"
 PATH_SEPARATOR = "/"
 PLANS_DIR_NAME = "planes"
+REQUESTS_DIR_NAME = "pedidos"
 PLAN_NAME_TEMPLATE = "{job_id}-{date}.json"
 PLAN_FILE_PATTERN_TEMPLATE = r"{job_id}-([0-9]{{8}})\.json"
 PLAN_DATE_PATTERN = re.compile(r"[0-9]{8}")
