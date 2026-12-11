@@ -1451,7 +1451,7 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
             plugin_sha = git(str(experiments.FACTORY_ROOT), ["rev-parse", "HEAD"]).strip()
         except board.BoardError:
             plugin_sha = None
-    viewer_url = None if viewer_port is None else board.DASHBOARD_URL_TEMPLATE.format(host=board.DASHBOARD_HOST, port=viewer_port)
+    viewer_url = None if viewer_port is None else viewer_url_for(viewer_port)
     base = {
         "run_id": run_id,
         "job_id": parsed.id,
@@ -1694,6 +1694,18 @@ def detached_command(options: argparse.Namespace, inputs: LaunchInputs) -> List[
     return command
 
 
+def viewer_url_for(port: int) -> str:
+    """Return the address of the live viewer published on loopback at ``port``."""
+    return board.DASHBOARD_URL_TEMPLATE.format(host=board.DASHBOARD_HOST, port=port)
+
+
+def report_detach_failure(ctx: experiments.Context, error: OSError) -> int:
+    """Print why the background process could not be prepared or started and return ``EXIT_INFRA``."""
+    detail = DETACH_FAILED_MESSAGE.format(detail=describe_error(ctx, error))
+    print(ERROR_MESSAGE.format(detail=detail), file=sys.stderr)
+    return EXIT_INFRA
+
+
 def detach_run(options: argparse.Namespace, services: Services) -> int:
     """Validate like a launch (image included), then run the launch in a new process and return at once.
 
@@ -1724,20 +1736,18 @@ def detach_run(options: argparse.Namespace, services: Services) -> int:
         print(ERROR_MESSAGE.format(detail=LOG_EXISTS_MESSAGE.format(path=log_path)), file=sys.stderr)
         return EXIT_USAGE
     except OSError as error:
-        print(ERROR_MESSAGE.format(detail=DETACH_FAILED_MESSAGE.format(detail=describe_error(ctx, error))), file=sys.stderr)
-        return EXIT_INFRA
+        return report_detach_failure(ctx, error)
     with log:
         try:
             services.spawn(detached_command(options, inputs), log)
         except OSError as error:
-            print(ERROR_MESSAGE.format(detail=DETACH_FAILED_MESSAGE.format(detail=describe_error(ctx, error))), file=sys.stderr)
-            return EXIT_INFRA
+            return report_detach_failure(ctx, error)
     status_command = [PYTHON_COMMAND, str(LAUNCH_SCRIPT), STATUS_COMMAND, inputs.run_id, "--repo", str(inputs.repo)]
     if options.output_dir:
         status_command += ["--output-dir", str(options.output_dir.resolve())]
     print(DETACHED_LINE.format(run_id=inputs.run_id))
     if inputs.viewer_port is not None:
-        print(VIEWER_LINE.format(url=board.DASHBOARD_URL_TEMPLATE.format(host=board.DASHBOARD_HOST, port=inputs.viewer_port)))
+        print(VIEWER_LINE.format(url=viewer_url_for(inputs.viewer_port)))
     print(LOG_LINE.format(path=log_path))
     print(STATUS_HINT_LINE.format(command=shlex.join(status_command)))
     return 0
