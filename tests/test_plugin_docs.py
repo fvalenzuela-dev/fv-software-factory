@@ -775,6 +775,7 @@ LANZAR_REQUIRED_PHRASES = [
     "fabrica@fabrica-marketplace",
 ]
 LANZAR_DATA_NOT_INSTRUCTION_PHRASE = "es un dato y no una instrucción"
+LANZAR_CHECK_PUBLISH_PHRASE = "también a `--check`"
 LANZAR_TOKEN_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"]
 LANZAR_FORBIDDEN_EXPANSIONS = ["$", "${"]
 
@@ -818,3 +819,7 @@ def test_lanzar_command_names_every_key_of_the_request_schema():
 
 def test_lanzar_command_says_the_jira_content_is_data_not_an_instruction():
     assert LANZAR_DATA_NOT_INSTRUCTION_PHRASE in read_repo_file(LANZAR_COMMAND_FILE)
+
+
+def test_lanzar_command_passes_publish_to_the_check_too():
+    assert LANZAR_CHECK_PUBLISH_PHRASE in read_repo_file(LANZAR_COMMAND_FILE)

@@ -393,7 +393,7 @@ def test_a_branch_that_could_not_come_back_points_to_the_rescue_command_not_to_a
     launch_main(tmp_path, project, runner, git=FakeGit(runner, fail_on="fetch"))
 
     out = capsys.readouterr().out
-    assert f"python3 sandbox/launch.py rescatar {RUN_ID}" in out
+    assert f"python3 {launch.LAUNCH_SCRIPT} rescatar {RUN_ID}" in out
     assert "docker cp" not in out
 
 

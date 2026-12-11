@@ -211,7 +211,8 @@ def test_a_folder_over_the_limit_fails_and_leaves_no_tar(tmp_path: Path):
     with pytest.raises(plugin_snapshot.SnapshotError) as error:
         plugin_snapshot.write_tarball(root, tarball, max_bytes=SMALL_LIMIT)
 
-    assert str(SMALL_LIMIT) in str(error.value)
+    assert f"larger than {SMALL_LIMIT} bytes" in str(error.value)
+    assert "plugin snapshot" in str(error.value)
     assert not tarball.exists()
     assert list(tmp_path.glob("out*")) == []
 
@@ -250,7 +251,7 @@ def test_an_old_tar_is_replaced_not_appended(tmp_path: Path):
     assert names_in(tarball) == ["new.txt"]
 
 
-def test_a_failed_write_after_a_previous_good_tar_keeps_no_partial_file(tmp_path: Path):
+def test_a_folder_over_the_limit_leaves_no_file_next_to_the_tar(tmp_path: Path):
     root = tmp_path / "plugin"
     write(root, "a.bin", b"x" * 20)
     tarball = tmp_path / "out.tar"
@@ -290,3 +291,21 @@ def test_a_broken_manifest_gives_none(tmp_path: Path):
 
     assert plugin_snapshot.read_plugin_version(tmp_path) is None
 
+
+
+def test_a_failure_while_adding_a_file_leaves_neither_the_tar_nor_a_partial_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = tmp_path / "plugin"
+    write(root, "a.txt")
+    tarball = tmp_path / "out.tar"
+
+    def failing_add(self: tarfile.TarFile, *args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tarfile.TarFile, "add", failing_add)
+
+    with pytest.raises(OSError):
+        plugin_snapshot.write_tarball(root, tarball)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["plugin"]

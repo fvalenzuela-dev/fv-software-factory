@@ -35,7 +35,7 @@ from launch_support import (  # noqa: F401 - ``project`` is a fixture used by na
     run_folder,
     status_main,
 )
-from sandbox_support import CLAUDE_TOKEN, CLAUDE_VALUE, ENVIRON, GITHUB_TOKEN, is_run
+from sandbox_support import CLAUDE_TOKEN, CLAUDE_VALUE, ENVIRON, GITHUB_TOKEN, GITHUB_VALUE, is_run
 
 LAUNCH_SCRIPT = Path(launch.__file__).resolve()
 TICKET_REQUEST: Dict[str, Any] = {**factory_experiments.DIRECT_REQUEST, "ticket": "LLT-101", "slug": "algo"}
@@ -649,11 +649,20 @@ def test_a_running_run_whose_launcher_is_gone_says_so_and_proposes_the_rescue(pr
 
     assert code == 0
     assert "el lanzador ya no corre" in out
-    assert f"python3 sandbox/launch.py rescatar {RUN_ID}" in out
+    assert f"python3 {LAUNCH_SCRIPT} rescatar {RUN_ID}" in out
 
 
-def test_a_launcher_without_a_start_token_cannot_be_proven_alive(project, capsys):
+def test_a_launcher_that_stored_no_start_token_cannot_be_checked_and_counts_as_alive(project, capsys):
     write_status(project, status="running", exit_code=None, launcher={"pid": 77, "start": None})
+
+    _, out, _ = status_out(project, capsys, start_token=lambda pid: None)
+
+    assert "en curso" in out
+    assert "ya no corre" not in out
+
+
+def test_a_launcher_with_a_start_token_that_is_not_text_counts_as_gone(project, capsys):
+    write_status(project, status="running", exit_code=None, launcher={"pid": 77, "start": 5})
 
     _, out, _ = status_out(project, capsys, start_token=lambda pid: None)
 
@@ -874,3 +883,109 @@ def test_a_log_that_is_not_a_regular_file_is_ignored(project, capsys):
     assert code == 0
     assert launch.LOG_HEADER_LINE not in out
     assert BRANCH in out
+
+
+# ---------------------------------------------------------------- revisión 1
+
+
+def test_a_snapshot_that_fails_before_docker_run_says_no_container_was_created_and_finishes_the_result(
+    tmp_path, project, monkeypatch, capsys
+):
+    import plugin_snapshot
+
+    monkeypatch.setattr(experiments, "FACTORY_ROOT", make_plugin_folder(tmp_path, size=5))
+    monkeypatch.setattr(plugin_snapshot, "MAX_SNAPSHOT_BYTES", 1)
+    runner = LaunchRunner()
+
+    code = launch_main(tmp_path, project, runner, git=FakeGit(runner, not_a_repo=True))
+
+    err = capsys.readouterr().err
+    result = result_json(project)
+    assert code == launch.EXIT_INFRA
+    assert "quedó vivo" not in err
+    assert launch.NO_CONTAINER_LINE in err
+    assert (result["status"], result["exit_code"]) == ("finished", launch.EXIT_INFRA)
+
+
+def test_status_of_a_run_whose_snapshot_failed_does_not_propose_the_rescue(tmp_path, project, monkeypatch, capsys):
+    import plugin_snapshot
+
+    monkeypatch.setattr(experiments, "FACTORY_ROOT", make_plugin_folder(tmp_path, size=5))
+    monkeypatch.setattr(plugin_snapshot, "MAX_SNAPSHOT_BYTES", 1)
+    runner = LaunchRunner()
+    launch_main(tmp_path, project, runner, git=FakeGit(runner, not_a_repo=True))
+    capsys.readouterr()
+
+    code, out, _ = status_out(project, capsys)
+
+    assert code == 0
+    assert "terminada" in out
+    assert "rescatar" not in out
+
+
+def test_a_status_with_an_invalid_repo_exits_2_instead_of_a_traceback(tmp_path, project, capsys):
+    folder = tmp_path / "elsewhere" / RUN_ID
+    folder.mkdir(parents=True)
+    (folder / "resultado.json").write_text(json.dumps(STORED_RESULT), encoding="utf-8")
+    missing = tmp_path / "no-repo"
+
+    code = launch.main(
+        ["estado", RUN_ID, "--repo", str(missing), "--output-dir", str(tmp_path / "elsewhere")],
+        runner=LaunchRunner(),
+    )
+
+    assert code == launch.EXIT_USAGE
+    assert capsys.readouterr().err.startswith("error: ")
+
+
+def test_a_stored_pull_request_url_that_is_not_a_pull_request_is_dropped(project, capsys):
+    write_status(project, publish={"requested": True, "mode": "pull_request", "pushed": True, "pr_url": "javascript:alert(1)"})
+
+    _, out, _ = status_out(project, capsys)
+
+    assert "javascript:" not in out
+
+
+def test_the_stored_publication_problems_are_one_line_trimmed_and_limited(project, capsys):
+    problems = ["first\nline " + "z" * 1000] + [f"problem-{number}" for number in range(40)]
+    write_status(project, publish={"requested": True, "mode": "push", "pushed": False, "pr_url": None, "problems": problems})
+
+    _, out, _ = status_out(project, capsys)
+
+    assert "z" * 1000 not in out
+    assert "first line" in out
+    assert f"problem-{launch.MAX_PUBLISH_PROBLEMS - 2}" in out
+    assert f"problem-{launch.MAX_PUBLISH_PROBLEMS - 1}" not in out
+
+
+def test_a_stored_mode_that_is_not_a_known_one_counts_as_none(project, capsys):
+    write_status(project, publish={"requested": True, "mode": "x\ny", "pushed": False, "pr_url": None, "problems": []})
+
+    _, out, _ = status_out(project, capsys)
+
+    assert launch.NOT_PUBLISHED_LINE in out
+    assert "x\ny" not in out
+
+
+def test_detach_leaves_the_harness_folder_out_of_git_before_creating_the_run_folder(tmp_path, project):
+    spawn = FakeSpawn()
+
+    detach_main(tmp_path, project, LaunchRunner(), spawn)
+
+    exclude = (project / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert board.EXCLUDE_ENTRY in exclude.splitlines()
+
+
+def test_the_rescue_hints_use_the_absolute_path_of_the_launcher():
+    assert str(LAUNCH_SCRIPT) in launch.RESCUE_COMMAND_LINE
+    assert str(LAUNCH_SCRIPT) in launch.LAUNCHER_GONE_LINE.format(run_id=RUN_ID)
+
+
+def test_detach_never_carries_the_token_values_in_the_command_or_the_output(tmp_path, project, capsys):
+    spawn = FakeSpawn()
+
+    detach_main(tmp_path, project, LaunchRunner(), spawn)
+
+    everything = " ".join(" ".join(command) for command in spawn.commands) + capsys.readouterr().out
+    assert CLAUDE_VALUE not in everything
+    assert GITHUB_VALUE not in everything
