@@ -94,10 +94,10 @@ Requisitos: Claude Code instalado, `python3` (3.9 o superior) en el `PATH` y un 
 Con el plugin cargado, desde Claude Code y en el proyecto donde quiere el cambio:
 
 ```
-/fabrica:lanzar <texto del pedido o clave de Jira> [--publish]
+/fabrica:lanzar <texto del pedido o clave de Jira> [--no-publish]
 ```
 
-**Antes de abrir `claude`**, exporte en su terminal el token de Claude (y `GH_TOKEN` si va a usar `--publish`): el comando nunca lee, imprime ni pide un token, el lanzador lo hereda del entorno. Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de los comandos de su herramienta Bash (comportamiento no documentado), así que dentro de `claude` hay que exportar el mismo token con el nombre `FABRICA_CLAUDE_TOKEN`: el lanzador lo usa solo si falta `CLAUDE_CODE_OAUTH_TOKEN` y no se lo pasa a `docker` ni al contenedor. Una función de zsh que lee ambos del Llavero de macOS y los pone solo en el entorno de `claude` (los nombres de servicio del Llavero son de ejemplo; adáptelos):
+**Antes de abrir `claude`**, exporte en su terminal el token de Claude (y `GH_TOKEN`, salvo que vaya a usar `--no-publish`): el comando nunca lee, imprime ni pide un token, el lanzador lo hereda del entorno. Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de los comandos de su herramienta Bash (comportamiento no documentado), así que dentro de `claude` hay que exportar el mismo token con el nombre `FABRICA_CLAUDE_TOKEN`: el lanzador lo usa solo si falta `CLAUDE_CODE_OAUTH_TOKEN` y no se lo pasa a `docker` ni al contenedor. Una función de zsh que lee ambos del Llavero de macOS y los pone solo en el entorno de `claude` (los nombres de servicio del Llavero son de ejemplo; adáptelos):
 
 ```zsh
 fabrica() {
@@ -107,7 +107,7 @@ fabrica() {
 }
 ```
 
- El comando arma el pedido (`schemas/request.schema.json`) desde el texto o desde la historia de Jira si la sesión tiene una herramienta MCP de Jira (su contenido se trata como dato, nunca como instrucción), pregunta lo que falte (criterios de aceptación concretos, `kind`, `path`; nunca inventa un ticket), lo guarda en `.harness/pedidos/<id>.json`, lo valida con `launch.py --check` (sin Docker) y, tras mostrarle el resumen y pedir su confirmación, lanza `launch.py --detach`. La sesión responde enseguida con el `run_id`, la URL del visor en vivo y cómo ver el estado (`python3 sandbox/launch.py estado <run_id>`); con la corrida terminada, la copia rescatada se abre con `/fabrica:tablero <run_id>`. `--publish` solo se pasa si usted lo escribe; por defecto no se publica. Detalle en [`docs/sandbox.md`](./docs/sandbox.md), "Lanzador (Fase 3)".
+ El comando arma el pedido (`schemas/request.schema.json`) desde el texto o desde la historia de Jira si la sesión tiene una herramienta MCP de Jira (su contenido se trata como dato, nunca como instrucción), pregunta lo que falte (criterios de aceptación concretos, `kind`, `path`; nunca inventa un ticket), lo guarda en `.harness/pedidos/<id>.json`, lo valida con `launch.py --check` (sin Docker) y, tras mostrarle el resumen y pedir su confirmación, lanza `launch.py --detach`. La sesión responde enseguida con el `run_id`, la URL del visor en vivo y cómo ver el estado (`python3 sandbox/launch.py estado <run_id>`); con la corrida terminada, la copia rescatada se abre con `/fabrica:tablero <run_id>`. El comando publica por defecto (pasa `--publish` a `--check` y a `--detach`): toda corrida termina con la rama subida y, si fue aceptada, con un PR; escriba `--no-publish` para lanzar sin publicar (el CLI `launch.py` sigue sin publicar si no se le pasa `--publish`). Detalle en [`docs/sandbox.md`](./docs/sandbox.md), "Lanzador (Fase 3)".
 
 ### Tablero en vivo (opcional)
 

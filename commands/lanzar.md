@@ -1,6 +1,6 @@
 ---
 description: Arma, valida y lanza una corrida de la fábrica con /fabrica:lanzar <texto del pedido o clave de Jira>; el lanzador corre en segundo plano en el sandbox y la sesión responde con el run_id, la URL del visor y cómo ver el estado
-argument-hint: "<texto del pedido o clave de Jira> [--publish]"
+argument-hint: "<texto del pedido o clave de Jira> [--no-publish]"
 allowed-tools: Bash(python3:*), Read, Write
 ---
 
@@ -44,24 +44,24 @@ Corre, desde el proyecto actual:
 python3 "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py" --check --request .harness/pedidos/<id>.json
 ```
 
-Si la persona escribió `--publish` en los argumentos, pásalo también a `--check` (`--check --publish --request …`): así la falta de `GH_TOKEN` o de un `origin` de GitHub aparece antes de pedir la confirmación.
+Este comando **publica por defecto**: toda corrida termina con la rama subida y, si fue aceptada, con un PR. Pasa `--publish` también a `--check` (forma `--check --publish --request`), salvo que `$ARGUMENTS` traiga `--no-publish`: así la falta de `GH_TOKEN` o de un `origin` de GitHub aparece antes de pedir la confirmación.
 
 `--check` valida el pedido, el repo (rama libre, base al día) y el entorno sin tocar Docker; dentro de `.harness/pedidos/` exige que el archivo se llame `<id>.json`. Según el código de salida:
 
 - **0:** imprime `Pedido válido: …`; sigue al paso 4.
-- **2:** muestra los motivos (uno por línea), corrige el pedido con la persona, guárdalo de nuevo y repite `--check` hasta que dé `0`. Si el motivo es que falta el token de Claude, dile a la persona que debe exportar `FABRICA_CLAUDE_TOKEN` en su terminal **antes de abrir `claude`** (Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de sus comandos; el README trae una función de shell que lo lee del Llavero) y reiniciar la sesión; nunca lo leas, lo imprimas ni lo pidas en el chat.
+- **2:** muestra los motivos (uno por línea), corrige el pedido con la persona, guárdalo de nuevo y repite `--check` hasta que dé `0`. Si el motivo es que falta el token de Claude, dile a la persona que debe exportar `FABRICA_CLAUDE_TOKEN` en su terminal **antes de abrir `claude`** (Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de sus comandos; el README trae una función de shell que lo lee del Llavero) y reiniciar la sesión; nunca lo leas, lo imprimas ni lo pidas en el chat. Si el motivo es que falta `GH_TOKEN` (o el `origin` de GitHub), dile que debe exportar `GH_TOKEN` antes de abrir `claude` (mismas reglas: nunca lo leas ni lo pidas) o, si no quiere publicar, volver a escribir el comando con `--no-publish`.
 
 ## 4. Confirmar y lanzar
 
-Muestra **una vez** el resumen del pedido validado (id, rama, camino, topes y si publicará) y pide confirmación: una corrida gasta suscripción. No lances sin un sí explícito.
+Muestra **una vez** el resumen del pedido validado (id, rama, camino, topes y si publicará: sí, salvo `--no-publish`) y pide confirmación: una corrida gasta suscripción. No lances sin un sí explícito.
 
 Con la confirmación, lanza en segundo plano:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py" --detach --request .harness/pedidos/<id>.json
+python3 "${CLAUDE_PLUGIN_ROOT}/sandbox/launch.py" --detach --publish --request .harness/pedidos/<id>.json
 ```
 
-Agrega `--publish` **solo si la persona lo escribió en los argumentos del comando** (`$ARGUMENTS`); por defecto no se publica. `--publish` necesita `GH_TOKEN` exportado antes de abrir `claude` y un `origin` de GitHub.
+Pasa `--publish` también a `--detach` (forma `--detach --publish --request`) y quítalo **solo si `$ARGUMENTS` trae `--no-publish`**; sin él se publica. Publicar necesita `GH_TOKEN` exportado antes de abrir `claude` y un `origin` de GitHub.
 
 El lanzador valida de nuevo, lanza el proceso en otra sesión y vuelve enseguida. Responde con lo que imprimió: el `run_id`, la URL del visor en vivo, la ruta de `lanzador.log` y cómo consultar el estado. Con la corrida ya terminada, la copia rescatada se abre con `/fabrica:tablero <run_id>`.
 
