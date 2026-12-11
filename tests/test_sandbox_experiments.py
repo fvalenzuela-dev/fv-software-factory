@@ -892,3 +892,64 @@ def test_run_github_without_user_or_stdin_keeps_the_command_of_e9(tmp_path: Path
     assert call.timeout == 5.0
     assert call.env[GITHUB_TOKEN] == GITHUB_VALUE
     assert CLAUDE_TOKEN not in call.env
+
+
+# ---------------------------------------------------------------- prepare_container: where the snapshot comes from
+
+
+def copy_context(tmp_path: Path, runner: FakeRunner) -> experiments.Context:
+    """Build a context whose plugin snapshot folder exists, as the launcher leaves it."""
+    snapshot = tmp_path / "run" / experiments.SNAPSHOT_DIR_NAME
+    snapshot.mkdir(parents=True)
+    config = sandbox_config.SandboxConfig(repo_path=tmp_path, plugin_snapshot=snapshot, rescue_dir=tmp_path)
+    return experiments.Context(config, runner, ENVIRON, lambda: 0.0)
+
+
+def make_plugin_folder(tmp_path: Path, size: int = 1) -> Path:
+    folder = tmp_path / "installed"
+    (folder / "agents").mkdir(parents=True)
+    (folder / "agents" / "x.md").write_bytes(b"x" * size)
+    return folder
+
+
+def test_prepare_container_archives_with_git_by_default_and_never_builds_the_tar_itself(tmp_path: Path):
+    runner = FakeRunner()
+    ctx = copy_context(tmp_path, runner)
+
+    failure = experiments.prepare_container(ctx, make_plugin_folder(tmp_path))
+
+    assert failure is None
+    assert runner.has(is_archive)
+    assert not experiments.snapshot_tarball(ctx.config.plugin_snapshot).exists()
+
+
+def test_prepare_container_with_the_copy_source_builds_the_tar_without_git_archive(tmp_path: Path):
+    runner = FakeRunner()
+    ctx = copy_context(tmp_path, runner)
+
+    failure = experiments.prepare_container(ctx, make_plugin_folder(tmp_path), source="copy")
+
+    tarball = experiments.snapshot_tarball(ctx.config.plugin_snapshot)
+    assert failure is None
+    assert not runner.has(is_archive)
+    assert tarfile.open(str(tarball)).getnames() == ["agents/x.md"]
+    tar_command = runner.calls[runner.find(is_tar)].args
+    assert str(tarball) in tar_command
+    assert runner.find(is_tar) < runner.find(is_run)
+
+
+def test_a_snapshot_over_the_limit_fails_the_preparation_before_docker_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import plugin_snapshot
+
+    monkeypatch.setattr(plugin_snapshot, "MAX_SNAPSHOT_BYTES", 1)
+    runner = FakeRunner()
+    ctx = copy_context(tmp_path, runner)
+
+    failure = experiments.prepare_container(ctx, make_plugin_folder(tmp_path, size=5), source="copy")
+
+    assert failure is not None
+    assert "snapshot" in failure
+    assert not runner.has(is_run)
+    assert not runner.has(is_tar)

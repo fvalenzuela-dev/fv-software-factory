@@ -6,6 +6,7 @@ a fake git, so no test needs a real bundle here.
 """
 
 import json
+import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -46,6 +47,8 @@ PIDS_PRESENT_CODE = 0
 PIDS_GONE_CODE = 1
 MAX_CLOCK_CALLS = 1000
 OTHER_REQUEST_SLUG = "otro-pedido"
+SPAWN_PID = 4242
+LAUNCHER_START = "start-token-1"
 
 
 def is_run_script(args: List[str]) -> bool:
@@ -89,7 +92,7 @@ def is_host_fetch(args: List[str]) -> bool:
 
 
 def is_plugin_sha(args: List[str]) -> bool:
-    return args[:2] == ["git", "-C"] and args[2] == str(experiments.FACTORY_ROOT) and "rev-parse" in args
+    return args[:2] == ["git", "-C"] and args[2] == str(experiments.FACTORY_ROOT) and args[-2:] == ["rev-parse", "HEAD"]
 
 
 def is_cleanup(args: List[str]) -> bool:
@@ -226,18 +229,31 @@ class LaunchRunner(FakeRunner):
 
 
 class FakeGit:
-    """Records the bundle verification and the fetch in the runner log; real git for the rest."""
+    """Records the bundle verification and the fetch in the runner log; real git for the rest.
 
-    def __init__(self, runner: FakeRunner, fail_on: Optional[str] = None, plugin_fails: bool = False) -> None:
+    The folder of the factory answers like a repo root (``--show-toplevel``) unless ``not_a_repo``
+    is set (the plugin installed from a marketplace); its ``HEAD`` is the fixed ``PLUGIN_SHA``.
+    """
+
+    def __init__(
+        self,
+        runner: FakeRunner,
+        fail_on: Optional[str] = None,
+        plugin_fails: bool = False,
+        not_a_repo: bool = False,
+    ) -> None:
         self.runner = runner
         self.fail_on = fail_on
         self.plugin_fails = plugin_fails
+        self.not_a_repo = not_a_repo
 
     def __call__(self, root: str, args: List[str]) -> str:
         if root == str(experiments.FACTORY_ROOT):
             self.runner.calls.append(Call(["git", "-C", root, *args], None, None, {}))
-            if self.plugin_fails:
+            if self.not_a_repo or (self.plugin_fails and "HEAD" in args):
                 raise board.BoardError("simulated git failure")
+            if "--show-toplevel" in args:
+                return root + "\n"
             return PLUGIN_SHA + "\n"
         if "bundle" not in args and "fetch" not in args:
             return board.run_git(root, args)
@@ -273,6 +289,25 @@ def write_request(tmp_path: Path, data: Optional[Dict[str, Any]] = None) -> Path
     return path
 
 
+class FakeSpawn:
+    """Stands for the start of the detached process: records the command and what it got as log."""
+
+    def __init__(self, pid: int = SPAWN_PID, raises: Optional[BaseException] = None) -> None:
+        self.pid = pid
+        self.raises = raises
+        self.commands: List[List[str]] = []
+        self.log_names: List[str] = []
+        self.log_existed: List[bool] = []
+
+    def __call__(self, command: List[str], log: Any) -> int:
+        self.commands.append(list(command))
+        self.log_names.append(log.name)
+        self.log_existed.append(os.path.lexists(log.name))
+        if self.raises is not None:
+            raise self.raises
+        return self.pid
+
+
 def launch_main(
     tmp_path: Path,
     project: Path,
@@ -285,9 +320,18 @@ def launch_main(
     http: Optional[FakeHttp] = None,
     time_source: Optional[FakeTime] = None,
     port: int = VIEWER_PORT,
+    spawn: Optional[Callable[[List[str], Any], int]] = None,
+    start_token: Optional[Callable[[int], Optional[str]]] = None,
+    request_path: Optional[Path] = None,
 ) -> int:
-    request_path = write_request(tmp_path, data)
+    if request_path is None:
+        request_path = write_request(tmp_path, data)
     ticker = FakeTime() if time_source is None else time_source
+    optional: Dict[str, Any] = {}
+    if spawn is not None:
+        optional["spawn"] = spawn
+    if start_token is not None:
+        optional["read_start_token"] = start_token
     return launch.main(
         ["--repo", str(project), "--request", str(request_path), *extra],
         runner=runner,
@@ -298,7 +342,22 @@ def launch_main(
         fetch=FakeHttp(port) if http is None else http,
         sleep=ticker.sleep,
         pick_port=lambda: port,
+        **optional,
     )
+
+
+def status_main(
+    project: Path,
+    runner: FakeRunner,
+    run_id: str = RUN_ID,
+    start_token: Optional[Callable[[int], Optional[str]]] = None,
+    extra: Sequence[str] = (),
+) -> int:
+    """Run ``launch.py estado <run_id>``; the process border is only there to prove it is never used."""
+    optional: Dict[str, Any] = {}
+    if start_token is not None:
+        optional["read_start_token"] = start_token
+    return launch.main(["estado", run_id, "--repo", str(project), *extra], runner=runner, **optional)
 
 
 def rescue_main(
