@@ -77,7 +77,7 @@ def test_minimal_request_gets_derived_values_and_default_limits(data):
 
 
 def test_default_limits_match_the_approved_values():
-    assert request.DEFAULT_BUDGET_USD == 5
+    assert request.DEFAULT_BUDGET_USD == 20
     assert request.DEFAULT_AGENT_TIMEOUT_S == 900
     assert request.DEFAULT_TOTAL_TIMEOUT_S == 3600
 

@@ -20,7 +20,7 @@ SCHEMA_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "schemas", "request.schema.json"
 )
 
-DEFAULT_BUDGET_USD = 5
+DEFAULT_BUDGET_USD = 20
 DEFAULT_AGENT_TIMEOUT_S = 900
 DEFAULT_TOTAL_TIMEOUT_S = 3600
 
