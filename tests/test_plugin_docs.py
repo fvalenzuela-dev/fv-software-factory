@@ -714,6 +714,58 @@ def test_implementer_prompt_has_the_phrases_of_the_fix_brief():
         assert phrase in text
 
 
+IMPLEMENTER_MIN_LINES = 70
+IMPLEMENTER_MAX_LINES = 95
+IMPLEMENTER_REQUIRED_PHRASES = [
+    briefs.FACT_ROUND,
+    briefs.PREVIOUS_FAILURES_FACT,
+    "falla previa",
+    "commit nuevo",
+    "no aceptada",
+    "compuertas",
+    "🔴",
+    "🟢",
+    "🔵",
+    "<TICKET>-E<N>",
+    "<id>",
+    "ruff check",
+    "ruff format --check",
+    "R-07",
+    "R-10",
+    "R-09",
+    "git add -A",
+    "git status",
+    "--amend",
+    "rebase",
+    "## Encargo directo:",
+    "## Etapa <N>",
+    "suite verde",
+]
+IMPLEMENTER_FORBIDDEN_PHRASES = [
+    "cobertura sobre el diff",
+    "Proyectos sin git",
+    "encargo nuevo",
+    "informa al coordinador",
+    "Mutación / carga",
+]
+
+
+def test_implementer_prompt_is_short():
+    lines = read_repo_file(IMPLEMENTER_FILE).splitlines()
+
+    assert IMPLEMENTER_MIN_LINES <= len(lines) <= IMPLEMENTER_MAX_LINES
+
+
+@pytest.mark.parametrize("phrase", IMPLEMENTER_REQUIRED_PHRASES)
+def test_implementer_prompt_keeps_the_required_phrases(phrase):
+    assert phrase in read_repo_file(IMPLEMENTER_FILE)
+
+
+@pytest.mark.parametrize("phrase", IMPLEMENTER_FORBIDDEN_PHRASES)
+def test_implementer_prompt_drops_the_retired_phrases(phrase):
+    assert phrase not in read_repo_file(IMPLEMENTER_FILE)
+
+
 SUITE_FACT_PHRASES = [
     briefs.FACT_SUITE,
     briefs.FACT_GLOBAL_COVERAGE,
