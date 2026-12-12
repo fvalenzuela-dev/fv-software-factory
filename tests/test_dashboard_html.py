@@ -221,3 +221,41 @@ def test_traces_notify_denied_text_is_hidden_and_has_no_external_resources():
     assert element is not None
     assert "hidden" in element.group(0)
     assert "http" not in element.group(0)
+
+
+CALENDAR_SELECTORS = (
+    ".agent-row", ".round-box", ".round-error", ".round-running", ".context-bar", ".live-badge", ".axis-grid",
+    ".cascade-header",
+)
+
+
+def test_declares_the_styles_of_the_calendar_grid():
+    text = read_dashboard()
+
+    for selector in CALENDAR_SELECTORS:
+        assert selector in text, selector
+
+
+def test_a_running_round_box_has_a_dashed_border():
+    match = re.search(r"\.round-running[^{]*\{([^}]*)\}", read_dashboard())
+
+    assert match is not None
+    assert "stroke-dasharray" in match.group(1)
+
+
+def test_the_agent_names_take_their_color_from_the_theme_variables():
+    text = read_dashboard()
+
+    for agent in ("explorer", "planner", "implementer", "reviewer", "test-reviewer"):
+        match = re.search(rf"\.agent-name-{agent}\s*\{{([^}}]*)\}}", text)
+        assert match is not None, agent
+        assert f"var(--trace-{agent})" in match.group(1)
+
+
+def test_the_calendar_styles_use_theme_variables_and_never_dim_an_empty_row():
+    text = read_dashboard()
+    row = re.search(r"\.agent-row[^{]*\{([^}]*)\}", text)
+
+    assert row is not None
+    assert "opacity" not in row.group(1)
+    assert "var(--" in re.search(r"\.round-box[^{]*\{([^}]*)\}", text).group(1)

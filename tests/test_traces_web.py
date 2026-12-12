@@ -9,11 +9,15 @@ Python modules that produce the values (``board.py``, ``traces_store.py``, ``cap
 import http.client
 import json
 import re
+import shutil
+import subprocess
 import threading
+from datetime import datetime
 from pathlib import Path
 
 import board
 import capture_trace
+import pytest
 import trace_server
 import traces_query
 import traces_store
@@ -295,46 +299,11 @@ def test_has_no_unnamed_number_constant_or_reviewer_literal_in_actor_text():
     assert '"reviewer"' not in function_body(text, "actorText")
 
 
-def test_lane_group_uses_the_stage_and_marks_batches_as_historic():
-    text = read_traces()
-    body = function_body(text, "laneGroup")
-
-    assert "lane.stage" in body
-    assert 'const TEXT_GROUP_STAGE = "Etapa {stage}";' in text
-    assert 'const TEXT_GROUP_PLANNING = "Planificación";' in text
-    assert 'const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";' in text
-    assert 'const TEXT_GROUP_UNASSIGNED = "Sin etapa asignada";' in text
-    assert "Sin tanda asignada" not in text
-    assert "tanda 0" not in text
-
-
-def test_lane_group_takes_the_number_from_the_stage_and_falls_back_to_the_batch():
-    body = function_body(read_traces(), "laneGroup")
-
-    assert re.search(r"const number = hasStage \? lane\.stage : lane\.batch;", body) is not None
-    assert re.search(r"const template = hasStage \? TEXT_GROUP_STAGE : TEXT_GROUP_BATCH;", body) is not None
-    assert re.search(r"const kind = hasStage \? ORDER_STAGE : ORDER_BATCH;", body) is not None
-
-
 def test_lane_label_no_longer_reads_the_removed_stages_field():
     text = read_traces()
 
     assert "lane.stages" not in text
     assert "TEXT_LANE_STAGES" not in text
-
-
-def test_batch_wording_only_appears_in_the_historic_templates():
-    lines = [line for line in read_traces().splitlines() if "Tanda" in line]
-
-    assert lines == ['const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";']
-
-
-def test_session_group_label_does_not_mention_waits_or_a_person():
-    match = re.search(r'const TEXT_GROUP_SESSION = "([^"]*)";', read_traces())
-
-    assert match is not None
-    assert "espera" not in match.group(1).lower()
-    assert "persona" not in match.group(1).lower()
 
 
 def mentions_word(word, text):
@@ -580,14 +549,150 @@ def test_coordinator_phase_and_gate_events_have_labels():
     )
 
 
-def test_code_lane_has_its_own_first_group():
+def test_batch_and_group_wording_is_gone_from_the_cascade():
     text = read_traces()
-    body = function_body(text, "laneGroup")
 
-    assert re.search(r'const TEXT_GROUP_CODE = "Código";', text) is not None
+    assert "Tanda" not in text
+    assert "laneGroup" not in text
+    assert "groupLanes" not in text
+    assert "TEXT_GROUP_SESSION" not in text
+
+
+def test_the_code_lane_comes_first_among_the_extra_lanes():
+    text = read_traces()
+    body = function_body(text, "extraLanes")
+
+    assert body != ""
     assert "LANE_CODE" in body
-    assert "TEXT_GROUP_CODE" in body
-    assert body.index("LANE_CODE") < body.index("TEXT_GROUP_SESSION")
+    assert "AGENT_ROW_ORDER" in body
+    assert "extraLanes(" in function_body(text, "renderCascade")
+
+
+def test_agent_rows_are_declared_in_flow_order_with_label_phase_phrase_and_icon():
+    text = read_traces()
+
+    order = re.search(r"const AGENT_ROW_ORDER = \[(.*?)\];", text)
+    assert order is not None
+    assert re.findall(r'"([^"]+)"', order.group(1)) == ["explorer", "planner", "implementer", "reviewer", "test-reviewer"]
+    for map_name in ("AGENT_ROW_ICONS", "AGENT_ROW_PHASES", "AGENT_ROW_PHRASES"):
+        assert label_map_keys(text, map_name) == ["explorer", "planner", "implementer", "reviewer", "test-reviewer"]
+
+
+def test_render_cascade_draws_a_fixed_row_per_agent_even_without_lanes():
+    text = read_traces()
+    body = function_body(text, "renderCascade")
+
+    assert "AGENT_ROW_ORDER" in body
+    assert "TEXT_NO_LANES" not in text
+    assert "buildAgentRow(" in body
+    assert "buildCascadeHeader(" in body
+
+
+def test_an_agent_row_has_the_same_style_whether_or_not_the_agent_took_part():
+    body = function_body(read_traces(), "buildAgentRow")
+
+    assert body != ""
+    assert "opacity" not in body
+    assert "hidden" not in body
+    assert "dim" not in body.lower()
+    assert 'class": "agent-row"' in body
+
+
+def test_rounds_come_from_the_agent_run_events_of_the_session_of_the_lane():
+    text = read_traces()
+    body = function_body(text, "roundsOf")
+
+    assert body != ""
+    assert "KIND_AGENT_RUN" in body
+    assert "detail.session_id" in body
+    assert "duration_s" in body
+    assert "lane.running" in body
+    assert 'const KIND_AGENT_RUN = "agent_run";' in text
+
+
+def test_a_lane_without_agent_run_events_falls_back_to_one_round_with_its_span():
+    body = function_body(read_traces(), "roundsOf")
+
+    assert "laneSpan(lane)" in body
+    assert body.count("return") >= 2
+    assert "runs.length === 0" in body or "runs.length < 1" in body
+
+
+def test_a_round_box_shows_state_phase_phrase_duration_marks_and_the_revision_label():
+    text = read_traces()
+    body = function_body(text, "buildRoundBox")
+
+    for needle in ("TEXT_ROUND_OK", "TEXT_ROUND_FAILED", "TEXT_ROUND_RUNNING", "AGENT_ROW_PHASES", "AGENT_ROW_PHRASES",
+                   "formatDuration(", "TEXT_CLOCK", "callsOf(", "buildToolMark(", "TEXT_ROUND_REVISION"):
+        assert needle in body, needle
+    assert 'const TEXT_ROUND_REVISION = "revisión {k}";' in text
+    assert "round.number - 1" in body
+
+
+def test_a_round_with_an_error_is_marked_with_the_error_class_and_a_running_one_is_dashed():
+    text = read_traces()
+    rounds = function_body(text, "roundsOf")
+    box = function_body(text, "buildRoundBox")
+
+    assert "detail.error" in rounds
+    assert "is_error" in rounds
+    assert "round-error" in box
+    assert "round-running" in box
+
+
+def test_a_round_box_is_clickable_and_opens_the_agent_detail():
+    body = function_body(read_traces(), "buildRoundBox")
+
+    assert "makeClickable(" in body
+    assert "selectAgent(lane)" in body
+
+
+def test_the_left_column_shows_the_model_and_the_context_percent_or_a_dash():
+    text = read_traces()
+    body = function_body(text, "buildRowHeader")
+
+    assert body != ""
+    assert "context_percent" in body
+    assert "TEXT_NO_VALUE" in body
+    assert "buildModelLogo(" in body
+    assert 'const TEXT_CONTEXT_PERCENT = "CONTEXTO {percent} %";' in text
+
+
+def test_the_header_names_project_run_and_phase_and_shows_live_only_while_running():
+    text = read_traces()
+    body = function_body(text, "buildCascadeHeader")
+
+    assert body != ""
+    assert 'const TEXT_HEADER_PATH = "{project} › {run} › {phase}";' in text
+    assert "STATUS_RUNNING" in body
+    assert "TEXT_LIVE" in body
+    assert 'const TEXT_LIVE = "en vivo";' in text
+    assert "run_id" in body and "branch" in body
+
+
+def test_a_chosen_run_without_cache_shows_the_loading_text_and_no_run_the_pick_text():
+    text = read_traces()
+    body = function_body(text, "paintSelection")
+
+    assert 'const TEXT_LOADING_RUN = "Cargando la corrida…";' in text
+    assert "TEXT_LOADING_RUN" in body
+    assert "TEXT_PICK_JOB" in body
+    assert "state.jobId === null" in body
+    assert body.index("state.jobId === null") < body.index("TEXT_LOADING_RUN")
+
+
+def test_the_time_lines_cross_the_whole_grid():
+    body = function_body(read_traces(), "buildAxis")
+
+    assert "gridHeight" in body
+    assert "axis-grid" in body
+
+
+def test_extra_lanes_still_use_the_simple_bar_and_label():
+    body = function_body(read_traces(), "renderCascade")
+
+    assert "buildLaneLabel(" in body
+    assert "buildBar(" in body
 
 
 def test_the_code_lane_asks_for_no_tools():
@@ -842,3 +947,124 @@ def test_tooltip_shows_the_context_with_and_without_percent_in_spanish():
     assert "context_percent" in tooltip
     assert "Contexto: {tokens} tokens ({percent} %)" in text
     assert "Contexto: {tokens} tokens" in text
+
+
+NODE = shutil.which("node")
+ROUND_SOURCES = ("laneSpan", "roundsOf")
+ROUND_CONSTANTS = ("KIND_AGENT_RUN", "MAIN_AGENT_PREFIX", "SECOND_MS")
+BASE_TIME = "2026-01-01T00:00:00Z"
+SESSION_ID = "s1"
+LANE_ID = "main:s1"
+RUN_SECONDS = 30
+SECOND_MS = 1000
+
+
+def run_rounds(events: list[dict], lane: dict) -> list[dict]:
+    """Run ``roundsOf`` from ``traces.js`` with node over the given events and lane; return its rounds."""
+    text = read_traces()
+    constants = [re.search(rf"^const {name} = .*?;$", text, re.MULTILINE).group(0) for name in ROUND_CONSTANTS]
+    functions = [function_body(text, name) for name in ROUND_SOURCES]
+    script = "\n".join(constants + functions + [
+        f"console.log(JSON.stringify(roundsOf({{ events: {json.dumps(events)} }}, {json.dumps(lane)})));"
+    ])
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(done.stdout)
+
+
+def agent_run(at: str, seconds, **detail) -> dict:
+    """Build an ``agent_run`` event of the session ``s1`` that ended at ``at``."""
+    return {"kind": "agent_run", "at": at, "detail": {"session_id": SESSION_ID, "duration_s": seconds, **detail}}
+
+
+def lane(**fields) -> dict:
+    """Build a lane of the session ``s1`` that starts at the base time and lasts two minutes."""
+    return {"agent_id": LANE_ID, "started_at": BASE_TIME, "duration_seconds": 120, **fields}
+
+
+def epoch(text: str) -> int:
+    """Return the milliseconds since the epoch of an ISO time."""
+    return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * SECOND_MS)
+
+
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed; the behavior tests run the real JavaScript")
+
+
+@needs_node
+def test_each_agent_run_is_a_round_that_starts_at_its_end_minus_its_duration():
+    end = "2026-01-01T00:01:00Z"
+
+    rounds = run_rounds([agent_run(end, RUN_SECONDS)], lane())
+
+    assert rounds == [{
+        "number": 1, "start": epoch(end) - RUN_SECONDS * SECOND_MS, "end": epoch(end), "running": False, "failed": False,
+    }]
+
+
+@needs_node
+def test_rounds_are_numbered_in_time_order_even_if_the_events_arrive_shuffled():
+    first, second = "2026-01-01T00:00:30Z", "2026-01-01T00:01:30Z"
+
+    rounds = run_rounds([agent_run(second, RUN_SECONDS), agent_run(first, RUN_SECONDS)], lane())
+
+    assert [(item["number"], item["end"]) for item in rounds] == [(1, epoch(first)), (2, epoch(second))]
+
+
+@needs_node
+def test_a_round_fails_with_an_error_text_or_with_is_error_but_not_with_empty_values():
+    events = [
+        agent_run("2026-01-01T00:00:30Z", RUN_SECONDS, error="timeout", is_error=None),
+        agent_run("2026-01-01T00:01:00Z", RUN_SECONDS, error=None, is_error=True),
+        agent_run("2026-01-01T00:01:30Z", RUN_SECONDS, error=None, is_error=False),
+    ]
+
+    rounds = run_rounds(events, lane())
+
+    assert [item["failed"] for item in rounds] == [True, True, False]
+
+
+@needs_node
+def test_a_running_lane_adds_an_open_round_after_the_last_agent_run():
+    last = "2026-01-01T00:01:00Z"
+
+    rounds = run_rounds([agent_run(last, RUN_SECONDS)], lane(running=True))
+
+    assert len(rounds) == 2
+    assert rounds[1] == {"number": 2, "start": epoch(last), "end": epoch(BASE_TIME) + 120 * SECOND_MS, "running": True, "failed": False}
+
+
+@needs_node
+def test_a_finished_lane_adds_no_open_round():
+    rounds = run_rounds([agent_run("2026-01-01T00:01:00Z", RUN_SECONDS)], lane(running=False))
+
+    assert len(rounds) == 1
+
+
+@needs_node
+def test_a_lane_without_agent_runs_is_one_round_with_the_span_of_the_lane():
+    rounds = run_rounds([], lane(running=True))
+
+    assert rounds == [{
+        "number": 1, "start": epoch(BASE_TIME), "end": epoch(BASE_TIME) + 120 * SECOND_MS, "running": True, "failed": False,
+    }]
+
+
+@needs_node
+def test_agent_runs_of_other_sessions_are_ignored():
+    other = agent_run("2026-01-01T00:01:00Z", RUN_SECONDS)
+    other["detail"]["session_id"] = "other"
+
+    rounds = run_rounds([other], lane())
+
+    assert len(rounds) == 1
+    assert rounds[0]["end"] == epoch(BASE_TIME) + 120 * SECOND_MS
+
+
+@needs_node
+def test_an_agent_run_without_a_measured_duration_falls_back_to_the_single_round_of_the_lane():
+    broken = agent_run("2026-01-01T00:01:00Z", None)
+
+    rounds = run_rounds([agent_run("2026-01-01T00:00:30Z", RUN_SECONDS), broken], lane())
+
+    assert rounds == [{
+        "number": 1, "start": epoch(BASE_TIME), "end": epoch(BASE_TIME) + 120 * SECOND_MS, "running": False, "failed": False,
+    }]

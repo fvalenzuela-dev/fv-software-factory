@@ -97,6 +97,26 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 .cascade .axis text { fill: var(--muted); font-size: 11px; }
 .cascade .lane-clickable { cursor: pointer; }
 .cascade .lane-clickable:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.cascade-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-weight: 600; overflow-wrap: anywhere; }
+.live-badge { padding: 1px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: var(--ok-bg); color: var(--ok-fg); }
+.live-badge::before { content: "●"; margin-right: 4px; }
+.cascade .axis-grid { stroke: var(--border); stroke-dasharray: 2 4; }
+.agent-row { cursor: default; }
+.cascade .row-separator { stroke: var(--border); }
+.cascade .agent-name { font-weight: 600; font-size: 13px; }
+.agent-name-explorer { fill: var(--trace-explorer); }
+.agent-name-planner { fill: var(--trace-planner); }
+.agent-name-implementer { fill: var(--trace-implementer); }
+.agent-name-reviewer { fill: var(--trace-reviewer); }
+.agent-name-test-reviewer { fill: var(--trace-test-reviewer); }
+.cascade .row-model, .cascade .row-context, .cascade .round-phrase { fill: var(--muted); font-size: 11px; }
+.context-bar { fill: var(--idle-bg); }
+.context-fill { fill: var(--accent); }
+.round-box .round-frame { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+.round-box .round-title { font-weight: 600; font-size: 12px; }
+.round-box .round-duration { font-size: 11px; }
+.round-error .round-frame { stroke: var(--trace-tool-error); stroke-width: 2; }
+.round-running .round-frame { stroke: var(--accent); stroke-dasharray: 5 3; }
 .bar-orchestrator { fill: var(--trace-orchestrator); }
 .bar-explorer { fill: var(--trace-explorer); }
 .bar-code { fill: var(--trace-code); }

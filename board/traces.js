@@ -28,7 +28,6 @@ const HASH_SEPARATOR = "/";
 const PHASE_ID_SEPARATOR = "-";
 const KEY_ENTER = "Enter";
 const KEY_SPACE = " ";
-const LANE_AGENT = "agent";
 const LANE_ORCHESTRATOR = "orchestrator";
 const LANE_CODE = "code";
 const STATUS_RUNNING = "running";
@@ -36,10 +35,6 @@ const STATUS_ERROR = "error";
 const PHASE_RUNNING = "running";
 const PHASE_FAILED = "failed";
 const PHASE_DONE = "done";
-const GROUP_CODE = "code";
-const GROUP_SESSION = "session";
-const GROUP_UNASSIGNED = "unassigned";
-const GROUP_SEPARATOR = ":";
 const KNOWN_BAR_CLASSES = ["orchestrator", "explorer", "code", "implementer", "reviewer", "test-reviewer", "planner"];
 const BAR_PREFIX = "bar-";
 const BAR_OTHER = "bar-other";
@@ -49,14 +44,10 @@ const KIND_PROMPT = "prompt";
 const KIND_PHASE = "phase";
 const KIND_GATE = "gate";
 const KIND_VERDICT = "verdict";
+const KIND_AGENT_RUN = "agent_run";
+const MAIN_AGENT_PREFIX = "main:";
 const MODEL_FAMILIES = ["opus", "sonnet", "haiku"];
 const MODEL_FAMILY_GENERIC = "generic";
-const ORDER_CODE = -2;
-const ORDER_FIRST = -1;
-const ORDER_STAGE = 0;
-const ORDER_BATCH = 1;
-const ORDER_LAST = 2;
-const PLANNING_NUMBER = 0;
 
 const CHART_WIDTH = 1000;
 const LABEL_WIDTH = 230;
@@ -81,6 +72,25 @@ const PHASE_CAPTION_MIN_WIDTH = 90;
 const MINI_WIDTH = 100;
 const SINGLE_JOB_COUNT = 1;
 const MINI_HEIGHT = 10;
+const ROW_BOX_HEIGHT = 88;
+const ROUND_PADDING = 4;
+const ROUND_HEIGHT = 80;
+const ROUND_MIN_WIDTH = 60;
+const ROUND_TEXT_X = 8;
+const ROUND_LINE_TITLE = 18;
+const ROUND_LINE_PHRASE = 34;
+const ROUND_LINE_DURATION = 50;
+const ROUND_MARKS_Y = 62;
+const ACCENT_HEIGHT = 4;
+const ROUND_RADIUS = 4;
+const HEADER_NAME_Y = 22;
+const HEADER_MODEL_Y = 40;
+const HEADER_CONTEXT_Y = 58;
+const HEADER_BAR_Y = 64;
+const CONTEXT_BAR_WIDTH = 150;
+const CONTEXT_BAR_HEIGHT = 6;
+const PERCENT_MAX = 100;
+const AGENT_ROW_ORDER = ["explorer", "planner", "implementer", "reviewer", "test-reviewer"];
 
 const KIND_LABELS = {
   "session_start": "Inicio de sesión",
@@ -142,6 +152,27 @@ const PHASE_STATUS_LABELS = {
   "failed": "con compuerta fallida",
   "done": "terminada"
 };
+const AGENT_ROW_ICONS = {
+  "explorer": "🔍",
+  "planner": "📝",
+  "implementer": "🛠",
+  "reviewer": "👀",
+  "test-reviewer": "🧪"
+};
+const AGENT_ROW_PHASES = {
+  "explorer": "Explorar",
+  "planner": "Plan",
+  "implementer": "Implementar",
+  "reviewer": "Revisar",
+  "test-reviewer": "Revisar"
+};
+const AGENT_ROW_PHRASES = {
+  "explorer": "Lee el código y reúne hallazgos.",
+  "planner": "Diseña el plan de la etapa.",
+  "implementer": "Escribe pruebas y código.",
+  "reviewer": "Verifica el cambio contra el plan.",
+  "test-reviewer": "Evalúa la calidad de las pruebas."
+};
 const MODEL_LOGO_PATHS = {
   "opus": "M8 1 L15 8 L8 15 L1 8 Z",
   "sonnet": "M8 1 A7 7 0 1 1 7.99 1 Z",
@@ -171,17 +202,9 @@ const TEXT_PREPARING = "Preparando la corrida…";
 const TEXT_NO_JOBS = "Todavía no hay trabajos con trazas.";
 const TEXT_PICK_JOB = "Elija una corrida de las tarjetas para ver su cascada.";
 const TEXT_PICK_BLOCK = "Pulse una fase o un agente de la cascada para ver su detalle.";
-const TEXT_NO_LANES = "Este trabajo todavía no tiene agentes registrados.";
 const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes · {cost}";
 const TEXT_JOB_TITLE = "Cascada de {title}";
-const TEXT_GROUP_CODE = "Código";
-const TEXT_GROUP_SESSION = "Sesión principal";
 const TEXT_GROUP_PHASES = "Fases";
-const TEXT_GROUP_UNASSIGNED = "Sin etapa asignada";
-const TEXT_GROUP_STAGE = "Etapa {stage}";
-const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";
-const TEXT_GROUP_PLANNING = "Planificación";
-const TEXT_GROUP_ITERATION = "{group} · iteración {iteration}";
 const TEXT_TOOLTIP_TOKENS = "Tokens: entrada {input}, salida {output}, caché leída {cacheRead}, caché creada {cacheCreation}";
 const TEXT_TOOLTIP_TOOLS = "Herramientas usadas: {count}";
 const TEXT_TOOLTIP_DURATION = "Duración: {duration}";
@@ -200,6 +223,20 @@ const TEXT_TOOL_SUMMARY = "{name} · {status} · {duration}";
 const TEXT_TOOL_INPUT = "Entrada";
 const TEXT_TOOL_RESULT = "Resultado";
 const TEXT_NO_VALUE = "—";
+const TEXT_LOADING_RUN = "Cargando la corrida…";
+const TEXT_HEADER_PATH = "{project} › {run} › {phase}";
+const TEXT_LIVE = "en vivo";
+const TEXT_CONTEXT_NAME = "CONTEXTO";
+const TEXT_CONTEXT_PERCENT = "CONTEXTO {percent} %";
+const TEXT_ROUND_OK = "✓";
+const TEXT_ROUND_FAILED = "✗";
+const TEXT_ROUND_RUNNING = "en curso";
+const TEXT_ROUND_TITLE = "{status} {phase}{revision}";
+const TEXT_ROUND_REVISION = "revisión {k}";
+const TEXT_ROUND_REVISION_PART = " · {revision}";
+const TEXT_ROUND_DURATION = "{clock} {duration}";
+const TEXT_CLOCK = "🕒";
+const TEXT_ARIA_ROUND = "{label}, {status}, {duration}. Pulse para ver sus herramientas.";
 const TEXT_USD = "{value} USD";
 const USD_MIN_DECIMALS = 2;
 const USD_MAX_DECIMALS = 4;
@@ -442,41 +479,6 @@ function placeLane(lane, eventsStart, eventsEnd) {
   return { lane, span: isOrchestrator ? clipOrchestratorLane(span, eventsStart, eventsEnd) : span };
 }
 
-/** Returns the group id, order and title of a lane: session, planning, a stage iteration, a historic batch or unassigned. */
-function laneGroup(lane) {
-  if (lane.lane_kind === LANE_CODE) {
-    return { id: GROUP_CODE, order: [ORDER_CODE, 0, 0], title: TEXT_GROUP_CODE };
-  }
-  if (lane.lane_kind !== LANE_AGENT) {
-    return { id: GROUP_SESSION, order: [ORDER_FIRST, 0, 0], title: TEXT_GROUP_SESSION };
-  }
-  const hasStage = lane.stage !== null && lane.stage !== undefined;
-  const hasBatch = lane.batch !== null && lane.batch !== undefined;
-  if (!hasStage && !hasBatch) {
-    return { id: GROUP_UNASSIGNED, order: [ORDER_LAST, 0, 0], title: TEXT_GROUP_UNASSIGNED };
-  }
-  const kind = hasStage ? ORDER_STAGE : ORDER_BATCH;
-  const number = hasStage ? lane.stage : lane.batch;
-  const template = hasStage ? TEXT_GROUP_STAGE : TEXT_GROUP_BATCH;
-  const base = number === PLANNING_NUMBER ? TEXT_GROUP_PLANNING : fill(template, hasStage ? { stage: number } : { batch: number });
-  const iteration = lane.iteration === null || lane.iteration === undefined ? 0 : lane.iteration;
-  const title = iteration > 0 ? fill(TEXT_GROUP_ITERATION, { group: base, iteration }) : base;
-  return { id: [kind, number, iteration].join(GROUP_SEPARATOR), order: [kind, number, iteration], title };
-}
-
-/** Groups placed lanes by stage (or historic batch) and iteration, in order, keeping the start order inside each group. */
-function groupLanes(placed) {
-  const groups = new Map();
-  placed.forEach((item) => {
-    const group = laneGroup(item.lane);
-    if (!groups.has(group.id)) {
-      groups.set(group.id, { title: group.title, order: group.order, items: [] });
-    }
-    groups.get(group.id).items.push(item);
-  });
-  return Array.from(groups.values()).sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2]);
-}
-
 /** Returns the seconds of the stretch that is drawn (clipped for the orchestrator). */
 function laneSeconds(item) {
   return (item.span.end - item.span.start) / SECOND_MS;
@@ -597,19 +599,22 @@ function buildBar(item, y, scale, calls) {
 
 /** Computes the time scale from the spans of lanes and phase blocks: earliest start and pixels per millisecond. */
 function buildScale(spans) {
-  const start = Math.min(...spans.map((span) => span.start));
-  const end = Math.max(...spans.map((span) => span.end));
+  const now = Date.now();
+  const bounds = spans.length > 0 ? spans : [{ start: now, end: now }];
+  const start = Math.min(...bounds.map((span) => span.start));
+  const end = Math.max(...bounds.map((span) => span.end));
   const chart = CHART_WIDTH - LABEL_WIDTH - CHART_PADDING - TEXT_EDGE_SPACE;
   return { start, end, perMs: chart / Math.max(end - start, SECOND_MS) };
 }
 
-/** Draws the time axis with a few elapsed-time ticks. */
-function buildAxis(scale) {
+/** Draws the time axis with a few elapsed-time ticks and a vertical time line through the whole grid. */
+function buildAxis(scale, gridHeight) {
   const axis = svg("g", { "class": "axis" });
   for (let index = 0; index <= AXIS_TICKS; index += 1) {
     const elapsed = ((scale.end - scale.start) / AXIS_TICKS) * index;
     const x = LABEL_WIDTH + elapsed * scale.perMs;
     axis.appendChild(svg("line", { x1: x, x2: x, y1: AXIS_HEIGHT - 6, y2: AXIS_HEIGHT }));
+    axis.appendChild(svg("line", { "class": "axis-grid", x1: x, x2: x, y1: AXIS_HEIGHT, y2: AXIS_HEIGHT + gridHeight }));
     const tick = svg("text", { x, y: AXIS_HEIGHT - 10, "text-anchor": "middle" });
     tick.textContent = fill(TEXT_AXIS_TICK, { time: formatDuration(elapsed / SECOND_MS) });
     axis.appendChild(tick);
@@ -685,7 +690,128 @@ function callsOf(entry, lane) {
   return slot ? slot.calls : [];
 }
 
-/** Draws the cascade of a run as one SVG: phase blocks first, then a row per lane grouped by stage and iteration. */
+/** Returns the rounds of a lane as {number, start, end, running, failed}: one per agent_run of its session, plus one in progress. */
+function roundsOf(entry, lane) {
+  const span = laneSpan(lane);
+  const runs = entry.events
+    .filter((event) => event.kind === KIND_AGENT_RUN && event.detail && MAIN_AGENT_PREFIX + event.detail.session_id === lane.agent_id)
+    .map((event) => ({ detail: event.detail, end: Date.parse(event.at) }))
+    .sort((a, b) => a.end - b.end);
+  const measured = runs.every((run) => Number.isFinite(run.end) && typeof run.detail.duration_s === "number");
+  if (runs.length === 0 || !measured) {
+    return [{ number: 1, start: span.start, end: span.end, running: lane.running === true, failed: false }];
+  }
+  const rounds = runs.map((run, index) => ({
+    number: index + 1,
+    start: run.end - run.detail.duration_s * SECOND_MS,
+    end: run.end,
+    running: false,
+    failed: Boolean(run.detail.error) || run.detail.is_error === true
+  }));
+  const last = rounds[rounds.length - 1];
+  if (lane.running === true && span.end > last.end) {
+    rounds.push({ number: rounds.length + 1, start: last.end, end: span.end, running: true, failed: false });
+  }
+  return rounds;
+}
+
+/** Returns the lanes that are not one of the five fixed agent rows, the code lane first. */
+function extraLanes(placed) {
+  const extras = placed.filter((item) => !AGENT_ROW_ORDER.includes(item.lane.agent_type));
+  return extras.sort((a, b) => Number(b.lane.lane_kind === LANE_CODE) - Number(a.lane.lane_kind === LANE_CODE));
+}
+
+/** Draws the left column of an agent row: model logo, icon and name, model and the context bar. */
+function buildRowHeader(type, lane, y) {
+  const group = svg("g", { "class": "row-header" });
+  const model = lane === null ? null : lane.model;
+  group.appendChild(buildModelLogo(model, CHART_PADDING, y + HEADER_NAME_Y - LOGO_SIZE + 3));
+  const name = svg("text", { "class": "agent-name agent-name-" + type, x: CHART_PADDING + LOGO_SIZE + LOGO_GAP, y: y + HEADER_NAME_Y });
+  name.textContent = AGENT_ROW_ICONS[type] + " " + label(AGENT_TYPE_LABELS, type);
+  group.appendChild(name);
+  const modelText = svg("text", { "class": "row-model", x: CHART_PADDING, y: y + HEADER_MODEL_Y });
+  modelText.textContent = typeof model === "string" ? model : TEXT_NO_VALUE;
+  group.appendChild(modelText);
+  const percent = lane === null ? null : lane.context_percent;
+  const known = typeof percent === "number";
+  const context = svg("text", { "class": "row-context", x: CHART_PADDING, y: y + HEADER_CONTEXT_Y });
+  context.textContent = known ? fill(TEXT_CONTEXT_PERCENT, { percent }) : TEXT_CONTEXT_NAME + " " + TEXT_NO_VALUE;
+  group.appendChild(context);
+  group.appendChild(svg("rect", { "class": "context-bar", x: CHART_PADDING, y: y + HEADER_BAR_Y, width: CONTEXT_BAR_WIDTH, height: CONTEXT_BAR_HEIGHT, rx: 3 }));
+  if (known) {
+    const width = CONTEXT_BAR_WIDTH * Math.min(percent, PERCENT_MAX) / PERCENT_MAX;
+    group.appendChild(svg("rect", { "class": "context-fill", x: CHART_PADDING, y: y + HEADER_BAR_Y, width, height: CONTEXT_BAR_HEIGHT, rx: 3 }));
+  }
+  return group;
+}
+
+/** Draws the box of one round of an agent: state, phase, what it does, duration and a mark per tool call of the stretch. */
+function buildRoundBox(round, lane, y, scale, entry) {
+  const x0 = LABEL_WIDTH + (round.start - scale.start) * scale.perMs;
+  const width = Math.max((round.end - round.start) * scale.perMs, ROUND_MIN_WIDTH);
+  const x = Math.min(x0, CHART_WIDTH - CHART_PADDING - width);
+  const top = y + ROUND_PADDING;
+  const stateClass = round.running ? "round-running" : (round.failed ? "round-error" : "round-ok");
+  const status = round.running ? TEXT_ROUND_RUNNING : (round.failed ? TEXT_ROUND_FAILED : TEXT_ROUND_OK);
+  const phase = label(AGENT_ROW_PHASES, lane.agent_type);
+  const revision = round.number > 1 ? fill(TEXT_ROUND_REVISION_PART, { revision: fill(TEXT_ROUND_REVISION, { k: round.number - 1 }) }) : "";
+  const duration = formatDuration((round.end - round.start) / SECOND_MS);
+  const group = svg("g", { "class": "round-box " + stateClass });
+  group.appendChild(svg("rect", { "class": "round-frame", x, y: top, width, height: ROUND_HEIGHT, rx: ROUND_RADIUS }));
+  group.appendChild(svg("rect", { "class": "round-accent " + barClass(lane), x, y: top, width, height: ACCENT_HEIGHT, rx: ROUND_RADIUS }));
+  const text = svg("svg", { x, y: top, width, height: ROUND_HEIGHT });
+  [
+    [ROUND_LINE_TITLE, "round-title", fill(TEXT_ROUND_TITLE, { status, phase, revision })],
+    [ROUND_LINE_PHRASE, "round-phrase", label(AGENT_ROW_PHRASES, lane.agent_type)],
+    [ROUND_LINE_DURATION, "round-duration", fill(TEXT_ROUND_DURATION, { clock: TEXT_CLOCK, duration })]
+  ].forEach(([line, className, content]) => {
+    const row = svg("text", { "class": className, x: ROUND_TEXT_X, y: line });
+    row.textContent = content;
+    text.appendChild(row);
+  });
+  group.appendChild(text);
+  callsOf(entry, lane).filter((call) => {
+    const at = Date.parse(call.started_at);
+    return at >= round.start && at <= round.end;
+  }).forEach((call) => {
+    const mark = buildToolMark(call, top + ROUND_MARKS_Y, scale);
+    if (mark !== null) {
+      group.appendChild(mark);
+    }
+  });
+  group.dataset.agentId = lane.agent_id;
+  makeClickable(group, fill(TEXT_ARIA_ROUND, { label: laneLabel(lane), status, duration }), () => selectAgent(lane));
+  return group;
+}
+
+/** Draws the fixed row of one agent type: its header and one box per round of each of its lanes; an agent that did not run keeps the same empty row. */
+function buildAgentRow(entry, type, items, y, scale) {
+  const row = svg("g", { "class": "agent-row" });
+  const last = items.length > 0 ? items[items.length - 1].lane : null;
+  row.appendChild(buildRowHeader(type, last, y));
+  items.forEach((item) => {
+    roundsOf(entry, item.lane).forEach((round) => row.appendChild(buildRoundBox(round, item.lane, y, scale, entry)));
+  });
+  row.appendChild(svg("line", { "class": "row-separator", x1: 0, x2: CHART_WIDTH, y1: y + ROW_BOX_HEIGHT, y2: y + ROW_BOX_HEIGHT }));
+  return row;
+}
+
+/** Builds the heading of the cascade: "<project> › <run> › <current phase>" and the live badge while the run is running. */
+function buildCascadeHeader(summary, blocks) {
+  const info = summary || {};
+  const current = blocks.length > 0 ? label(PHASE_LABELS, blocks[blocks.length - 1].name) : TEXT_NO_VALUE;
+  const header = el("div", "cascade-header", fill(TEXT_HEADER_PATH, {
+    project: info.title || info.job_id || state.jobId,
+    run: info.run_id || info.branch || TEXT_NO_VALUE,
+    phase: current
+  }));
+  if (info.status === STATUS_RUNNING) {
+    header.appendChild(el("span", "live-badge", TEXT_LIVE));
+  }
+  return header;
+}
+
+/** Draws the cascade of a run: the heading, the phase blocks and a calendar grid with one fixed row per agent, then the other lanes. */
 function renderCascade(entry) {
   tracesElements.chart.replaceChildren();
   const events = entry.events;
@@ -694,17 +820,12 @@ function renderCascade(entry) {
   const placed = entry.timeline.map((lane) => placeLane(lane, eventsStart, eventsEnd)).filter(Boolean);
   const running = Boolean(state.jobSummary) && state.jobSummary.status === STATUS_RUNNING;
   const blocks = phaseBlocks(events, running);
-  if (placed.length === 0 && blocks.length === 0) {
-    tracesElements.chart.appendChild(el("p", "empty", TEXT_NO_LANES));
-    return;
-  }
+  const extras = extraLanes(placed);
   const scale = buildScale(placed.map((item) => item.span).concat(blocks));
-  const groups = groupLanes(placed);
-  const rows = groups.reduce((total, group) => total + group.items.length, 0);
   const phaseHeight = blocks.length > 0 ? GROUP_HEIGHT + ROW_HEIGHT : 0;
-  const height = AXIS_HEIGHT + phaseHeight + groups.length * GROUP_HEIGHT + rows * ROW_HEIGHT;
-  const chart = svg("svg", { "class": "cascade", viewBox: "0 0 " + CHART_WIDTH + " " + height, role: "group" });
-  chart.appendChild(buildAxis(scale));
+  const gridHeight = phaseHeight + AGENT_ROW_ORDER.length * ROW_BOX_HEIGHT + extras.length * ROW_HEIGHT;
+  const chart = svg("svg", { "class": "cascade", viewBox: "0 0 " + CHART_WIDTH + " " + (AXIS_HEIGHT + gridHeight), role: "group" });
+  chart.appendChild(buildAxis(scale, gridHeight));
   let y = AXIS_HEIGHT;
   if (blocks.length > 0) {
     const heading = svg("text", { "class": "group-title", x: 0, y: y + GROUP_HEIGHT - 8 });
@@ -714,17 +835,17 @@ function renderCascade(entry) {
     blocks.forEach((block) => chart.appendChild(buildPhaseBlock(block, y, scale, events)));
     y += ROW_HEIGHT;
   }
-  groups.forEach((group) => {
-    const heading = svg("text", { "class": "group-title", x: 0, y: y + GROUP_HEIGHT - 8 });
-    heading.textContent = group.title;
-    chart.appendChild(heading);
-    y += GROUP_HEIGHT;
-    group.items.forEach((item) => {
-      chart.appendChild(buildLaneLabel(item.lane, y));
-      chart.appendChild(buildBar(item, y, scale, callsOf(entry, item.lane)));
-      y += ROW_HEIGHT;
-    });
+  AGENT_ROW_ORDER.forEach((type) => {
+    const items = placed.filter((item) => item.lane.agent_type === type);
+    chart.appendChild(buildAgentRow(entry, type, items, y, scale));
+    y += ROW_BOX_HEIGHT;
   });
+  extras.forEach((item) => {
+    chart.appendChild(buildLaneLabel(item.lane, y));
+    chart.appendChild(buildBar(item, y, scale, callsOf(entry, item.lane)));
+    y += ROW_HEIGHT;
+  });
+  tracesElements.chart.appendChild(buildCascadeHeader(state.jobSummary, blocks));
   tracesElements.chart.appendChild(chart);
 }
 
@@ -972,7 +1093,7 @@ function paintSelection() {
   if (entry === undefined) {
     tracesElements.summary.replaceChildren();
     tracesElements.detail.replaceChildren();
-    tracesElements.chart.replaceChildren(el("p", "empty", TEXT_PICK_JOB));
+    tracesElements.chart.replaceChildren(el("p", "empty", state.jobId === null ? TEXT_PICK_JOB : TEXT_LOADING_RUN));
     return;
   }
   paintRun(state.jobId, entry);
