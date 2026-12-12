@@ -493,7 +493,10 @@ def test_notify_run_end_builds_a_notification_with_title_tag_and_result_body():
     assert "new Notification(" in body
     assert "TEXT_NOTIFICATION_TITLE" in body
     assert "tag: summary.job_id" in body
-    assert "END_RESULT_LABELS" in body and "summary.branch" in body
+    assert "body: endSummaryText(summary)" in body
+    shared = function_body(text, "endSummaryText")
+    assert "END_RESULT_LABELS" in shared and "summary.branch" in shared
+    assert "endSummaryText(summary)" in function_body(text, "paintRunEnd")
 
 
 def test_notify_run_end_checks_support_and_permission_before_notifying_once_per_job():

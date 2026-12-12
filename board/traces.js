@@ -264,6 +264,14 @@ function safePullRequestUrl(value) {
   }
 }
 
+/** Returns the plain-text end summary (result and branch) of a finished job. */
+function endSummaryText(summary) {
+  return fill(TEXT_END_SUMMARY, {
+    result: label(END_RESULT_LABELS, summary.status),
+    branch: summary.branch || TEXT_NO_VALUE
+  });
+}
+
 /** Shows the end notice of a job that is not running (result, branch, pull request and rescued copy); hides it otherwise. */
 function paintRunEnd(summary) {
   const box = tracesElements.end;
@@ -274,10 +282,7 @@ function paintRunEnd(summary) {
     return;
   }
   state.endSeen = true;
-  box.appendChild(el("p", "", fill(TEXT_END_SUMMARY, {
-    result: label(END_RESULT_LABELS, summary.status),
-    branch: summary.branch || TEXT_NO_VALUE
-  })));
+  box.appendChild(el("p", "", endSummaryText(summary)));
   const pullRequest = typeof summary.pr_url === "string" ? safePullRequestUrl(summary.pr_url) : null;
   if (pullRequest !== null) {
     const link = el("a", "", TEXT_END_PULL_REQUEST);
@@ -296,10 +301,7 @@ function notifyRunEnd(summary) {
     }
     state.notifiedJobs.add(summary.job_id);
     const notice = new Notification(TEXT_NOTIFICATION_TITLE, {
-      body: fill(TEXT_END_SUMMARY, {
-        result: label(END_RESULT_LABELS, summary.status),
-        branch: summary.branch || TEXT_NO_VALUE
-      }),
+      body: endSummaryText(summary),
       tag: summary.job_id
     });
     notice.onclick = () => window.focus();
