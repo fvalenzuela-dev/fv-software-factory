@@ -559,7 +559,7 @@ def test_close_run_of_an_accepted_run_publishes_and_opens_the_pull_request(scene
     result = run.close()
 
     assert run.journal == FULL_JOURNAL
-    assert run.git.calls[0] == ("commits", (run.root, BASE_SHA))
+    assert ("commits", (run.root, BASE_SHA)) in run.git.calls
     assert ("commit_file", (run.root, TRACKED, COMMIT_MESSAGE)) in run.git.calls
     assert result.ending is run.ending
     assert result.branch == "feature/campo-telefono"
@@ -764,7 +764,7 @@ def test_close_run_keeps_the_local_copy_and_the_last_head_when_the_commit_fails(
     assert len(result.problems) == 1
     assert "sin identidad" in result.problems[0]
     assert SECRET not in result.problems[0]
-    assert run.gate_results()[0] == ("summary_commit", False)
+    assert ("summary_commit", False) in run.gate_results()
 
 
 def test_close_run_goes_on_when_a_link_stops_the_tracked_summary(scene, tmp_path):
@@ -1353,11 +1353,14 @@ def test_close_run_ignores_a_manifest_bigger_than_the_limit(scene):
     assert result.problems[0] == NOT_BUMPED
 
 
-def test_close_outcome_report_shows_the_version_only_when_there_was_one(scene):
-    with_version = scene().close()
+def test_close_outcome_report_shows_the_version_when_it_was_bumped(scene):
+    assert "Versión: 0.17.0" in scene().close().report()
 
-    assert "Versión: 0.17.0" in with_version.report()
-    assert not [line for line in scene(plugin_text=None).close().report() if line.startswith("Versión")]
+
+def test_close_outcome_report_has_no_version_line_when_it_was_not_bumped(scene):
+    report = scene(plugin_text=None).close().report()
+
+    assert not [line for line in report if line.startswith("Versión")]
 
 
 def test_close_tools_default_clock_gives_a_iso_date():

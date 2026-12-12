@@ -97,6 +97,8 @@ HEADING_VERIFY = "Cómo verificarlo"
 HEADING_WHY_NOT = "Por qué no se aceptó"
 HEADING_MINOR = "Observaciones menores"
 HEADING_COST = "Costo"
+HEADING_CLOSING_PROBLEMS = "Problemas del cierre"
+PROBLEM_BULLET = "- {problem}"
 FACT_RESULT = "Resultado"
 FACT_REASON = "Motivo"
 FACT_BRANCH = "Rama"
@@ -377,6 +379,7 @@ def render_summary(
     changes: Optional[Sequence[git_client.ChangedPath]],
     verification: Sequence[str],
     meter: spending.RunMeter,
+    closing_problems: Sequence[str] = (),
 ) -> str:
     """Return the Markdown summary of a run.
 
@@ -388,6 +391,8 @@ def render_summary(
         changes: Files changed in ``<base>..HEAD``, or ``None`` if git could not be read.
         verification: Steps to verify the work (the plan or the acceptance criteria).
         meter: The ``RunMeter`` of the run (money, time and agents).
+        closing_problems: What went wrong in the closing before the summary was written (for example, a
+            version that was not bumped); a section lists them only if there are any.
 
     Returns:
         The document, never longer than ``SUMMARY_LIMIT`` characters. Every value that is not a
@@ -400,6 +405,9 @@ def render_summary(
     minor = _observation_lines(ending, verdicts.TAG_MINOR)
     if minor:
         lines += _heading(HEADING_MINOR) + minor
+    if closing_problems:
+        lines += _heading(HEADING_CLOSING_PROBLEMS)
+        lines += [PROBLEM_BULLET.format(problem=inline_code(item, FIELD_LIMIT)) for item in closing_problems]
     lines += _cost(request, meter)
     return _fit(lines)
 

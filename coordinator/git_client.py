@@ -14,7 +14,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import board
 import command_guard
@@ -34,6 +34,7 @@ DIGEST_SEPARATOR = b"\x00"
 CONFIG_FILE_NAME = "config"
 HOOKS_DIR_NAME = "hooks"
 STATUS_ARGUMENTS = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no"]
+NO_PATHS_MESSAGE = "No hay rutas que commitear."
 NO_COMMITS_MESSAGE = "El repositorio en {root} no tiene commits; no se puede fijar el SHA base."
 DIRTY_TREE_MESSAGE = "Hay cambios versionados sin commitear ({paths}); no se puede crear la rama."
 BRANCH_EXISTS_MESSAGE = "La rama '{branch}' ya existe; una corrida nueva no reutiliza ramas."
@@ -314,30 +315,39 @@ def changed_paths(root: str, base: str) -> List[ChangedPath]:
     return parse_raw_diff(output)
 
 
-def commit_file(root: str, relative_path: str, message: str) -> str:
-    """Commit one file, and only that file, on the current branch.
+def commit_files(root: str, relative_paths: Sequence[str], message: str) -> str:
+    """Commit the given files, and only them, in one commit on the current branch.
 
     The identity is the one configured in the repository (the same the ``implementer`` uses) and
     signing is off, so a missing identity is a ``GitError`` and never a prompt.
 
     Args:
         root: Repository root.
-        relative_path: File to commit, relative to ``root``.
+        relative_paths: Files to commit, relative to ``root``.
         message: Full commit message, passed as one argument (never read as an option).
 
     Returns:
         The full sha of the new commit.
 
     Raises:
-        GitError: If git cannot add or commit the file (nothing to commit, no identity, an ignored path).
-            When ``commit`` fails after ``add``, the path stays in the index: it is the working branch and
-            the run ends, so it is not removed; a push only publishes commits.
+        GitError: If there are no paths or git cannot add or commit them (nothing to commit, no
+            identity, an ignored path). When ``commit`` fails after ``add``, the paths stay in the
+            index: it is the working branch and the run ends, so they are not removed; a push only
+            publishes commits.
 
-    The path is a literal one (``--literal-pathspecs``): ``[``, ``*`` or ``:(`` are never patterns.
+    The paths are literal ones (``--literal-pathspecs``): ``[``, ``*`` or ``:(`` are never patterns.
     """
-    _git(root, [LITERAL_PATHSPECS, "add", "--", relative_path])
-    _git(root, [LITERAL_PATHSPECS, *COMMIT_ARGUMENTS, f"--message={message}", "--", relative_path])
+    if not relative_paths:
+        raise GitError(NO_PATHS_MESSAGE)
+    paths = list(relative_paths)
+    _git(root, [LITERAL_PATHSPECS, "add", "--", *paths])
+    _git(root, [LITERAL_PATHSPECS, *COMMIT_ARGUMENTS, f"--message={message}", "--", *paths])
     return _git(root, ["rev-parse", DETACHED_HEAD]).strip()
+
+
+def commit_file(root: str, relative_path: str, message: str) -> str:
+    """Commit one file, and only that file, on the current branch (see ``commit_files``)."""
+    return commit_files(root, [relative_path], message)
 
 
 def check_branch_name(branch: str) -> None:

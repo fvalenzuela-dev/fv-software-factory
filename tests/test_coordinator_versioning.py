@@ -233,7 +233,7 @@ def test_plan_bump_with_an_unreadable_manifest_names_the_file():
 def test_plan_bump_with_a_changelog_without_unreleased_changes_nothing():
     result = versioning.plan_bump({PLUGIN: PLUGIN_TEXT, CHANGELOG: "# C\n## [0.16.0] - x\n"}, "fix", DATE)
 
-    assert problem_of(result).startswith(CHANGELOG) or CHANGELOG in problem_of(result)
+    assert problem_of(result).startswith(CHANGELOG + ": ")
 
 
 def test_plan_bump_without_a_changelog_only_changes_the_manifest():

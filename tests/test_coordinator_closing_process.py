@@ -183,7 +183,7 @@ def test_an_accepted_feature_leaves_the_version_commit_before_the_summary_and_pu
     assert result.version_commit == version_commit
     assert git(world.root, "log", "-1", "--format=%s", version_commit) == f"chore({SCOPE}): versión 0.17.0"
     assert sorted(git(world.root, "show", "--name-only", "--format=", version_commit).splitlines()) == [
-        CHANGELOG, PLUGIN,
+        PLUGIN, CHANGELOG,
     ]
     assert '"version": "0.17.0"' in git(world.root, "show", f"{BRANCH}:{PLUGIN}")
     assert "## [0.17.0] - 2026-12-12" in git(world.bare, "show", f"{BRANCH}:{CHANGELOG}")
