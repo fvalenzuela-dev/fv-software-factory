@@ -238,6 +238,79 @@ def test_launch_with_a_process_timeout_charges_the_allowance_and_logs_the_error(
     assert [(entry.actor, entry.text) for entry in setup.log.entries] == [(FULL_NAME, "falló (timeout)")]
 
 
+class UsageReader:
+    """Double of ``read_session_usage`` that records its calls."""
+
+    def __init__(self, usage=None):
+        self.usage = usage
+        self.calls = []
+
+    def __call__(self, root, resume, started_at):
+        self.calls.append((root, resume, started_at))
+        return self.usage
+
+
+def with_reader(outcome, reader):
+    setup = Setup(outcome, elapsed_s=700)
+    setup.launcher = launcher.Launcher(
+        setup.meter, setup.control, setup.trace, setup.log, PLUGIN_DIR, CWD,
+        runner=setup.runner, clock=setup.clock, wall_clock=lambda: "2026-12-12T10:00:00.000Z", read_usage=reader,
+    )
+    return setup
+
+
+def test_a_run_without_result_charges_the_usage_of_its_session():
+    import session_usage
+
+    usage = session_usage.SessionUsage(0, 1_000_000, 0, 0, None)
+    reader = UsageReader(usage)
+    setup = with_reader(process_outcome(stdout="", returncode=124), reader)
+
+    setup.launcher.launch(NAME, PROMPT, resume="sess-0")
+
+    assert reader.calls == [(CWD, "sess-0", "2026-12-12T10:00:00.000Z")]
+    assert setup.meter.charges[-1].source == spending.SOURCE_SESSION
+    assert setup.meter.charges[-1].cost_usd == pytest.approx(30)
+
+
+def test_a_run_without_result_and_without_session_usage_still_charges_the_allowance():
+    reader = UsageReader(None)
+    setup = with_reader(process_outcome(stdout="", returncode=124, timed_out=True), reader)
+
+    setup.launcher.launch(NAME, PROMPT)
+
+    assert len(reader.calls) == 1
+    assert setup.meter.charges[-1].source == spending.SOURCE_ASSUMED
+
+
+def test_a_run_with_a_result_does_not_read_the_session():
+    reader = UsageReader()
+    setup = with_reader(process_outcome(claude_output()), reader)
+
+    setup.launcher.launch(NAME, PROMPT)
+
+    assert reader.calls == []
+
+
+def test_a_binary_that_is_missing_does_not_read_the_session():
+    reader = UsageReader()
+    setup = with_reader(process_outcome(stdout="", returncode=127), reader)
+
+    setup.launcher.launch(NAME, PROMPT)
+
+    assert reader.calls == []
+    assert setup.meter.charges[-1].source == spending.SOURCE_NOT_STARTED
+
+
+def test_the_default_readers_are_the_real_ones():
+    import session_usage
+    import traces_store
+
+    setup = ok_setup()
+    assert setup.launcher._read_usage is session_usage.read_session_usage
+    assert setup.launcher._wall_clock is traces_store.utc_now_iso
+
+
 def test_the_launcher_has_no_prefix_format_of_its_own():
     assert not hasattr(launcher, "PLUGIN_AGENT_FORMAT")
 

@@ -15,6 +15,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 import agent_runner
 import pricing
+import session_usage as session_usage_module
 from request import Limits
 from sandbox_config import check_positive_number
 
@@ -23,6 +24,7 @@ STOP_TIME = "tope de tiempo"
 
 SOURCE_REPORTED = "reported"
 SOURCE_ESTIMATED = "estimated"
+SOURCE_SESSION = "session"
 SOURCE_ASSUMED = "assumed"
 SOURCE_NOT_STARTED = "not_started"
 
@@ -79,7 +81,7 @@ class AgentCharge:
         agent: Agent name.
         cost_usd: Cost in USD before rounding.
         cost_micro_usd: Cost in whole micro-USD, rounded up.
-        source: ``reported``, ``estimated``, ``assumed`` or ``not_started``.
+        source: ``reported``, ``estimated``, ``session``, ``assumed`` or ``not_started``.
     """
 
     agent: str
@@ -156,23 +158,46 @@ def _top_level_cost(run: agent_runner.AgentRun, table: pricing.PriceTable) -> Op
     return pricing.estimate_cost_usd(pricing.max_price(table), *tokens)
 
 
+def _session_cost(
+    session_usage: Optional[session_usage_module.SessionUsage], table: pricing.PriceTable
+) -> Optional[float]:
+    """Return the cost of the tokens of the session at the maximum price, or ``None``."""
+    if session_usage is None:
+        return None
+    return pricing.estimate_cost_usd(
+        pricing.max_price(table),
+        session_usage.input_tokens,
+        session_usage.output_tokens,
+        session_usage.cache_read_tokens,
+        session_usage.cache_write_tokens,
+    )
+
+
 def _charge(run: agent_runner.AgentRun, cost: float, source: str) -> AgentCharge:
     """Build the charge of ``run``, rounding its cost up to whole micro-USD."""
     return AgentCharge(run.agent, cost, _micro_usd(cost, math.ceil), source)
 
 
-def agent_cost(run: agent_runner.AgentRun, table: pricing.PriceTable, allowance_usd: float) -> AgentCharge:
+def agent_cost(
+    run: agent_runner.AgentRun,
+    table: pricing.PriceTable,
+    allowance_usd: float,
+    session_usage: Optional[session_usage_module.SessionUsage] = None,
+) -> AgentCharge:
     """Return what ``run`` cost, never underestimating.
 
     Order: the cost reported by Claude Code; the sum of ``modelUsage`` (each model by its
     own cost or, without one, its tokens by the table); the top level ``usage`` at the
-    maximum price; and, if nothing is usable, the whole ``allowance_usd`` the agent
-    received. A process that never started costs 0.
+    maximum price; the tokens of its session (``session_usage``, read from the traces when
+    the output was lost) at the maximum price, so a cut agent is not underestimated; and, if
+    nothing is usable, the whole ``allowance_usd`` the agent received. A process that never
+    started costs 0.
 
     Args:
         run: Outcome of the agent launch.
         table: Fallback price table.
         allowance_usd: Spending cap the agent received.
+        session_usage: Tokens of the session of the agent, or ``None`` if there is no data.
 
     Returns:
         The charge, with the source of the figure.
@@ -185,6 +210,9 @@ def agent_cost(run: agent_runner.AgentRun, table: pricing.PriceTable, allowance_
     for cost in (_model_usage_cost(run, table), _top_level_cost(run, table)):
         if cost is not None:
             return _charge(run, cost, SOURCE_ESTIMATED)
+    session_cost = _session_cost(session_usage, table)
+    if session_cost is not None:
+        return _charge(run, session_cost, SOURCE_SESSION)
     return _charge(run, as_amount(allowance_usd) or NO_COST, SOURCE_ASSUMED)
 
 
@@ -251,7 +279,12 @@ class RunMeter:
             return LaunchDecision(None, STOP_TIME)
         return LaunchDecision(Allowance(cents / CENTS_PER_USD, timeout_s), None)
 
-    def charge(self, run: agent_runner.AgentRun, allowance: Allowance) -> Optional[str]:
+    def charge(
+        self,
+        run: agent_runner.AgentRun,
+        allowance: Allowance,
+        session_usage: Optional[session_usage_module.SessionUsage] = None,
+    ) -> Optional[str]:
         """Charge ``run`` and say whether the run went over a limit.
 
         Reaching a limit exactly is not exceeding it.
@@ -259,13 +292,14 @@ class RunMeter:
         Args:
             run: Outcome of the agent that just ended.
             allowance: What that agent received.
+            session_usage: Tokens of the session of the agent when its output was lost, or ``None``.
 
         Returns:
             ``STOP_BUDGET`` or ``STOP_TIME`` if a limit was exceeded (the budget first),
             otherwise ``None``.
         """
         cap = allowance.budget_usd if as_amount(allowance.budget_usd) is not None else self.remaining_usd
-        charge = agent_cost(run, self._table, cap)
+        charge = agent_cost(run, self._table, cap, session_usage)
         self._charges.append(charge)
         self.spent_micro_usd += charge.cost_micro_usd
         if self.spent_micro_usd > self._budget_micro_usd:

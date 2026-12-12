@@ -721,6 +721,101 @@ def test_an_implementer_that_failed_ends_the_run_without_resuming(tmp_path, bad)
     assert outcome.returns == 0
 
 
+TIMED_OUT = process_outcome("", returncode=1, timed_out=True)
+TIMEOUT_TEXT = "cortado por el tope de tiempo del agente"
+
+
+def test_an_implementer_cut_by_time_reports_the_head_it_left(tmp_path):
+    cycle = Cycle(tmp_path, [TIMED_OUT], hooks=[lambda c: c.git.move_head(NEW_HEAD_SHA)])
+
+    outcome = cycle.run()
+
+    assert outcome.reason == review_cycle.REASON_IMPLEMENTER_FAILED
+    assert outcome.head_sha == NEW_HEAD_SHA
+    assert outcome.head_sha != BASE_SHA
+
+
+def test_an_implementer_without_session_reports_the_head_it_left(tmp_path):
+    fake = FakeLauncher([launcher.Launch(agent_run_without_session(), None, None, None)])
+    cycle = Cycle(tmp_path, [], launcher_override=fake)
+    cycle.git.move_head(NEW_HEAD_SHA)
+
+    outcome = cycle.run()
+
+    assert outcome.reason == review_cycle.REASON_IMPLEMENTER_FAILED
+    assert outcome.head_sha == NEW_HEAD_SHA
+
+
+def test_a_stop_after_the_implementer_ran_reports_the_head_it_left(tmp_path):
+    cycle = Cycle(
+        tmp_path, ["Informe"],
+        hooks=[lambda c: (c.git.move_head(NEW_HEAD_SHA), setattr(c.control, "stopped", True))],
+    )
+
+    outcome = cycle.run()
+
+    assert outcome.result == board.RESULT_STOPPED
+    assert outcome.head_sha == NEW_HEAD_SHA
+
+
+def test_a_diff_check_that_fails_after_commits_reports_the_real_head(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED], hooks=[lambda c: c.git.move_head(NEW_HEAD_SHA)])
+    cycle.board.errors["diff_check"] = board_error("diff-check")
+
+    outcome = cycle.run()
+
+    assert outcome.reason == review_cycle.REASON_GATE_FAILED
+    assert outcome.head_sha == NEW_HEAD_SHA
+
+
+def test_a_git_error_after_commits_reports_the_real_head_when_git_answers_again(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED], hooks=[lambda c: c.git.move_head(NEW_HEAD_SHA)])
+    cycle.git.errors["commits"] = git_error()
+
+    outcome = cycle.run()
+
+    assert outcome.reason == review_cycle.REASON_GATE_FAILED
+    assert outcome.head_sha == NEW_HEAD_SHA
+
+
+def test_an_end_before_the_implementer_runs_keeps_the_base_and_reads_no_extra_photo(tmp_path):
+    fake = FakeLauncher([launcher.Launch(None, None, spending.STOP_BUDGET, None)])
+    cycle = Cycle(tmp_path, [], launcher_override=fake)
+
+    outcome = cycle.run()
+
+    assert outcome.head_sha == BASE_SHA
+    assert cycle.git.snapshots == 1
+
+
+def test_a_git_error_when_reading_the_final_head_keeps_the_last_known_one(tmp_path):
+    cycle = Cycle(tmp_path, [TIMED_OUT], hooks=[lambda c: c.git.move_head(NEW_HEAD_SHA)])
+    cycle.git.fail_snapshot_at = 1
+
+    outcome = cycle.run()
+
+    assert outcome.result == review_cycle.RESULT_NOT_ACCEPTED
+    assert outcome.reason == review_cycle.REASON_IMPLEMENTER_FAILED
+    assert outcome.head_sha == BASE_SHA
+
+
+def test_an_implementer_cut_by_time_says_so_in_plain_words(tmp_path):
+    cycle = Cycle(tmp_path, [TIMED_OUT])
+
+    outcome = cycle.run()
+
+    assert outcome.detail == (review_cycle.IMPLEMENTER_FAILED_MESSAGE.format(detail=TIMEOUT_TEXT),)
+    assert "timeout" not in outcome.detail[0]
+
+
+def test_an_implementer_with_unreadable_output_keeps_its_error_name(tmp_path):
+    cycle = Cycle(tmp_path, [process_outcome("no es json")])
+
+    outcome = cycle.run()
+
+    assert outcome.detail == (review_cycle.IMPLEMENTER_FAILED_MESSAGE.format(detail="unreadable_output"),)
+
+
 def test_an_implementer_that_fails_when_resumed_ends_the_run(tmp_path):
     cycle = Cycle(tmp_path, ["Informe", REJECTED, process_outcome("", returncode=1, timed_out=True)])
     cycle.board.combine_result = dict(RETURN)
@@ -1077,7 +1172,7 @@ def test_the_texts_a_person_reads_have_their_literal_value(tmp_path):
     )
     assert review_cycle.DIFF_CHECK_FAILED_MESSAGE == "No se pudo medir el tamaño del cambio con board.py."
     timeout = Cycle(tmp_path / "a", [process_outcome("", returncode=1, timed_out=True)])
-    assert timeout.run().detail == ("El implementer no entregó una respuesta usable: timeout",)
+    assert timeout.run().detail == ("El implementer no entregó una respuesta usable: cortado por el tope de tiempo del agente",)
     failure = Cycle(tmp_path / "b", [], launcher_override=FakeLauncher([launcher.Launch(None, None, None, "no vale")]))
     assert failure.run().detail == ("El implementer no entregó una respuesta usable: no vale",)
     session = Cycle(tmp_path / "c", [], launcher_override=FakeLauncher([launcher.Launch(agent_run_without_session(), None, None, None)]))
@@ -1138,7 +1233,15 @@ def test_unusable_gives_the_failure_of_the_launcher_first():
 
 
 def test_unusable_gives_the_error_of_the_run():
-    assert review_cycle.unusable(make_launch(agent_run(error=agent_runner.ERROR_TIMEOUT, with_session=False))) == agent_runner.ERROR_TIMEOUT
+    run = agent_run(error=agent_runner.ERROR_UNREADABLE_OUTPUT, with_session=False)
+
+    assert review_cycle.unusable(make_launch(run)) == agent_runner.ERROR_UNREADABLE_OUTPUT
+
+
+def test_unusable_says_a_timeout_in_plain_words():
+    run = agent_run(error=agent_runner.ERROR_TIMEOUT, with_session=False)
+
+    assert review_cycle.unusable(make_launch(run)) == "cortado por el tope de tiempo del agente"
 
 
 def test_unusable_says_there_is_no_session_to_resume():
