@@ -92,8 +92,6 @@ const STEP_TEXT_X = 6;
 const STEP_TEXT_Y = 20;
 const STEP_TOLERANCE_MS = 1000;
 const GAP_MIN_MS = 500;
-const PERCENT_SCALE = 100;
-const PERCENT_DECIMALS = 1;
 const STEP_ID_PREFIX = "step-";
 const GATE_ID_PREFIX = "gate-";
 const COORDINATOR_ACTOR = "orchestrator";
@@ -855,23 +853,6 @@ function runSpan(summary) {
 function agentIntervals(entry) {
   const lanes = entry.timeline.filter((lane) => AGENT_ROW_ORDER.includes(lane.agent_type) && Number.isFinite(laneSpan(lane).start));
   return lanes.flatMap((lane) => roundsOf(entry, lane)).filter((round) => Number.isFinite(round.start) && Number.isFinite(round.end));
-}
-
-/** Returns the seconds and percentages of Python and of the agents: agents are their rounds clipped to the run, Python is the rest. */
-function timeSplitOf(summary, entry) {
-  const span = runSpan(summary);
-  if (span === null || typeof summary.duration_seconds !== "number") {
-    return null;
-  }
-  const total = summary.duration_seconds;
-  const clipped = agentIntervals(entry)
-    .map((round) => ({ start: Math.max(round.start, span.start), end: Math.min(round.end, span.end) }))
-    .filter((round) => round.end > round.start);
-  const covered = mergeIntervals(clipped).reduce((sum, item) => sum + (item.end - item.start) / SECOND_MS, 0);
-  const agents = Math.min(covered, total);
-  const python = Math.max(total - agents, 0);
-  const percent = (seconds) => (total > 0 ? (seconds / total * PERCENT_SCALE).toFixed(PERCENT_DECIMALS) : (0).toFixed(PERCENT_DECIMALS));
-  return { python, agents, pythonPercent: percent(python), agentsPercent: percent(agents) };
 }
 
 /** Returns the horizontal position and width of an interval of the code row. */
