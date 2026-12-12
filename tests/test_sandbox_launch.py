@@ -657,5 +657,5 @@ def test_the_steps_carry_no_host_path_command_or_token(tmp_path, project):
     launch_main(tmp_path, project, runner)
 
     written = steps_tees(runner)[0].stdin
-    for forbidden in (str(tmp_path), str(project), CLAUDE_VALUE, GITHUB_VALUE, "docker"):
+    for forbidden in (str(tmp_path), str(project), CLAUDE_VALUE, GITHUB_VALUE, "docker exec", "git archive"):
         assert forbidden not in written

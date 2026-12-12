@@ -28,6 +28,7 @@ from sandbox_support import (
     GITHUB_VALUE,
     PREPARATION_STEPS,
     RUN_ID,
+    FAILED_CODE,
     FakeRunner,
     Predicate,
     claude_output,
@@ -1164,7 +1165,7 @@ def test_run_preparation_steps_records_the_failed_step_and_keeps_the_message(tmp
 
     failure = experiments.run_preparation_steps(ctx, steps, collector)
 
-    assert failure == experiments.PREPARATION_FAILED_MESSAGE.format(step="firewall", code=1)
+    assert failure == experiments.PREPARATION_FAILED_MESSAGE.format(step="firewall", code=FAILED_CODE)
     assert [(step.step, step.result) for step in collector.steps] == [("docker_run", "ok"), ("firewall", "failed")]
 
 
