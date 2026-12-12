@@ -136,11 +136,6 @@ const JOB_STATUS_LABELS = {
   "stopped": "Detenido",
   "escalated": "Escalado"
 };
-const END_RESULT_LABELS = {
-  "approved": "aceptada",
-  "escalated": "no aceptada",
-  "stopped": "cortada"
-};
 const TOOL_STATUS_LABELS = {
   "running": "Sin cierre",
   "ok": "Correcta",
@@ -191,9 +186,12 @@ const TEXT_STATUS_RETRYING = "Sin conexión con el servidor del tablero; se rein
 const TABLERO_COMMAND = "/fabrica:tablero";
 const URL_PROTOCOL_HTTPS = "https:";
 const TEXT_STATUS_ENDED = "La corrida terminó y el visor se apagó. Para ver la copia rescatada use {command}.";
-const TEXT_END_SUMMARY = "La corrida terminó: {result}. Rama: {branch}.";
+const TEXT_END_SUCCESS = "Finalizado con éxito";
+const TEXT_END_REJECTED = "Rechazado";
 const TEXT_END_PULL_REQUEST = "Pull request";
-const TEXT_END_COMMAND = "Copia rescatada: {command}";
+const CLASS_END_OK = "end-ok";
+const CLASS_END_FAILED = "end-failed";
+const STATUS_APPROVED = "approved";
 const TEXT_RUN_ID_PLACEHOLDER = "<run_id>";
 const TEXT_NO_TRACES = "Todavía no hay trazas guardadas. Se registran cuando el proyecto tiene la carpeta .harness y los hooks del harness están activos.";
 const TEXT_RENDER_FAILED = "No se pudo dibujar la cascada con los datos recibidos; se sigue consultando.";
@@ -383,33 +381,32 @@ function safePullRequestUrl(value) {
   }
 }
 
-/** Returns the plain-text end summary (result and branch) of a finished job. */
-function endSummaryText(summary) {
-  return fill(TEXT_END_SUMMARY, {
-    result: label(END_RESULT_LABELS, summary.status),
-    branch: summary.branch || TEXT_NO_VALUE
-  });
-}
-
-/** Shows the end notice of a job that is not running (result, branch, pull request and rescued copy); hides it otherwise. */
+/** Shows the compact end notice of a job that is not running (green with the pull request link if accepted, red otherwise); hides it otherwise. */
 function paintRunEnd(summary) {
   const box = tracesElements.end;
   const ended = Boolean(summary) && summary.status !== STATUS_RUNNING;
   box.hidden = !ended;
   box.replaceChildren();
+  box.classList.remove(CLASS_END_OK, CLASS_END_FAILED);
   if (!ended) {
     return;
   }
   state.endSeen = true;
-  box.appendChild(el("p", "", endSummaryText(summary)));
+  if (summary.status !== STATUS_APPROVED) {
+    box.classList.add(CLASS_END_FAILED);
+    box.appendChild(el("span", "", TEXT_END_REJECTED));
+    return;
+  }
+  box.classList.add(CLASS_END_OK);
+  box.appendChild(el("span", "", TEXT_END_SUCCESS));
   const pullRequest = typeof summary.pr_url === "string" ? safePullRequestUrl(summary.pr_url) : null;
   if (pullRequest !== null) {
     const link = el("a", "", TEXT_END_PULL_REQUEST);
     link.href = pullRequest.href;
     link.rel = "noopener noreferrer";
-    box.appendChild(el("p", "")).appendChild(link);
+    box.appendChild(document.createTextNode(" · "));
+    box.appendChild(link);
   }
-  box.appendChild(el("p", "", fill(TEXT_END_COMMAND, { command: rescuedCopyCommand(summary) })));
 }
 
 /**
