@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.31.0] - 2026-12-12
+
 ### Cambiado
 
 - `AGENTS.md` se adelgaza (por debajo de 20 KB) y el detalle técnico de cada módulo pasa, sin cambios, a `docs/coordinador.md`, `docs/estado-de-trabajos.md`, `docs/trazas.md`, `docs/tablero.md` y `docs/sandbox.md`, enlazados desde `AGENTS.md`; las pruebas de documentación vigilan también esos documentos.
