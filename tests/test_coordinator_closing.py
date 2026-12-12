@@ -1382,3 +1382,39 @@ def test_close_run_does_not_trust_a_manifest_inside_a_linked_folder(scene, tmp_p
     assert result.version_commit is None
     assert (outside / "plugin.json").read_text(encoding="utf-8") == '{"version": "0.16.0"}'
     assert result.problems[0] == NOT_BUMPED
+
+
+# ---------------------------------------------------------------- issue link
+
+ISSUE_NUMBER = 123
+CLOSES_LINE = "Closes #123"
+
+
+def test_open_pull_request_adds_the_closes_line_between_the_body_and_the_footer():
+    runner = review_support.FakeRunner(outcome(stdout=PR_URL))
+    req = make_request(issue=ISSUE_NUMBER)
+
+    closing.open_pull_request(req, BASE_BRANCH, BODY, REPO, 45, runner=runner)
+
+    call = runner.calls[0]
+    assert call["stdin"] == BODY + "\n\n" + CLOSES_LINE + closing.PR_FOOTER
+    assert not any("Closes" in token for token in call["args"])
+
+
+@pytest.mark.parametrize("overrides", [{}, {"issue": None}])
+def test_open_pull_request_without_issue_keeps_body_and_footer_only(overrides):
+    runner = review_support.FakeRunner(outcome(stdout=PR_URL))
+
+    closing.open_pull_request(make_request(**overrides), BASE_BRANCH, BODY, REPO, 45, runner=runner)
+
+    assert runner.calls[0]["stdin"] == BODY + closing.PR_FOOTER
+
+
+def test_close_run_with_issue_opens_the_pull_request_with_closes(scene):
+    run = scene(req=make_request(issue=7))
+
+    run.close()
+
+    stdin = run.runner.named("gh")[0]["stdin"]
+    assert "\nCloses #7\n" in stdin
+    assert stdin.endswith(closing.PR_FOOTER)

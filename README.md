@@ -121,6 +121,8 @@ Con el plugin cargado, desde Claude Code y en el proyecto donde quiere el cambio
 
 **Antes de abrir `claude`**, tenga exportados los alias de la sección "Instalación" (`FABRICA_CLAUDE_TOKEN` y, salvo que vaya a usar `--no-publish`, `FABRICA_GH_TOKEN`): el comando nunca lee, imprime ni pide un token, el lanzador los hereda del entorno. `FABRICA_GH_TOKEN` es el respaldo de `GH_TOKEN`, igual que `FABRICA_CLAUDE_TOKEN` lo es de `CLAUDE_CODE_OAUTH_TOKEN`: cada alias se usa solo si falta el nombre estándar.
 
+También acepta `#<n>` o la URL de una issue del mismo repositorio: el comando la lee con `gh issue view`, arma el pedido con `issue: <n>` y el PR que abre la fábrica lleva `Closes #<n>`, así que la issue se cierra sola al mergear el PR. Límite: GitHub solo la cierra si el PR se une a la rama por defecto del repositorio; una URL de otro repositorio no se lanza.
+
 #### Probar cambios locales (opcional, para quien mantiene la fábrica)
 
 Para probar una copia local sin instalarla, cargue la carpeta con `--plugin-dir` (no lo combine con el plugin instalado). Una función de zsh que pone los alias solo en el entorno de `claude`:

@@ -40,6 +40,7 @@ FIELD_TITLE = "title"
 FIELD_DESCRIPTION = "description"
 FIELD_ACCEPTANCE = "acceptance"
 FIELD_PATH = "path"
+FIELD_ISSUE = "issue"
 FIELD_LIMITS = "limits"
 FIELD_BUDGET = "budget_usd"
 FIELD_AGENT_TIMEOUT = "agent_timeout_s"
@@ -103,6 +104,7 @@ class Request:
         path: Resolved path, ``completo`` or ``directo``.
         path_declared: Whether the request declared the path itself.
         limits: Caps, with the defaults applied.
+        issue: Number of the GitHub issue that originated the request, or ``None``.
     """
 
     id: str
@@ -116,6 +118,7 @@ class Request:
     path: str
     path_declared: bool
     limits: Limits
+    issue: Optional[int] = None
 
     @property
     def diff_mode(self) -> str:
@@ -236,6 +239,7 @@ def parse_request(data: Any, schema: Optional[Any] = None) -> Request:
         path=PATH_COMPLETE if declared is None else declared,
         path_declared=declared is not None,
         limits=limits,
+        issue=data.get(FIELD_ISSUE),
     )
 
 
