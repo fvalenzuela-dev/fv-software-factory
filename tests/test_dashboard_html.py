@@ -117,11 +117,16 @@ def test_traces_end_notice_is_a_hidden_status_element_separate_from_the_traces_n
     assert element.group(0) != re.search(r"<[^>]*id=\"traces-notice\"[^>]*>", text).group(0)
 
 
-def test_traces_end_notice_has_the_same_notice_style_as_the_others():
-    selector = re.search(r"^(#traces-notice[^{\n]*)\{", read_dashboard(), re.MULTILINE)
+def test_traces_end_notice_has_its_own_compact_green_and_red_styles_without_the_warning_colors():
+    text = read_dashboard()
+    notice = re.search(r"^(#traces-notice[^{\n]*)\{", text, re.MULTILINE)
+    rules = [line for line in text.splitlines() if "#traces-end" in line]
 
-    assert selector is not None
-    assert "#traces-end" in selector.group(1)
+    assert notice is not None and "#traces-end" not in notice.group(1)
+    assert any("#traces-end.end-ok" in line for line in rules)
+    assert any("#traces-end.end-failed" in line for line in rules)
+    assert all("--warn-" not in line for line in rules)
+    assert "--ok-bg" in text and "--bad-bg" in text
 
 
 SCREEN_IDS = ("runs-cards", "run-cascade", "run-detail")

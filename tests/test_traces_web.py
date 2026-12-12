@@ -381,17 +381,23 @@ ENDED_STATUS_PHRASE = "La corrida terminó y el visor se apagó"
 TABLERO_COMMAND = "/fabrica:tablero"
 
 
-def test_end_result_labels_cover_exactly_the_three_closing_results_in_spanish():
+def test_the_end_notice_texts_are_the_compact_success_and_rejected_labels():
     text = read_traces()
 
-    keys = label_map_keys(text, "END_RESULT_LABELS")
-    words = {
-        key: re.search(rf'"{key}":\s*"([^"]+)"', text.split("const END_RESULT_LABELS", 1)[-1]).group(1)
-        for key in keys
-    }
+    assert 'const TEXT_END_SUCCESS = "Finalizado con éxito";' in text
+    assert 'const TEXT_END_REJECTED = "Rechazado";' in text
+    assert 'const CLASS_END_OK = "end-ok";' in text
+    assert 'const CLASS_END_FAILED = "end-failed";' in text
 
-    assert sorted(keys) == sorted(END_RESULT_KEYS)
-    assert words == END_RESULT_WORDS
+
+def test_the_end_notice_no_longer_shows_branch_run_id_nor_command():
+    text = read_traces()
+
+    assert "endSummaryText" not in text
+    assert "TEXT_END_SUMMARY" not in text
+    assert "TEXT_END_COMMAND" not in text
+    assert "END_RESULT_LABELS" not in text
+    assert "rescuedCopyCommand(" not in function_body(text, "paintRunEnd")
 
 
 def test_the_ended_status_text_says_the_viewer_is_off_and_names_the_rescued_copy_command():
@@ -413,8 +419,10 @@ def test_the_end_notice_shows_only_for_a_job_that_is_not_running_and_never_injec
     assert "hidden" in body and "STATUS_RUNNING" in body
     assert "replaceChildren" in body and "el(" in body
     assert all(api not in body for api in HTML_INJECTION_APIS)
-    assert "endSummaryText(" in body and "TABLERO_COMMAND" in text
-    assert "END_RESULT_LABELS" in function_body(text, "endSummaryText")
+    assert "TEXT_END_SUCCESS" in body and "TEXT_END_REJECTED" in body
+    assert "RESULT_APPROVED" in body or "STATUS_APPROVED" in body
+    assert "CLASS_END_OK" in body and "CLASS_END_FAILED" in body
+    assert "TABLERO_COMMAND" in text
 
 
 def test_the_end_notice_links_the_pull_request_only_when_its_protocol_is_https():
@@ -427,6 +435,7 @@ def test_the_end_notice_links_the_pull_request_only_when_its_protocol_is_https()
     assert "protocol === URL_PROTOCOL_HTTPS" in parser
     assert 'const URL_PROTOCOL_HTTPS = "https:";' in text
     assert "href" in body
+    assert body.index("TEXT_END_SUCCESS") < body.index("safePullRequestUrl(")
 
 
 def test_end_seen_is_set_when_the_selected_job_is_not_running_and_refresh_jobs_paints_the_end():
