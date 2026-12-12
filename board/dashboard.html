@@ -40,7 +40,12 @@
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
 h1 { margin: 0; font-size: 1.15rem; }
-#traces-notice, #traces-end, #stats-notice { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--warn-fg); border-radius: 8px; background: var(--warn-bg); color: var(--warn-fg); }
+#traces-notice, #stats-notice { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--warn-fg); border-radius: 8px; background: var(--warn-bg); color: var(--warn-fg); }
+#traces-end { display: inline-block; margin: 12px 16px 0; padding: 4px 10px; border: 1px solid; border-radius: 6px; font-size: 0.85rem; }
+#traces-end[hidden] { display: none; }
+#traces-end.end-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-fg); }
+#traces-end.end-failed { background: var(--bad-bg); color: var(--bad-fg); border-color: var(--bad-fg); }
+#traces-end a { color: inherit; font-weight: 600; }
 #traces-notice.busy::before { content: ""; display: inline-block; width: 0.8em; height: 0.8em; margin-right: 8px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -0.1em; animation: busy-spin 1s linear infinite; }
 @keyframes busy-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #traces-notice.busy::before { animation: none; } }
