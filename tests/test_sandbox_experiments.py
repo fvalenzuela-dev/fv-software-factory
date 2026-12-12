@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -15,6 +16,7 @@ import pytest
 import claude_command
 import docker_command
 import experiments
+import launch_steps
 import sandbox_config
 import traces_store
 from sandbox_support import (
@@ -26,6 +28,7 @@ from sandbox_support import (
     GITHUB_VALUE,
     PREPARATION_STEPS,
     RUN_ID,
+    FAILED_CODE,
     FakeRunner,
     Predicate,
     claude_output,
@@ -1110,3 +1113,114 @@ def test_a_standard_claude_token_is_kept_while_the_github_alias_fills_gh_token()
         experiments.GITHUB_TOKEN_NAME: ALIAS_VALUE,
         **OTHER_VARIABLES,
     }
+
+
+# ---------------------------------------------------------------- measured preparation steps
+
+
+class StepClocks:
+    """Wall and monotonic clocks that advance by one second on every reading."""
+
+    def __init__(self):
+        self.seconds = 0.0
+
+    def tick(self):
+        self.seconds += 1.0
+        return self.seconds
+
+    def wall(self):
+        return datetime.fromtimestamp(self.tick(), tz=timezone.utc)
+
+    def monotonic(self):
+        return self.tick()
+
+
+def make_collector():
+    clocks = StepClocks()
+    return launch_steps.StepCollector(clocks.wall, clocks.monotonic)
+
+
+def test_run_preparation_steps_records_one_step_per_command_with_its_name(tmp_path: Path):
+    ctx = copy_context(tmp_path, FakeRunner())
+    collector = make_collector()
+    steps = [("docker run", ["a"]), ("firewall", ["b"]), ("clone", ["c"])]
+
+    failure = experiments.run_preparation_steps(ctx, steps, collector)
+
+    assert failure is None
+    assert [(step.step, step.result) for step in collector.steps] == [
+        ("docker_run", "ok"),
+        ("firewall", "ok"),
+        ("clone", "ok"),
+    ]
+    assert all(step.duration_s > 0 for step in collector.steps)
+    assert all(step.started_at < step.ended_at for step in collector.steps)
+
+
+def test_run_preparation_steps_records_the_failed_step_and_keeps_the_message(tmp_path: Path):
+    runner = FakeRunner(fail_when=lambda args: args == ["b"])
+    ctx = copy_context(tmp_path, runner)
+    collector = make_collector()
+    steps = [("docker run", ["a"]), ("firewall", ["b"]), ("clone", ["c"])]
+
+    failure = experiments.run_preparation_steps(ctx, steps, collector)
+
+    assert failure == experiments.PREPARATION_FAILED_MESSAGE.format(step="firewall", code=FAILED_CODE)
+    assert [(step.step, step.result) for step in collector.steps] == [("docker_run", "ok"), ("firewall", "failed")]
+
+
+def test_run_preparation_steps_without_a_collector_runs_the_same_commands(tmp_path: Path):
+    runner = FakeRunner()
+    ctx = copy_context(tmp_path, runner)
+
+    failure = experiments.run_preparation_steps(ctx, [("docker run", ["a"]), ("clone", ["c"])])
+
+    assert failure is None
+    assert [call.args for call in runner.calls] == [["a"], ["c"]]
+
+
+def test_start_container_records_docker_run_firewall_clone_and_mkdir(tmp_path: Path):
+    ctx = copy_context(tmp_path, FakeRunner())
+    collector = make_collector()
+
+    failure = experiments.start_container(ctx, collector)
+
+    assert failure is None
+    assert [step.step for step in collector.steps] == ["docker_run", "firewall", "clone", "mkdir"]
+
+
+def test_snapshot_plugin_records_one_snapshot_step_for_the_archive_and_the_untar(tmp_path: Path):
+    ctx = copy_context(tmp_path, FakeRunner())
+    collector = make_collector()
+
+    failure = experiments.snapshot_plugin(ctx, make_plugin_folder(tmp_path), collector=collector)
+
+    assert failure is None
+    assert [(step.step, step.result) for step in collector.steps] == [("snapshot", "ok")]
+
+
+def test_snapshot_plugin_records_the_snapshot_as_failed_when_the_tarball_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import plugin_snapshot
+
+    monkeypatch.setattr(plugin_snapshot, "MAX_SNAPSHOT_BYTES", 1)
+    ctx = copy_context(tmp_path, FakeRunner())
+    collector = make_collector()
+    plugin = make_plugin_folder(tmp_path, size=5)
+
+    failure = experiments.snapshot_plugin(ctx, plugin, source="copy", collector=collector)
+
+    assert failure is not None
+    assert [(step.step, step.result) for step in collector.steps] == [("snapshot", "failed")]
+    assert str(plugin) not in launch_steps.dumps(collector.steps)
+
+
+def test_snapshot_plugin_records_the_snapshot_as_failed_when_a_command_fails(tmp_path: Path):
+    ctx = copy_context(tmp_path, FakeRunner(fail_when=is_tar))
+    collector = make_collector()
+
+    failure = experiments.snapshot_plugin(ctx, make_plugin_folder(tmp_path), collector=collector)
+
+    assert failure is not None
+    assert [(step.step, step.result) for step in collector.steps] == [("snapshot", "failed")]

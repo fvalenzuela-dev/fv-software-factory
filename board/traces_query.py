@@ -48,6 +48,7 @@ KIND_STEP = board.TRACE_KIND_STEP
 CODE_KINDS = (KIND_PHASE, KIND_GATE, KIND_STEP)
 STEP_RESULTS = (board.STEP_RESULT_OK, board.STEP_RESULT_FAILED)
 CODE_ACTOR = board.TRACE_ACTOR_ORCHESTRATOR
+STEP_ACTORS = (CODE_ACTOR, board.TRACE_ACTOR_LAUNCHER)
 USAGE_COLUMNS = (
     ("input", "input_tokens"),
     ("output", "output_tokens"),
@@ -479,19 +480,19 @@ def _text_or_none(value: Any) -> Optional[str]:
 
 
 def step_rows(events: Sequence[Row]) -> List[Row]:
-    """Return the coordinator ``step`` events as rows, reading each field with its type checked.
+    """Return the ``step`` events of the coordinator and of the launcher as rows, with each field type checked.
 
     Args:
         events: Events of the job.
 
     Returns:
-        One row per ``step`` event of the coordinator, in order: ``step``, ``started_at``, ``ended_at``,
-        ``duration_seconds``, ``result``, ``detail``, ``stage`` and ``iteration``. A field with an
+        One row per ``step`` event of the coordinator or the launcher, in order: ``step``, ``started_at``,
+        ``ended_at``, ``duration_seconds``, ``result``, ``detail``, ``stage``, ``iteration`` and ``actor``. A field with an
         unexpected type or value is ``None``.
     """
     rows = []
     for event in events:
-        if event["kind"] != KIND_STEP or event["actor"] != CODE_ACTOR:
+        if event["kind"] != KIND_STEP or event["actor"] not in STEP_ACTORS:
             continue
         detail = event["detail"] if isinstance(event["detail"], dict) else {}
         result = detail.get("result")
@@ -505,6 +506,7 @@ def step_rows(events: Sequence[Row]) -> List[Row]:
                 "detail": _text_or_none(detail.get("detail")),
                 "stage": event["stage"],
                 "iteration": event["iteration"],
+                "actor": event["actor"],
             }
         )
     return rows
@@ -520,7 +522,11 @@ def time_split(events: Sequence[Row]) -> Row:
         ``python_seconds`` and ``agents_seconds``: the sum of the valid ``duration_s`` of each kind of
         event, or ``None`` if there is none.
     """
-    steps = [row["duration_seconds"] for row in step_rows(events) if row["duration_seconds"] is not None]
+    steps = [
+        row["duration_seconds"]
+        for row in step_rows(events)
+        if row["actor"] == CODE_ACTOR and row["duration_seconds"] is not None
+    ]
     runs = [
         _amount(event["detail"].get("duration_s"))
         for event in events
@@ -531,6 +537,15 @@ def time_split(events: Sequence[Row]) -> Row:
         "python_seconds": finite_sum(steps) if steps else None,
         "agents_seconds": finite_sum(valid_runs) if valid_runs else None,
     }
+
+
+def _is_code_event(event: Row) -> bool:
+    """Return whether ``event`` belongs to the code lane: a coordinator event or a launcher ``step``."""
+    if event["kind"] not in CODE_KINDS:
+        return False
+    if event["kind"] == KIND_STEP:
+        return event["actor"] in STEP_ACTORS
+    return event["actor"] == CODE_ACTOR
 
 
 def code_lane(job_id: str, events: Sequence[Row], now: str) -> Optional[Row]:
@@ -544,7 +559,7 @@ def code_lane(job_id: str, events: Sequence[Row], now: str) -> Optional[Row]:
     Returns:
         The lane, running until the job closes, or ``None`` if the job has no such events.
     """
-    own = [event for event in events if event["kind"] in CODE_KINDS and event["actor"] == CODE_ACTOR]
+    own = [event for event in events if _is_code_event(event)]
     if not own:
         return None
     closed = any(event["kind"] == KIND_CLOSE for event in events)

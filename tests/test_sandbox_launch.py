@@ -11,6 +11,7 @@ import pytest
 import experiments
 import factory_experiments
 import launch
+import launch_steps
 import sandbox_config
 from launch_support import (  # noqa: F401 - ``project`` is a fixture used by name
     ALIAS_VALUE,
@@ -612,3 +613,49 @@ def test_the_missing_token_message_does_not_name_the_alias_of_the_other_token():
 
 def test_the_old_claude_only_message_no_longer_exists():
     assert not hasattr(launch, "MISSING_CLAUDE_TOKEN_MESSAGE")
+
+
+# ---------------------------------------------------------------- measured preparation steps
+
+
+def steps_tees(runner):
+    return [call for call in runner.matching(is_tee) if launch_steps.FILE_SUFFIX in " ".join(call.args)]
+
+
+def delivered_steps(runner):
+    """Return the steps the launcher wrote for ``run.py`` and check the option names their file."""
+    tees = steps_tees(runner)
+    assert len(tees) == 1
+    run_call = runner.matching(is_run_script)[0]
+    path = run_call.args[run_call.args.index("--launcher-steps") + 1]
+    assert path.endswith(launch_steps.FILE_SUFFIX) and path in tees[0].args
+    assert runner.calls.index(tees[0]) < runner.calls.index(run_call)
+    return launch_steps.parse_steps(tees[0].stdin)
+
+
+def test_the_launcher_delivers_one_step_per_preparation_step_with_the_viewer(tmp_path, project):
+    runner = LaunchRunner()
+
+    launch_main(tmp_path, project, runner)
+
+    steps = delivered_steps(runner)
+    assert [step.step for step in steps] == ["snapshot", "docker_run", "firewall", "clone", "mkdir", "viewer"]
+    assert {step.result for step in steps} == {"ok"}
+
+
+def test_the_launcher_delivers_no_viewer_step_without_the_viewer(tmp_path, project):
+    runner = LaunchRunner()
+
+    launch_main(tmp_path, project, runner, extra=["--no-viewer"])
+
+    assert [step.step for step in delivered_steps(runner)] == ["snapshot", "docker_run", "firewall", "clone", "mkdir"]
+
+
+def test_the_steps_carry_no_host_path_command_or_token(tmp_path, project):
+    runner = LaunchRunner()
+
+    launch_main(tmp_path, project, runner)
+
+    written = steps_tees(runner)[0].stdin
+    for forbidden in (str(tmp_path), str(project), CLAUDE_VALUE, GITHUB_VALUE, "docker exec", "git archive"):
+        assert forbidden not in written

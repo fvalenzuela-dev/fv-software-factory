@@ -15,7 +15,7 @@ PYTHON = sys.executable
 TIMEOUT_S = 60
 USAGE_CODE = 2
 BRANCH = "feature/campo-telefono"
-OPTIONS = ("--repo", "--request", "--plugin-dir", "--budget-usd", "--agent-timeout", "--total-timeout", "--no-publish")
+OPTIONS = ("--repo", "--request", "--plugin-dir", "--budget-usd", "--agent-timeout", "--total-timeout", "--no-publish", "--launcher-steps")
 
 
 def git(root, *args):

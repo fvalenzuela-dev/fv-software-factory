@@ -15,6 +15,7 @@ import experiment_checks
 import experiments
 import factory_experiments
 import infra_experiments
+import launch_steps
 import launcher
 import request
 import run_flow
@@ -433,3 +434,63 @@ def test_run_coordinator_lets_the_host_timeout_pass(tmp_path: Path):
         factory_experiments.run_coordinator(
             make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800
         )
+
+
+# ---------------------------------------------------------------- steps of the launcher for run.py
+
+STEPS_PATH = f"/workspace/{DIRECT_ID}.launch-steps.json"
+STEPS = [
+    launch_steps.LaunchStep("snapshot", "2026-12-12T10:00:00.000Z", "2026-12-12T10:00:01.000Z", 1.0, "ok"),
+    launch_steps.LaunchStep("docker_run", "2026-12-12T10:00:01.000Z", "2026-12-12T10:00:03.000Z", 2.0, "ok"),
+]
+
+
+def is_steps_tee(args: List[str]) -> bool:
+    return is_exec(args) and "tee" in args and STEPS_PATH in args
+
+
+def test_run_coordinator_writes_the_steps_with_tee_before_run_and_passes_the_option(tmp_path: Path):
+    runner = FactoryRunner()
+
+    factory_experiments.run_coordinator(
+        make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800, STEPS
+    )
+
+    tee = runner.matching(is_steps_tee)[0]
+    run_call = runner.matching(is_run_script)[0]
+    assert container_command(tee) == ["tee", STEPS_PATH]
+    assert launch_steps.parse_steps(tee.stdin) == STEPS
+    assert runner.calls.index(tee) < runner.calls.index(run_call)
+    command = container_command(run_call)
+    assert command[command.index("--launcher-steps") + 1] == STEPS_PATH
+    assert CLAUDE_TOKEN not in tee.forwarded
+
+
+def test_run_coordinator_runs_the_script_without_the_option_when_the_steps_tee_fails(tmp_path: Path):
+    runner = FactoryRunner(fail_when=is_steps_tee)
+
+    result = factory_experiments.run_coordinator(
+        make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800, STEPS
+    )
+
+    assert result.output is not None and result.failed_label is None
+    assert "--launcher-steps" not in container_command(runner.matching(is_run_script)[0])
+
+
+def test_run_coordinator_without_steps_writes_no_extra_file_and_adds_no_option(tmp_path: Path):
+    runner = FactoryRunner()
+
+    factory_experiments.run_coordinator(make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800)
+
+    assert not runner.has(is_steps_tee)
+    assert "--launcher-steps" not in container_command(runner.matching(is_run_script)[0])
+
+
+def test_run_coordinator_with_an_empty_list_of_steps_behaves_like_without_them(tmp_path: Path):
+    runner = FactoryRunner()
+
+    factory_experiments.run_coordinator(
+        make_context(tmp_path, runner), factory_experiments.DIRECT_REQUEST, 1800, []
+    )
+
+    assert not runner.has(is_steps_tee)

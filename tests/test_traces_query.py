@@ -861,9 +861,9 @@ def test_step_events_join_the_code_lane_and_show_up_as_steps(conn):
     assert lane["tool_uses"] == 4
     assert lane["steps"] == [
         {"step": "combine", "started_at": at(30), "ended_at": at(32), "duration_seconds": 2.5,
-         "result": "ok", "detail": None, "stage": 1, "iteration": 2},
+         "result": "ok", "detail": None, "stage": 1, "iteration": 2, "actor": "orchestrator"},
         {"step": "push", "started_at": at(40), "ended_at": at(42), "duration_seconds": 1.0,
-         "result": "failed", "detail": "rechazado", "stage": None, "iteration": None},
+         "result": "failed", "detail": "rechazado", "stage": None, "iteration": None, "actor": "orchestrator"},
     ]
 
 
@@ -901,3 +901,54 @@ def test_step_events_of_other_actors_are_not_steps(conn):
 def test_step_constants():
     assert traces_query.KIND_STEP == "step"
     assert traces_query.KIND_STEP in traces_query.CODE_KINDS
+
+
+def add_step_of(conn, seconds, actor, duration, name="clone"):
+    add_event(
+        conn,
+        "step",
+        seconds,
+        actor=actor,
+        detail={
+            "step": name,
+            "started_at": at(seconds),
+            "ended_at": at(seconds + duration),
+            "duration_s": duration,
+            "result": "ok",
+        },
+    )
+
+
+def test_code_lane_lists_the_steps_of_the_launcher_and_of_the_coordinator_with_their_actor(conn):
+    add_step_of(conn, 5, "launcher", 2, "docker_run")
+    add_step_of(conn, 10, "orchestrator", 3, "suite_base")
+
+    [lane] = code_lanes(traces_query.job_timeline(conn, JOB, now=at(100)))
+
+    assert [(row["step"], row["actor"]) for row in lane["steps"]] == [
+        ("docker_run", "launcher"),
+        ("suite_base", "orchestrator"),
+    ]
+    assert lane["tool_uses"] == 2
+    assert lane["started_at"] == at(5)
+
+
+def test_a_job_with_only_launcher_steps_has_the_code_lane(conn):
+    add_step_of(conn, 5, "launcher", 2)
+
+    assert len(code_lanes(traces_query.job_timeline(conn, JOB, now=at(100)))) == 1
+
+
+def test_time_split_python_seconds_ignores_the_steps_of_the_launcher(conn):
+    add_step_of(conn, 5, "launcher", 40)
+    add_step_of(conn, 10, "orchestrator", 3)
+    events = traces_query.fetch_job_events(conn, JOB)
+
+    assert traces_query.time_split(events)["python_seconds"] == 3
+
+
+def test_time_split_python_seconds_is_none_with_only_launcher_steps(conn):
+    add_step_of(conn, 5, "launcher", 40)
+    events = traces_query.fetch_job_events(conn, JOB)
+
+    assert traces_query.time_split(events)["python_seconds"] is None

@@ -21,6 +21,7 @@ import docker_command
 import experiment_checks
 import experiments
 import infra_experiments
+import launch_steps
 import rescue
 from experiment_checks import Outcome
 from experiments import Context, Experiment, Finding
@@ -37,6 +38,8 @@ REPORT_SEPARATOR = " | "
 SWITCH_STEP = "switch the working clone to main"
 USER_NAME_STEP = "set the git user name"
 USER_EMAIL_STEP = "set the git user email"
+WRITE_LAUNCH_STEPS_STEP = "write the launcher steps inside the container"
+LAUNCHER_STEPS_OPTION = "--launcher-steps"
 WRITE_REQUEST_STEP = "write the request inside the container"
 PENDING_DETAIL = "waiting for the rescued traces.db to evaluate the run"
 NO_RUN_DETAIL = "the coordinator run left no result to evaluate"
@@ -102,6 +105,11 @@ def request_file(slug: str) -> str:
     return f"{REQUEST_DIR}/{slug}.json"
 
 
+def launch_steps_file(slug: str) -> str:
+    """Return the path inside the container where the launcher steps of a job are written."""
+    return f"{REQUEST_DIR}/{slug}{launch_steps.FILE_SUFFIX}"
+
+
 def report_line(output: experiments.CommandOutput) -> str:
     """Join what ``run.py`` printed (output, then errors) in one line."""
     lines = (output.stdout + "\n" + output.stderr).splitlines()
@@ -148,7 +156,12 @@ def run_steps(
     return None
 
 
-def run_coordinator(ctx: Context, request: Dict[str, Any], total_timeout_s: float) -> CoordinatorRun:
+def run_coordinator(
+    ctx: Context,
+    request: Dict[str, Any],
+    total_timeout_s: float,
+    steps: Optional[Sequence[launch_steps.LaunchStep]] = None,
+) -> CoordinatorRun:
     """Set the git identity, write the request and run ``coordinator/run.py`` with ``--no-publish``.
 
     The request goes through stdin to a file outside the working repo. Only the ``run.py`` call
@@ -159,6 +172,9 @@ def run_coordinator(ctx: Context, request: Dict[str, Any], total_timeout_s: floa
         request: Request of the job, as the JSON document ``run.py`` reads.
         total_timeout_s: ``limits.total_timeout_s`` of the request; the host waits that much plus
             ``FACTORY_HOST_MARGIN_S``.
+        steps: Preparation steps the launcher measured. When given and not empty they are written with
+            ``tee`` next to the request and ``run.py`` receives ``--launcher-steps``; if that write
+            fails the run goes on without the option (it is visibility, not a control).
 
     Returns:
         The output of ``run.py``, or the preparation step that failed (``run.py`` is not run).
@@ -190,6 +206,11 @@ def run_coordinator(ctx: Context, request: Dict[str, Any], total_timeout_s: floa
         docker_command.PLUGIN_MOUNT_POINT,
         "--no-publish",
     ]
+    if steps:
+        steps_path = launch_steps_file(request["slug"])
+        written = run_steps(ctx, [(WRITE_LAUNCH_STEPS_STEP, ["tee", steps_path], launch_steps.dumps(steps))])
+        if not written:
+            command += [LAUNCHER_STEPS_OPTION, steps_path]
     timeout = total_timeout_s + FACTORY_HOST_MARGIN_S
     return CoordinatorRun(ctx.run_with_claude_token(command, timeout, stdin="", user=docker_command.FACTORY_USER))
 

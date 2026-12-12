@@ -26,6 +26,7 @@ for _folder in (
 
 import board_client  # noqa: E402
 import git_client  # noqa: E402
+import launch_steps  # noqa: E402
 import launcher as launcher_module  # noqa: E402
 import pricing  # noqa: E402
 import request as request_module  # noqa: E402
@@ -45,6 +46,7 @@ PLUGIN_DIR_HELP = "Carpeta del plugin (por defecto, la carpeta padre de coordina
 BUDGET_HELP = "Gasto máximo de la corrida en USD (pisa el del pedido)."
 AGENT_TIMEOUT_HELP = "Segundos máximos por agente (pisa el del pedido)."
 TOTAL_TIMEOUT_HELP = "Segundos máximos de toda la corrida (pisa el del pedido)."
+LAUNCHER_STEPS_HELP = "Archivo JSON con los pasos de preparación que midió el lanzador (visibilidad: si no sirve se ignora)."
 NO_PUBLISH_HELP = "No publica la rama ni abre el pull request: todo queda local."
 
 INVALID_REPO_MESSAGE = "La carpeta del repositorio no existe: {repo}"
@@ -94,6 +96,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--agent-timeout", type=float, default=None, help=AGENT_TIMEOUT_HELP)
     parser.add_argument("--total-timeout", type=float, default=None, help=TOTAL_TIMEOUT_HELP)
     parser.add_argument("--no-publish", action="store_true", help=NO_PUBLISH_HELP)
+    parser.add_argument("--launcher-steps", default=None, help=LAUNCHER_STEPS_HELP)
     return parser.parse_args(list(argv))
 
 
@@ -111,6 +114,17 @@ def _limits_override(args: argparse.Namespace) -> Dict[str, float]:
         request_module.FIELD_TOTAL_TIMEOUT: args.total_timeout,
     }
     return {name: value for name, value in given.items() if value is not None}
+
+
+def _record_launcher_steps(trace: Any, path: Optional[str]) -> None:
+    """Record the preparation steps the launcher measured; anything wrong with them is ignored."""
+    if path is None:
+        return
+    for step in launch_steps.read_steps(path):
+        try:
+            trace.launcher_step(step.step, step.started_at, step.ended_at, step.duration_s, step.result)
+        except Exception:  # noqa: BLE001 - visibility only: it never changes the run
+            return
 
 
 def main(argv: Sequence[str], factories: Optional[Factories] = None) -> int:
@@ -140,6 +154,7 @@ def main(argv: Sequence[str], factories: Optional[Factories] = None) -> int:
     plugin_dir = ROOT_DIR if args.plugin_dir is None else os.path.abspath(args.plugin_dir)
     trace = factories.trace(repo, request.id)
     meter = factories.meter(request.limits, table)
+    _record_launcher_steps(trace, args.launcher_steps)
     control = factories.control(repo, request.id)
     log = run_log.RunLog()
     launcher = factories.launcher(meter, control, trace, log, plugin_dir, repo)
