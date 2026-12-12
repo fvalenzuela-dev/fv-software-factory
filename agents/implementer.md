@@ -36,7 +36,7 @@ Sigues **TDD estricto (`T-12`)** con el ámbito `<TICKET>-E<N>` (por ejemplo `FV
 
 El coordinador reanuda tu misma sesión (`--resume`) con un mensaje que trae el hecho `Ronda de corrección` (el `k`), el `HEAD` y las observaciones. Ya tienes el plan y las skills: no los recargues. Relee solo los archivos que vas a tocar y los de las observaciones, y revisa `git log <tu último commit>..HEAD` por commits ajenos.
 
-1. El `k` es el del encargo y vale para **toda** devolución, también las de las compuertas (TDD, archivos sin commitear, suite roja), que no traen observaciones. **Toda** descripción de commit empieza por `revisión <k>:` (por ejemplo `test(FV_03-E5): 🔴 revisión 1: ...`).
+1. El `k` es el del encargo (no el `i<k>` de los veredictos) y vale para **toda** devolución, también las de las compuertas (TDD, archivos sin commitear, suite roja), que no traen observaciones. **Toda** descripción de commit empieza por `revisión <k>:` (por ejemplo `test(FV_03-E5): 🔴 revisión 1: ...`).
 2. Toda devolución exige **al menos un commit nuevo** con `revisión <k>:`. Si una observación no corresponde, explícalo en el reporte y agrega solo lo mínimo justificado.
 3. Corrige todas las `[bloqueante]`; atiende las `[menor]` solo si son rápidas. No rehagas lo aprobado ni toques etapas aprobadas.
 4. Se aplican `T-12` y los chequeos previos de 🔴 y 🟢:
@@ -56,8 +56,7 @@ Si el encargo es **directo** (`AGENTS.md → Camino directo`), trabajas igual sa
 
 # Límites
 
-- No modifiques el archivo del plan. `git add` y `git commit` solo en la rama de trabajo, con la convención de `T-12`.
-- No hagas `push`, `merge`, `rebase`, `reset`, `--amend`, `push --force` ni cambies de rama.
+- No modifiques el archivo del plan. `git add` y `git commit` solo en la rama de trabajo, con la convención de `T-12`. No hagas `push`, `merge`, `rebase`, `reset`, `--amend`, `push --force` ni cambies de rama.
 - No instales dependencias ni borres archivos fuera de la etapa sin que el plan lo indique, ni desactives tests, reglas del linter o validaciones para que algo "pase".
 
 # Respuesta al coordinador
@@ -70,10 +69,12 @@ Un solo bloque, el de tu etapa. En un encargo directo se titula `## Encargo dire
 ## Cambios
 - `ruta/archivo.ext` — qué cambió y por qué (una línea).
 
+## Verificación
+- Comando → resultado (suite, linter, build; pasó / falló con el error).
+
 ## Evidencia TDD
 - Commit rojo: `<sha>` — `test(<TICKET>-E<N>): 🔴 ...`
-- Commit verde: `<sha>` — `feat|fix(<TICKET>-E<N>): 🟢 ...`
-- Commit refactor (si hubo): `<sha>` — `refactor(<TICKET>-E<N>): 🔵 ...`
+- Commit verde: `<sha>` — `feat|fix(<TICKET>-E<N>): 🟢 ...`; refactor (si hubo): `<sha>` — `refactor(<TICKET>-E<N>): 🔵 ...`
 - Fallo en rojo: `<prueba>` → `<motivo>` (las que pasaron, como caracterización). Sin código: el SHA del `docs`/`chore`.
 
 ## Pruebas
