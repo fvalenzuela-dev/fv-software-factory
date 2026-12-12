@@ -1484,6 +1484,7 @@ function applyHash() {
   } else if (state.phaseId !== wanted.phase) {
     state.phaseId = wanted.phase;
     state.agentId = null;
+    state.stepId = null;
     paintSelection();
   }
 }
@@ -1666,6 +1667,7 @@ function selectJob(job, phaseId) {
   paintRunEnd(job);
   state.phaseId = phaseId || null;
   state.agentId = null;
+  state.stepId = null;
   state.openTools = new Set();
   writeHash();
   paintCards(state.jobs);
