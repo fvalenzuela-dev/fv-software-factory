@@ -205,6 +205,17 @@ def test_api_timeline_returns_the_lanes(seeded_server):
     assert AGENT_ID in [lane.get("agent_id") for lane in payload["timeline"]]
 
 
+def test_api_timeline_lanes_carry_the_model_key(seeded_server):
+    _, _, payload = get_json(seeded_server, "/api/jobs/%s/timeline" % JOB)
+
+    assert payload["timeline"] != []
+    assert all("model" in lane for lane in payload["timeline"])
+
+
+def test_static_whitelist_is_still_only_the_two_scripts():
+    assert trace_server.WEB_FILES == frozenset(("traces.js", "stats.js"))
+
+
 def test_api_job_stats_returns_the_statistics(seeded_server):
     status, _, payload = get_json(seeded_server, "/api/jobs/%s/stats" % JOB)
 

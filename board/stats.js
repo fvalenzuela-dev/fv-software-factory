@@ -1,7 +1,7 @@
 /**
- * "Estadísticas" tab of the board: numbers of one job (time, tokens, rejections, tools) and
+ * Collapsible statistics section of the board: numbers of one job (time, tokens, rejections, tools) and
  * accumulated numbers across jobs, as horizontal SVG bars and simple tables fed by the local API.
- * It never parses HTML and loads nothing external.
+ * It refreshes when the section is opened and with its button. It never parses HTML and loads nothing external.
  *
  * It runs after dashboard.html's inline script and traces.js in the same page, so everything lives
  * inside one function scope (no global name can collide) and it reuses fill(), el() and label() of
@@ -12,12 +12,11 @@
 
 const {
   svg, getJson, formatDuration, formatCount, formatUsd, AGENT_TYPE_LABELS, JOB_STATUS_LABELS, TEXT_SHARED,
-  EVENT_TAB_SHOWN, API_JOBS, API_JOB_PREFIX, TEXT_NO_TRACES, TEXT_NO_JOBS, TEXT_SHARED_NOTE
+  API_JOBS, API_JOB_PREFIX, TEXT_NO_TRACES, TEXT_NO_JOBS, TEXT_SHARED_NOTE
 } = window.harnessShared;
 
 const API_STATS = "/api/stats";
 const SUFFIX_STATS = "/stats";
-const TAB_STATS = "tab-stats";
 const ORCHESTRATOR_TYPE = "orchestrator";
 
 const CHART_WIDTH = 1000;
@@ -151,6 +150,7 @@ const statsElements = {
   notice: document.getElementById("stats-notice"),
   status: document.getElementById("stats-status"),
   refresh: document.getElementById("stats-refresh"),
+  section: document.getElementById("stats-section"),
   overall: document.getElementById("stats-overall"),
   jobs: document.getElementById("stats-jobs"),
   job: document.getElementById("stats-job")
@@ -407,7 +407,7 @@ async function refreshJobStats() {
   showOnline();
 }
 
-/** Loads everything the tab shows; on a missing database it shows the notice instead. */
+/** Loads everything the section shows; on a missing database it shows the notice instead. */
 async function refreshStats() {
   const [overall, jobs] = await Promise.all([getJson(API_STATS), getJson(API_JOBS)]);
   if (overall === null || jobs === null) {
@@ -435,9 +435,10 @@ async function refreshStats() {
 
 statsElements.refresh.textContent = TEXT_REFRESH;
 statsElements.refresh.addEventListener("click", () => refreshStats().catch(showFailure));
-document.addEventListener(EVENT_TAB_SHOWN, (event) => {
-  if (event.detail === TAB_STATS) {
+statsElements.section.addEventListener("toggle", () => {
+  if (statsElements.section.open) {
     refreshStats().catch(showFailure);
   }
 });
+Object.assign(window.harnessShared, { costRows, buildTable, COST_COLUMNS });
 })();

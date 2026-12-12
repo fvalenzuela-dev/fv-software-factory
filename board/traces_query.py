@@ -89,6 +89,7 @@ JOB_IDS_SQL = (
 )
 
 Row = Dict[str, Any]
+SessionAgent = Tuple[str, Optional[int], Optional[int], Optional[str]]
 
 
 def query_rows(conn: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) -> List[Row]:
@@ -390,26 +391,28 @@ def consumed_tokens(tokens: Dict[str, Optional[int]]) -> int:
     return sum(tokens[key] or 0 for key in CONSUMED_TOKEN_KEYS)
 
 
-def session_agents(events: Sequence[Row]) -> Dict[str, Tuple[str, Optional[int], Optional[int]]]:
-    """Map each coordinator session to ``(agent, stage, iteration)`` from the ``agent_run`` events.
+def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
+    """Map each coordinator session to ``(agent, stage, iteration, model)`` from the ``agent_run`` events.
 
     The last event of a session wins (a resumed session has several). An event whose
-    ``detail.agent`` or ``detail.session_id`` is not a text is ignored.
+    ``detail.agent`` or ``detail.session_id`` is not a text is ignored; a ``detail.model`` that
+    is not a text becomes ``None``.
 
     Args:
         events: Events of one job (``fetch_job_events``).
 
     Returns:
-        ``{session_id: (agent without plugin prefix, stage, iteration)}``.
+        ``{session_id: (agent without plugin prefix, stage, iteration, model)}``.
     """
-    sessions: Dict[str, Tuple[str, Optional[int], Optional[int]]] = {}
+    sessions: Dict[str, SessionAgent] = {}
     for event in events:
         if event["kind"] != KIND_AGENT_RUN:
             continue
         agent = _text(event["detail"].get("agent"))
         session_id = _text(event["detail"].get("session_id"))
         if agent is not None and session_id is not None:
-            sessions[session_id] = (bare_agent_type(agent), event["stage"], event["iteration"])
+            model = _text(event["detail"].get("model"))
+            sessions[session_id] = (bare_agent_type(agent), event["stage"], event["iteration"], model)
     return sessions
 
 
@@ -417,7 +420,7 @@ def _agent_lane(
     agent: Row,
     events: Sequence[Row],
     now: str,
-    sessions: Optional[Dict[str, Tuple[str, Optional[int], Optional[int]]]] = None,
+    sessions: Optional[Dict[str, SessionAgent]] = None,
 ) -> Row:
     """Build the timeline lane of an agent row.
 
@@ -426,8 +429,9 @@ def _agent_lane(
     """
     is_main = agent["agent_id"].startswith(traces_store.MAIN_AGENT_PREFIX)
     launched = (sessions or {}).get(agent["session_id"]) if is_main else None
+    model: Optional[str] = None
     if launched is not None:
-        agent_type, stage, iteration = launched
+        agent_type, stage, iteration, model = launched
         batch = None
         if stage is None:
             stage, iteration, batch = _attribution(agent_type, agent["started_at"], events)
@@ -446,6 +450,7 @@ def _agent_lane(
         "stage": stage,
         "iteration": iteration,
         "batch": batch,
+        "model": model,
         "tokens": agent_tokens(agent),
         "tool_uses": agent["tool_uses"],
     }
@@ -476,6 +481,7 @@ def code_lane(job_id: str, events: Sequence[Row], now: str) -> Optional[Row]:
         "stage": None,
         "iteration": None,
         "batch": None,
+        "model": None,
         "tokens": None,
         "tool_uses": len(own),
     }
