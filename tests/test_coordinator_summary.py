@@ -63,8 +63,8 @@ def make_meter(costs=(), budget=5.0, elapsed=0.0):
     return meter
 
 
-def ending(result=board.RESULT_APPROVED, reason=None, detail=(), rounds=1, returns=0, observations=()):
-    return summary.RunEnding(result, reason, tuple(detail), rounds, returns, HEAD_SHA, tuple(observations))
+def ending(result=board.RESULT_APPROVED, reason=None, detail=(), rounds=1, returns=0, observations=(), **extra):
+    return summary.RunEnding(result, reason, tuple(detail), rounds, returns, HEAD_SHA, tuple(observations), **extra)
 
 
 def commit(subject, sha="c" * 40):
@@ -692,3 +692,91 @@ def test_ending_from_cycle_still_maps_a_spending_stop_to_not_accepted():
     assert ending.review_rounds == 2
     assert ending.returns == 1
     assert ending.head_sha == HEAD_SHA
+
+
+# ---------------------------------------------------------------- closing problems
+
+
+def render_with_problems(problems):
+    ending = summary.RunEnding(board.RESULT_APPROVED, None, (), 1, 0, HEAD_SHA, ())
+    return summary.render_summary(
+        make_request(), ending, BASE_SHA, [], [], ("pytest",), make_meter(), closing_problems=problems,
+    )
+
+
+def test_render_summary_has_no_closing_problems_section_without_problems():
+    assert "Problemas del cierre" not in render_with_problems(())
+    assert "Problemas del cierre" not in summary.render_summary(
+        make_request(), summary.RunEnding(board.RESULT_APPROVED, None, (), 1, 0, HEAD_SHA, ()), BASE_SHA, [], [],
+        ("pytest",), make_meter(),
+    )
+
+
+def test_render_summary_lists_each_closing_problem_before_the_cost():
+    text = render_with_problems(("No se subió la versión: a", "otro"))
+
+    lines = text.splitlines()
+    start = lines.index("## Problemas del cierre")
+    assert lines[start + 1 : start + 3] == ["- `No se subió la versión: a`", "- `otro`"]
+    assert start < lines.index("## Costo")
+
+
+def test_render_summary_masks_and_fences_a_hostile_closing_problem():
+    text = render_with_problems((HOSTILE + SECRET,))
+
+    section = text.split("## Problemas del cierre")[1].split("## Costo")[0]
+    assert SECRET not in text
+    assert "\n## Falso encabezado" not in section
+    assert len([line for line in section.splitlines() if line.startswith("- ")]) == 1
+
+
+# ---------------------------------------------------------------- previous failures
+
+PREVIOUS_HEADING = "## Fallas previas, no atribuibles a la etapa"
+
+
+def test_previous_failures_have_their_own_section_with_one_bullet_each():
+    text = render(ending(previous_failures=("tests.t::test_a", "tests.t::test_b")))
+
+    assert PREVIOUS_HEADING in headings(text)
+    assert "- `tests.t::test_a`" in lines(text)
+    assert "- `tests.t::test_b`" in lines(text)
+
+
+def test_the_section_of_previous_failures_goes_before_the_cost():
+    text = render(ending(previous_failures=("tests.t::test_a",)))
+
+    assert headings(text).index(PREVIOUS_HEADING) == headings(text).index("## Costo") - 1
+
+
+def test_without_previous_failures_there_is_no_section():
+    assert PREVIOUS_HEADING not in headings(render(ending()))
+
+
+def test_previous_failures_with_hostile_text_stay_inside_their_bullet():
+    text = render(ending(previous_failures=("a`b\n## Falso\n- x",)))
+
+    assert "## Falso" not in headings(text)
+    assert [line for line in lines(text) if line.startswith("- x")] == []
+
+
+def test_previous_failures_are_capped_and_the_cut_is_said():
+    many = tuple(f"tests.t::test_{index}" for index in range(summary.MAX_PREVIOUS_FAILURES + 3))
+
+    text = render(ending(previous_failures=many))
+
+    assert f"- `tests.t::test_{summary.MAX_PREVIOUS_FAILURES - 1}`" in lines(text)
+    assert f"- `tests.t::test_{summary.MAX_PREVIOUS_FAILURES}`" not in lines(text)
+    assert summary.MORE_FORMAT.format(count=3) in lines(text)
+
+
+def test_ending_from_cycle_copies_the_previous_failures():
+    outcome = review_cycle.CycleOutcome(
+        board.RESULT_APPROVED, None, (), 1, 0, HEAD_SHA, None, previous_failures=("tests.t::test_a",),
+    )
+
+    assert summary.ending_from_cycle(outcome).previous_failures == ("tests.t::test_a",)
+
+
+def test_early_ending_has_no_previous_failures():
+    assert summary.early_ending(board.RESULT_STOPPED, "x", (), HEAD_SHA).previous_failures == ()

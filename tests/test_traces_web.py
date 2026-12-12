@@ -28,6 +28,7 @@ FETCH_CALL = re.compile(r"\bfetch\(([^)]*)\)")
 API_CONSTANT = re.compile(r"^const API_[A-Z_]+ = (.+?);$", re.MULTILINE)
 POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
 POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
+TAB_TRACES_SELECTED_PATTERN = re.compile(r"TAB_SELECTED_ATTRIBUTE\)\s*===|\bTAB_TRACES\b")
 TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
 HOOK_KINDS = (
     capture_trace.KIND_SESSION_START, traces_store.KIND_PROMPT, traces_store.KIND_TURN_END,
@@ -40,7 +41,7 @@ RETIRED_VIEWER_WORDS = (
 STATS_PATH = BOARD_DIR / "stats.js"
 AGENT_TYPES = (
     traces_store.ORCHESTRATOR_TYPE, traces_query.IMPLEMENTER_TYPE, *sorted(traces_query.REVIEWER_TYPES),
-    *sorted(traces_query.PLANNING_TYPES),
+    *sorted(traces_query.PLANNING_TYPES), "explorer", "code",
 )
 LABEL_MAPS = {
     "KIND_LABELS": HOOK_KINDS + HARNESS_KINDS,
@@ -191,15 +192,15 @@ def test_dashboard_loads_traces_js_with_a_relative_path():
     assert re.search(r'<script src="traces\.js"></script>', text) is not None
 
 
-def test_dashboard_has_three_accessible_tabs():
+def test_dashboard_has_two_accessible_tabs():
     text = read_source(DASHBOARD_PATH)
 
     tabs = TAB_ELEMENT.findall(text)
 
-    assert len(tabs) == 3
+    assert len(tabs) == 2
     assert all("aria-controls=" in tab and "aria-selected=" in tab for tab in tabs)
     assert 'role="tablist"' in text
-    assert text.count('role="tabpanel"') == 3
+    assert text.count('role="tabpanel"') == 2
 
 
 def test_server_whitelist_serves_the_real_traces_js(tmp_path):
@@ -551,3 +552,60 @@ def test_setup_notify_button_hides_on_grant_or_no_support_and_shows_denied_text(
     assert "window.Notification" in body
     assert "NOTIFICATION_GRANTED" in body and "NOTIFICATION_DENIED" in body
     assert "hidden" in body
+
+
+def test_code_and_explorer_have_labels_and_bar_classes():
+    text = read_traces()
+    dashboard = read_source(DASHBOARD_PATH)
+
+    assert re.search(r'"code": "Código"', text) is not None
+    assert re.search(r'"explorer": "Explorador"', text) is not None
+    known = re.search(r"const KNOWN_BAR_CLASSES = \[(.*?)\];", text).group(1)
+    assert '"explorer"' in known and '"code"' in known
+    assert ".bar-explorer" in dashboard and ".bar-code" in dashboard
+
+
+def test_actors_are_labeled_code_and_not_orchestrator():
+    text = read_traces()
+    block = re.search(r"const ACTOR_LABELS = \{(.*?)\};", text, re.DOTALL).group(1)
+
+    assert '"orchestrator": "código"' in block
+    assert "orquestador" not in block
+
+
+def test_coordinator_phase_and_gate_events_have_labels():
+    text = read_traces()
+
+    assert {"phase", "gate"} <= set(
+        label_map_keys(text, "KIND_LABELS")
+    )
+
+
+def test_code_lane_has_its_own_first_group():
+    text = read_traces()
+    body = function_body(text, "laneGroup")
+
+    assert re.search(r'const TEXT_GROUP_CODE = "Código";', text) is not None
+    assert "LANE_CODE" in body
+    assert "TEXT_GROUP_CODE" in body
+    assert body.index("LANE_CODE") < body.index("TEXT_GROUP_SESSION")
+
+
+def test_clicking_the_code_lane_lists_its_events_without_asking_for_tools():
+    text = read_traces()
+    body = function_body(text, "selectAgent")
+
+    assert "LANE_CODE" in body
+    assert "paintCodeEvents(" in body
+    assert body.index("LANE_CODE") < body.index("refreshTools")
+    assert re.search(r"LANE_CODE[^}]*return;", body, re.DOTALL) is not None
+    assert "refreshTools" not in function_body(text, "paintCodeEvents")
+    assert "state.events" in function_body(text, "paintCodeEvents")
+
+
+def test_init_tabs_activates_the_polling_of_the_initially_selected_tab():
+    body = function_body(read_traces(), "initTabs")
+
+    assert body != ""
+    assert "setActive(" in body
+    assert TAB_TRACES_SELECTED_PATTERN.search(body) is not None

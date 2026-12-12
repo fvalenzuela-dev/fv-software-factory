@@ -3,14 +3,11 @@
 The dashboard is a single self-contained file, so these tests read it as
 text. The helper returns an empty string when the file does not exist, which
 makes every missing-file failure an assertion failure instead of an I/O error.
-Labels are checked against the constants of ``board.py`` so adding a phase,
-status or verdict without a label fails here.
+The page has two tabs (traces and statistics); the old board tab is gone.
 """
 
 import re
 from pathlib import Path
-
-import board
 
 DASHBOARD_PATH = Path(__file__).resolve().parent.parent / "board" / "dashboard.html"
 EXTERNAL_URL_ATTRIBUTE = re.compile(r"""\b(?:src|href)\s*=\s*["']?\s*(?:https?:)?//""", re.IGNORECASE)
@@ -18,20 +15,8 @@ EXTERNAL_CSS_IMPORT = re.compile(r"""@import|url\(\s*["']?\s*(?:https?:)?//""", 
 EXTERNAL_FETCH = re.compile(r"""fetch\(\s*["'`]\s*(?:https?:)?//""", re.IGNORECASE)
 ABSOLUTE_URL = re.compile(r"""https?://|(?<![\w:])//[\w.-]""", re.IGNORECASE)
 DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
-FETCH_BOARD = re.compile(r"fetch\(", re.IGNORECASE)
 HTML_INJECTION_APIS = ("innerHTML", "insertAdjacentHTML", "outerHTML", "document.write")
 ENGLISH_UI_WORDS = ("Loading", "Error", "Waiting")
-POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
-POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
-FOCUS_FOUND_CARD = r"(\w+)\s*=\s*\w+\.find\([^;]*dataset\.jobId\s*===\s*focusedJobId[^;]*;(?:.|\n)*?\b\1\.focus\(\)"
-PHASES = tuple(value for name, value in vars(board).items() if name.startswith("PHASE_"))
-STATUSES = board.STAGE_STATUSES
-LABEL_MAPS = {
-    "PHASE_LABELS": PHASES,
-    "STATUS_LABELS": STATUSES,
-    "PATH_LABELS": board.JOB_PATHS,
-    "VERDICT_LABELS": board.VERDICT_RESULTS,
-}
 
 
 def read_dashboard() -> str:
@@ -76,34 +61,6 @@ def test_references_no_external_resources():
     assert EXTERNAL_FETCH.search(text) is None
 
 
-def test_fetches_board_json_without_cache():
-    text = read_dashboard()
-
-    assert FETCH_BOARD.search(text) is not None
-    assert board.BOARD_FILE_NAME in text
-    assert "no-store" in text
-
-
-def test_polls_every_three_seconds():
-    text = read_dashboard()
-
-    assert POLL_INTERVAL_CONSTANT.search(text) is not None
-    assert POLL_TIMER.search(text) is not None
-
-
-def test_every_value_of_board_py_has_a_label():
-    text = read_dashboard()
-
-    missing = {
-        map_name: [value for value in values if value not in label_map_keys(text, map_name)]
-        for map_name, values in LABEL_MAPS.items()
-    }
-
-    assert text != ""
-    assert PHASES != ()
-    assert missing == {map_name: [] for map_name in LABEL_MAPS}
-
-
 def test_never_injects_html():
     text = read_dashboard()
 
@@ -111,10 +68,6 @@ def test_never_injects_html():
 
     assert text != ""
     assert found == []
-
-
-def test_paints_file_contents_with_text_content():
-    assert "textContent" in read_dashboard()
 
 
 def test_has_no_english_interface_words():
@@ -148,99 +101,6 @@ def function_body(text: str, name: str) -> str:
     return block.group(0) if block else ""
 
 
-def test_cards_store_their_job_id_for_focus_restoration():
-    text = read_dashboard()
-
-    assert re.search(r"card\.dataset\.jobId\s*=\s*job\.id", text) is not None
-
-
-def test_render_board_restores_keyboard_focus_after_redrawing():
-    body = function_body(read_dashboard(), "renderBoard")
-
-    assert body != ""
-    assert "document.activeElement" in body
-    assert "dataset.jobId" in body
-    assert ".focus()" in body
-    assert re.search(FOCUS_FOUND_CARD, body) is not None
-    assert body.index("document.activeElement") < body.index("replaceChildren")
-    assert body.index("replaceChildren") < body.index(".focus()")
-
-
-def test_render_failure_shows_its_own_notice_and_keeps_polling():
-    text = read_dashboard()
-    body = function_body(text, "paintBoard")
-
-    assert body != ""
-    assert "TEXT_NOTICE_RENDER_FAILED" in body
-    assert body.index("try") < body.index("renderBoard(") < body.index("catch")
-    assert body.index("catch") < body.index("TEXT_NOTICE_RENDER_FAILED")
-    assert re.search(r'const TEXT_NOTICE_RENDER_FAILED = "[^"]+";', text) is not None
-    assert "paintBoard(" in function_body(text, "poll")
-
-
-def test_poll_remembers_the_content_only_after_painting_it():
-    body = function_body(read_dashboard(), "poll")
-
-    assert body != ""
-    assert "renderBoard(" not in body
-    assert body.index("paintBoard(") < body.index("lastSignature = text")
-    assert body.index("lastSignature = text") < body.index("finally")
-
-
-def test_select_job_paints_with_the_same_protection_as_poll():
-    body = function_body(read_dashboard(), "selectJob")
-
-    assert body != ""
-    assert "paintBoard(" in body
-    assert "renderBoard(" not in body
-
-
-def test_every_declared_constant_is_used():
-    text = read_dashboard()
-    names = re.findall(r"^const ([A-Z][A-Z_]+) =", text, re.MULTILINE)
-
-    unused = [name for name in names if len(re.findall(rf"\b{name}\b", text)) < 2]
-
-    assert names != []
-    assert unused == []
-
-
-def test_phase_order_uses_the_phase_constants():
-    text = read_dashboard()
-    declaration = re.search(r"const PHASE_ORDER = \[(.*?)\];", text, re.DOTALL)
-
-    assert declaration is not None
-    assert '"' not in declaration.group(1)
-
-
-def test_card_shows_the_stage_of_the_round_and_marks_batches_as_historic():
-    text = read_dashboard()
-    body = function_body(text, "buildCard")
-
-    assert "review.stage" in body
-    assert 'const TEXT_REVIEW_STAGE = "Etapa {stage}";' in text
-    assert 'const TEXT_BATCH = "Tanda {batch} (histórica)";' in text
-    assert "review.batch" in body
-
-
-def test_card_checks_the_stage_before_falling_back_to_the_historic_batch():
-    body = function_body(read_dashboard(), "buildCard")
-    stage_branch = (
-        r"if \(review && review\.stage !== null && review\.stage !== undefined\) \{\s*"
-        r"parts\.push\(fill\(TEXT_REVIEW_STAGE, \{ stage: review\.stage \}\)\);\s*\}\s*"
-        r"else if \(review && review\.batch !== null && review\.batch !== undefined\) \{\s*"
-        r"parts\.push\(fill\(TEXT_BATCH, \{ batch: review\.batch \}\)\);"
-    )
-
-    assert re.search(stage_branch, body) is not None
-
-
-def test_batch_wording_only_appears_in_the_historic_template():
-    lines = [line for line in read_dashboard().splitlines() if "Tanda" in line]
-
-    assert lines == ['const TEXT_BATCH = "Tanda {batch} (histórica)";']
-
-
 END_NOTICE_ELEMENT = re.compile(r"<[^>]*id=\"traces-end\"[^>]*>")
 
 
@@ -257,7 +117,66 @@ def test_traces_end_notice_is_a_hidden_status_element_separate_from_the_traces_n
 
 
 def test_traces_end_notice_has_the_same_notice_style_as_the_others():
-    assert "#traces-end" in read_dashboard().split("#notice, #traces-notice", 1)[-1].split("{", 1)[0]
+    selector = re.search(r"^(#traces-notice[^{\n]*)\{", read_dashboard(), re.MULTILINE)
+
+    assert selector is not None
+    assert "#traces-end" in selector.group(1)
+
+
+TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
+TRACES_TAB = re.compile(r"<[^>]*id=\"tab-traces\"[^>]*>")
+TRACES_PANEL = re.compile(r"<[^>]*id=\"panel-traces\"[^>]*>")
+REMOVED_BOARD_WORDS = ("tab-board", "panel-board", "board.json", "BOARD_URL", "renderBoard", "id=\"columns\"", "id=\"detail\"")
+PAGE_DECLARATIONS = ("PERCENT", "TEXT_STATUS_ONLINE", "fill", "el", "label")
+
+
+def test_has_no_board_tab_panel_or_board_json_reader():
+    text = read_dashboard()
+
+    found = [word for word in REMOVED_BOARD_WORDS if word in text]
+
+    assert text != ""
+    assert found == []
+
+
+def test_has_only_the_traces_and_statistics_tabs():
+    text = read_dashboard()
+
+    tabs = TAB_ELEMENT.findall(text)
+
+    assert [re.search(r'id="([^"]+)"', tab).group(1) for tab in tabs] == ["tab-traces", "tab-stats"]
+    assert text.count('role="tabpanel"') == 2
+    assert 'id="panel-stats"' in text
+
+
+def test_traces_is_the_initial_visible_tab():
+    text = read_dashboard()
+    tab = TRACES_TAB.search(text)
+    panel = TRACES_PANEL.search(text)
+
+    assert tab is not None and panel is not None
+    assert 'aria-selected="true"' in tab.group(0)
+    assert "tabindex" not in tab.group(0)
+    assert "hidden" not in panel.group(0)
+
+
+def test_header_has_no_board_connection_status():
+    assert 'id="status"' not in read_dashboard()
+
+
+def test_inline_script_keeps_only_what_the_other_scripts_reuse():
+    text = read_dashboard()
+
+    declared = re.findall(r"^(?:function|const|let) (\w+)", text.partition("<script>")[2].partition("</script>")[0], re.MULTILINE)
+
+    assert declared == list(PAGE_DECLARATIONS)
+
+
+def test_declares_the_bars_of_every_agent_type_including_explorer_and_code():
+    text = read_dashboard()
+
+    assert ".bar-explorer" in text
+    assert ".bar-code" in text
 
 
 NOTIFY_BUTTON_ELEMENT = re.compile(r"<button[^>]*id=\"traces-notify\"[^>]*>([^<]*)</button>")

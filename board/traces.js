@@ -25,24 +25,30 @@ const SUFFIX_TOOLS = "/tools?after=";
 const TAB_TRACES = "tab-traces";
 const EVENT_TAB_SHOWN = "harness:tab-shown";
 const TAB_SELECTED_ATTRIBUTE = "aria-selected";
+const ATTRIBUTE_TRUE = "true";
 const KEY_NEXT = "ArrowRight";
 const KEY_PREVIOUS = "ArrowLeft";
 const KEY_ENTER = "Enter";
 const KEY_SPACE = " ";
 const LANE_AGENT = "agent";
 const LANE_ORCHESTRATOR = "orchestrator";
+const LANE_CODE = "code";
 const STATUS_RUNNING = "running";
 const STATUS_ERROR = "error";
+const GROUP_CODE = "code";
 const GROUP_SESSION = "session";
 const GROUP_UNASSIGNED = "unassigned";
 const GROUP_SEPARATOR = ":";
-const KNOWN_BAR_CLASSES = ["orchestrator", "implementer", "reviewer", "test-reviewer", "planner"];
+const KNOWN_BAR_CLASSES = ["orchestrator", "explorer", "code", "implementer", "reviewer", "test-reviewer", "planner"];
 const BAR_PREFIX = "bar-";
 const BAR_OTHER = "bar-other";
 const ACTOR_REVIEWER_PREFIX = "reviewer:";
 const REVIEWER_TYPE = "reviewer";
 const KIND_PROMPT = "prompt";
+const KIND_PHASE = "phase";
+const KIND_GATE = "gate";
 const TAB_INDEX_OFF = -1;
+const ORDER_CODE = -2;
 const ORDER_FIRST = -1;
 const ORDER_STAGE = 0;
 const ORDER_BATCH = 1;
@@ -79,12 +85,16 @@ const KIND_LABELS = {
   "verdict": "Veredicto",
   "close": "Trabajo cerrado",
   "plan_path": "Plan registrado",
+  "phase": "Fase del coordinador",
+  "gate": "Compuerta del coordinador",
   "agent_run": "Agente del coordinador terminó",
   "run_totals": "Totales de la corrida",
   "run_end": "Fin de la corrida"
 };
 const AGENT_TYPE_LABELS = {
   "orchestrator": "Orquestador",
+  "code": "Código",
+  "explorer": "Explorador",
   "implementer": "Implementador",
   "reviewer": "Revisor",
   "test-reviewer": "Revisor de pruebas",
@@ -107,7 +117,7 @@ const TOOL_STATUS_LABELS = {
   "error": "Con error"
 };
 const ACTOR_LABELS = {
-  "orchestrator": "orquestador"
+  "orchestrator": "código"
 };
 
 const TEXT_KIND_INTERNAL_PROMPT = "Resultado de un sub-agente";
@@ -133,7 +143,12 @@ const TEXT_PICK_JOB = "Elija un trabajo de la lista para ver su cascada.";
 const TEXT_NO_LANES = "Este trabajo todavía no tiene agentes registrados.";
 const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes · {cost}";
 const TEXT_JOB_TITLE = "Cascada de {title}";
+const TEXT_GROUP_CODE = "Código";
 const TEXT_GROUP_SESSION = "Sesión principal";
+const TEXT_CODE_EVENTS_TITLE = "Fases y compuertas del coordinador";
+const TEXT_CODE_EVENTS_EMPTY = "Todavía no hay fases ni compuertas registradas.";
+const TEXT_CODE_EVENT_LINE = "{time} · {kind}: {name}{stage}";
+const TEXT_GATE_FAILED = " (no pasó)";
 const TEXT_GROUP_UNASSIGNED = "Sin etapa asignada";
 const TEXT_GROUP_STAGE = "Etapa {stage}";
 const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";
@@ -373,6 +388,9 @@ function placeLane(lane, eventsStart, eventsEnd) {
 
 /** Returns the group key, order and title of a lane: session, planning, a stage iteration, a historic batch or unassigned. */
 function laneGroup(lane) {
+  if (lane.lane_kind === LANE_CODE) {
+    return { key: GROUP_CODE, order: [ORDER_CODE, 0, 0], title: TEXT_GROUP_CODE };
+  }
   if (lane.lane_kind !== LANE_AGENT) {
     return { key: GROUP_SESSION, order: [ORDER_FIRST, 0, 0], title: TEXT_GROUP_SESSION };
   }
@@ -614,6 +632,32 @@ function buildToolCall(call) {
   return block;
 }
 
+/** Returns the line of a phase or gate event of the coordinator. */
+function codeEventText(event) {
+  const detail = event.detail || {};
+  const failed = event.kind === KIND_GATE && detail.passed === false ? TEXT_GATE_FAILED : "";
+  return fill(TEXT_CODE_EVENT_LINE, {
+    time: new Date(event.at).toLocaleTimeString("es"),
+    kind: label(KIND_LABELS, event.kind),
+    name: String(detail.phase || detail.gate || "") + failed,
+    stage: event.stage === null || event.stage === undefined ? "" : fill(TEXT_EVENT_STAGE, { stage: event.stage })
+  });
+}
+
+/** Lists the phase and gate events of the coordinator already loaded for the job, newest first. */
+function paintCodeEvents() {
+  tracesElements.tools.replaceChildren();
+  tracesElements.tools.appendChild(el("h3", "", TEXT_CODE_EVENTS_TITLE));
+  const own = state.events.filter((event) => event.kind === KIND_PHASE || event.kind === KIND_GATE);
+  if (own.length === 0) {
+    tracesElements.tools.appendChild(el("p", "empty", TEXT_CODE_EVENTS_EMPTY));
+    return;
+  }
+  const list = el("ul", "event-list");
+  own.slice().reverse().forEach((event) => list.appendChild(el("li", "", codeEventText(event))));
+  tracesElements.tools.appendChild(list);
+}
+
 /** Draws the tool details of the selected agent. */
 function paintTools() {
   tracesElements.tools.replaceChildren();
@@ -727,6 +771,10 @@ async function refreshTools() {
   if (agent === null) {
     return;
   }
+  if (agent.lane_kind === LANE_CODE) {
+    paintCodeEvents();
+    return;
+  }
   const pending = state.tools.some((call) => call.status === STATUS_RUNNING);
   const cursor = pending ? 0 : state.toolsCursor;
   const url = API_AGENT_PREFIX + encodeURIComponent(agent.agent_id) + SUFFIX_TOOLS + cursor;
@@ -810,6 +858,10 @@ function selectAgent(lane) {
   state.toolsCursor = 0;
   state.toolsSignature = null;
   state.openTools = new Set();
+  if (lane.lane_kind === LANE_CODE) {
+    paintCodeEvents();
+    return;
+  }
   paintTools();
   refreshTools().catch(() => {
     tracesElements.status.textContent = TEXT_STATUS_RETRYING;
@@ -843,6 +895,8 @@ function initTabs() {
     });
   });
   tracesElements.cascade.appendChild(el("p", "empty", TEXT_PICK_JOB));
+  const selected = tabs.find((tab) => tab.getAttribute(TAB_SELECTED_ATTRIBUTE) === ATTRIBUTE_TRUE);
+  setActive(selected !== undefined && selected.id === TAB_TRACES);
 }
 
 window.harnessShared = {

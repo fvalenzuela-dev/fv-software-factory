@@ -16,9 +16,12 @@ something is launched (D111): a merge is always a person's decision. The process
 The messages a person reads are in Spanish; identifiers and docstrings are in English.
 """
 
+import datetime
+import os
 import re
+import stat
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import board
 import board_client
@@ -31,6 +34,7 @@ import request as request_module
 import run_log
 import spending
 import summary
+import versioning
 from command_guard import check_arguments  # noqa: F401  (re-exported; open_pull_request calls it by this name)
 
 GATE_PUBLISH_CHECKS = "publish_checks"
@@ -71,7 +75,15 @@ SUMMARY_COMMIT_CHECKED = "commit del resumen en la rama de trabajo"
 PUSH_CHECKED = "git push de la rama de trabajo a origin"
 PULL_REQUEST_CHECKED = "gh pr create con el resumen como cuerpo"
 SUMMARY_COMMIT_TEMPLATE = "docs{scope}: resumen de la tarea"
+GATE_VERSION_BUMP = "version_bump"
+VERSION_BUMP_CHECKED = "versión del manifiesto y CHANGELOG.md al día en la rama de trabajo"
+VERSION_COMMIT_TEMPLATE = "chore{scope}: versión {version}"
+VERSION_NOT_BUMPED_MESSAGE = "No se subió la versión: {reason}"
+MAX_VERSION_FILE_BYTES = 1_000_000
+DATE_FORMAT = "%Y-%m-%d"
+REPORT_VERSION = "Versión: {version}"
 PROBLEM_LIMIT = 500
+TEMP_PREFIX = ".version-"
 CLOSE_RESULT_BY_ENDING = {
     board.RESULT_APPROVED: board.RESULT_APPROVED,
     summary.RESULT_NOT_ACCEPTED: board.RESULT_ESCALATED,
@@ -85,6 +97,7 @@ STEP_CHANGES = "la lectura de los archivos cambiados"
 STEP_RENDER = "el armado del resumen"
 STEP_WRITE = "la escritura del resumen"
 STEP_COMMIT = "el commit del resumen"
+STEP_VERSION = "la subida de la versión"
 STEP_CHECKS = "la compuerta de publicación"
 STEP_GATE = "el registro de una compuerta"
 STEP_PUSH = "el push de la rama"
@@ -283,6 +296,11 @@ class CloseSetup:
     publish_timeout_s: float = PUBLISH_TIMEOUT_S
 
 
+def local_date() -> str:
+    """Return today's local date as ``YYYY-MM-DD`` (the default clock of ``CloseTools``)."""
+    return datetime.date.today().strftime(DATE_FORMAT)
+
+
 @dataclass(frozen=True)
 class CloseTools:
     """The doubles of the outside world that ``close_run`` uses.
@@ -294,7 +312,9 @@ class CloseTools:
         root: Repository root.
         runner: Process runner for ``git push`` and ``gh``; the push and the PR always go through
             ``git_client.push_branch`` and ``open_pull_request``, so their guards are never skipped.
-        git: Module with ``commits``, ``changed_paths``, ``commit_file``, ``snapshot`` and ``merges``.
+        git: Module with ``commits``, ``changed_paths``, ``commit_file``, ``commit_files``, ``snapshot`` and
+            ``merges``.
+        today: Clock for the date of the ``CHANGELOG.md`` section, ``YYYY-MM-DD``.
     """
 
     board: Any
@@ -303,6 +323,7 @@ class CloseTools:
     root: str
     runner: process_runner.ProcessRunner = process_runner.run_process
     git: Any = git_client
+    today: Callable[[], str] = local_date
 
 
 @dataclass(frozen=True)
@@ -321,6 +342,8 @@ class CloseOutcome:
         spent_usd: What the run spent.
         budget_usd: The spending cap of the run.
         problems: What went wrong in the closing, in Spanish, one line each and masked.
+        version: The version the closing bumped to, or ``None`` if it did not bump.
+        version_commit: Sha of the commit of the version, or ``None``.
     """
 
     ending: summary.RunEnding
@@ -334,6 +357,8 @@ class CloseOutcome:
     spent_usd: float
     budget_usd: float
     problems: Tuple[str, ...]
+    version: Optional[str] = None
+    version_commit: Optional[str] = None
 
     def report(self) -> List[str]:
         """Return the lines a person reads in the terminal, in Spanish and on one line each."""
@@ -351,6 +376,8 @@ class CloseOutcome:
         lines.append(REPORT_SUMMARY.format(path=run_log.one_line(path, PROBLEM_LIMIT)))
         spent = summary.SPENT_FORMAT.format(spent=self.spent_usd, budget=self.budget_usd)
         lines.append(REPORT_SPENT.format(spent=spent))
+        if self.version is not None:
+            lines.append(REPORT_VERSION.format(version=run_log.one_line(self.version, PROBLEM_LIMIT)))
         lines += [REPORT_PROBLEM.format(problem=run_log.one_line(problem, PROBLEM_LIMIT)) for problem in self.problems]
         return lines
 
@@ -382,6 +409,61 @@ def _commit_summary(problems: List[str], setup: CloseSetup, tools: CloseTools) -
     )
     _gate(problems, tools, GATE_SUMMARY_COMMIT, sha is not None, SUMMARY_COMMIT_CHECKED, None if sha else problems[-1])
     return sha
+
+
+def _read_project_file(root: str, relative: str) -> Optional[str]:
+    """Return the text of a file of the project, or ``None`` if it is missing or cannot be trusted.
+
+    A file is trusted only if it is a regular file whose real path is exactly ``<real root>/<relative>`` (no link
+    in any part of the path), is not bigger than ``MAX_VERSION_FILE_BYTES`` and is UTF-8.
+    """
+    path = os.path.join(root, relative)
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_VERSION_FILE_BYTES:
+            return None
+        if os.path.realpath(path) != os.path.join(os.path.realpath(root), relative):
+            return None
+        with open(path, "rb") as handle:
+            return handle.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _plan_version(
+    root: str, kind: str, date: str,
+) -> Union[versioning.VersionBump, versioning.VersionProblem]:
+    """Read the manifests and ``CHANGELOG.md`` of the project and return ``versioning.plan_bump`` of them."""
+    paths = (*versioning.MANIFESTS, versioning.CHANGELOG_PATH)
+    files: Dict[str, Optional[str]] = {path: _read_project_file(root, path) for path in paths}
+    return versioning.plan_bump(files, kind, date)
+
+
+def _write_and_commit_version(
+    setup: CloseSetup, tools: CloseTools, plan: versioning.VersionBump,
+) -> str:
+    """Write the files of the bump and commit them in one commit; return the sha."""
+    for relative, text in plan.files.items():
+        board.write_file_atomically(tools.root, os.path.join(tools.root, relative), text.encode("utf-8"), TEMP_PREFIX)
+    message = VERSION_COMMIT_TEMPLATE.format(scope=briefs.commit_scope(setup.request), version=plan.version)
+    return tools.git.commit_files(tools.root, list(plan.files), message)
+
+
+def _bump_version(problems: List[str], setup: CloseSetup, tools: CloseTools) -> Optional[Tuple[str, str]]:
+    """Bump the version of the project in its own commit; return ``(version, sha)`` or ``None`` with a problem.
+
+    Nothing is written unless the whole bump is valid. A problem never changes the result of the run (D105).
+    """
+    plan = run_step(problems, STEP_VERSION, _plan_version, tools.root, setup.request.kind, tools.today())
+    if isinstance(plan, versioning.VersionProblem):
+        problems.append(VERSION_NOT_BUMPED_MESSAGE.format(reason=run_log.one_line(plan.reason, PROBLEM_LIMIT)))
+        plan = None
+    sha = None
+    if plan is not None:
+        sha = run_step(problems, STEP_VERSION, _write_and_commit_version, setup, tools, plan)
+    done = sha is not None
+    _gate(problems, tools, GATE_VERSION_BUMP, done, VERSION_BUMP_CHECKED, None if done else problems[-1])
+    return (plan.version, sha) if done else None
 
 
 def _push(problems: List[str], setup: CloseSetup, tools: CloseTools, expected_head: str) -> bool:
@@ -456,11 +538,13 @@ def close_run(setup: CloseSetup, ending: summary.RunEnding, tools: CloseTools) -
     problems: List[str] = []
     request = setup.request
     run_step(problems, STEP_PHASE, tools.trace.phase, PHASE_CLOSING)
+    bumped = _bump_version(problems, setup, tools) if ending.result == board.RESULT_APPROVED else None
+    version, version_commit = bumped if bumped is not None else (None, None)
     commits = run_step(problems, STEP_COMMITS, tools.git.commits, tools.root, setup.base_sha)
     changes = run_step(problems, STEP_CHANGES, tools.git.changed_paths, tools.root, setup.base_sha)
     text = run_step(
         problems, STEP_RENDER, summary.render_summary, request, ending, setup.base_sha, commits, changes,
-        setup.verification, tools.meter,
+        setup.verification, tools.meter, tuple(problems),
     )
     files = None
     if text is not None:
@@ -472,7 +556,7 @@ def close_run(setup: CloseSetup, ending: summary.RunEnding, tools: CloseTools) -
     pushed = False
     pr_url = None
     if setup.publish and ending.result != board.RESULT_STOPPED:
-        pushed = _push(problems, setup, tools, summary_commit or ending.head_sha)
+        pushed = _push(problems, setup, tools, summary_commit or version_commit or ending.head_sha)
         if pushed and ending.result == board.RESULT_APPROVED:
             pr_url = _pull_request(problems, setup, tools, text or "")
     board_closed = False
@@ -495,4 +579,6 @@ def close_run(setup: CloseSetup, ending: summary.RunEnding, tools: CloseTools) -
         spent_usd=tools.meter.spent_usd,
         budget_usd=request.limits.budget_usd,
         problems=tuple(problems),
+        version=version,
+        version_commit=version_commit,
     )
