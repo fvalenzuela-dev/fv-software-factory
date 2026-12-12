@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import board
+import traces_context
 import traces_store
 
 EVENT_LIMIT = 500
@@ -79,7 +80,7 @@ JOB_AGENTS_SQL = (
     "AS tool_call_count FROM agents a WHERE a.job_id = ? AND a.agent_id NOT LIKE ?"
 )
 MAIN_AGENTS_SQL = (
-    "SELECT a.*, 0 AS tool_call_count, s.ended_at AS session_ended_at FROM sessions s "
+    "SELECT a.*, 0 AS tool_call_count, s.ended_at AS session_ended_at, s.model AS session_model FROM sessions s "
     "JOIN agents a ON a.agent_id = ? || s.session_id WHERE s.current_job_id = ? OR EXISTS "
     "(SELECT 1 FROM events e WHERE e.session_id = s.session_id AND e.job_id = ?)"
 )
@@ -416,6 +417,16 @@ def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
     return sessions
 
 
+def _context_fields(context_tokens: Optional[int], *models: Optional[str]) -> Row:
+    """Return the ``context_*`` keys of a lane: occupation, window of the first known model and percent."""
+    window = traces_context.context_window(*models)
+    return {
+        "context_tokens": context_tokens,
+        "context_window": window,
+        "context_percent": traces_context.context_percent(context_tokens, window),
+    }
+
+
 def _agent_lane(
     agent: Row,
     events: Sequence[Row],
@@ -442,6 +453,7 @@ def _agent_lane(
         agent_type = bare_agent_type(agent["agent_type"])
         stage, iteration, batch = _attribution(agent_type, agent["started_at"], events)
     ended_at = agent.get("session_ended_at") if is_main else agent["ended_at"]
+    tokens = agent_tokens(agent)
     lane = {
         "lane_kind": LANE_ORCHESTRATOR if is_main and launched is None else LANE_AGENT,
         "agent_id": agent["agent_id"],
@@ -451,9 +463,10 @@ def _agent_lane(
         "iteration": iteration,
         "batch": batch,
         "model": model,
-        "tokens": agent_tokens(agent),
+        "tokens": tokens,
         "tool_uses": agent["tool_uses"],
     }
+    lane.update(_context_fields(tokens["context"], model, agent.get("model"), agent.get("session_model")))
     lane.update(_span(agent["started_at"], ended_at, now))
     return lane
 

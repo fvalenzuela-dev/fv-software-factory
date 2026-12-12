@@ -832,3 +832,13 @@ def test_preparing_notice_has_an_activity_indicator_in_the_dashboard():
 
     assert "#traces-notice.busy" in dashboard
     assert "@keyframes" in dashboard
+
+
+def test_tooltip_shows_the_context_with_and_without_percent_in_spanish():
+    text = read_traces()
+    tooltip = function_body(text, "laneTooltip")
+
+    assert "context_tokens" in tooltip
+    assert "context_percent" in tooltip
+    assert "Contexto: {tokens} tokens ({percent} %)" in text
+    assert "Contexto: {tokens} tokens" in text

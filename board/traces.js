@@ -186,6 +186,8 @@ const TEXT_TOOLTIP_TOOLS = "Herramientas usadas: {count}";
 const TEXT_TOOLTIP_DURATION = "Duración: {duration}";
 const TEXT_TOOLTIP_RUNNING = "Duración: {duration} (en curso)";
 const TEXT_TOOLTIP_MODEL = "Modelo: {model}";
+const TEXT_TOOLTIP_CONTEXT = "Contexto: {tokens} tokens";
+const TEXT_TOOLTIP_CONTEXT_PERCENT = "Contexto: {tokens} tokens ({percent} %)";
 const TEXT_ARIA_LANE = "{label}, {duration}. Pulse para ver sus herramientas.";
 const TEXT_ARIA_PHASE = "{name}, {status}, {duration}. Pulse para ver su detalle.";
 const TEXT_PHASE_CAPTION = "{name} · {status} · {duration}";
@@ -494,6 +496,10 @@ function laneTooltip(lane, seconds) {
       cacheRead: formatCount(lane.tokens.cache_read),
       cacheCreation: formatCount(lane.tokens.cache_creation)
     }));
+  }
+  if (typeof lane.context_tokens === "number") {
+    const template = typeof lane.context_percent === "number" ? TEXT_TOOLTIP_CONTEXT_PERCENT : TEXT_TOOLTIP_CONTEXT;
+    lines.push(fill(template, { tokens: formatCount(lane.context_tokens), percent: lane.context_percent }));
   }
   if (lane.tool_uses !== null && lane.tool_uses !== undefined) {
     lines.push(fill(TEXT_TOOLTIP_TOOLS, { count: lane.tool_uses }));

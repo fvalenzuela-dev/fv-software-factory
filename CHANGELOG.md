@@ -4,7 +4,12 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
-## [0.19.1] - 2026-12-12
+## [0.20.1] - 2026-12-12
+
+### Corregido
+- Visor en vivo (`visor-preparando-corrida`, issue #36): mientras la corrida prepara el contenedor y todavía no hay trabajos, el visor del contenedor (`/api/jobs` con `live: true`, solo con `--bind all`) dice «Preparando la corrida…» con un indicador de actividad en vez de quedar en blanco; el tablero del host y las copias rescatadas siguen con el aviso de siempre. Pruebas en `tests/test_traces_web.py`.
+
+## [0.20.0] - 2026-12-12
 
 ### Cambiado
 - Visor en vivo (`tablero-sin-tarjeta-unica`): con una sola corrida en `/api/jobs` el recuadro de tarjetas se oculta y esa corrida se selecciona sola (un hash válido manda); con dos o más o con cero todo sigue igual. Pruebas en `tests/test_traces_web.py`.
