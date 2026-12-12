@@ -18,7 +18,7 @@
   --trace-explorer: #b5701c; --trace-code: #4b5563;
   --trace-other: #8d8d8d;
   --trace-axis: #8a94a0;
-  --trace-phase: #dbe7f5; --trace-phase-edge: #0b5cad; --trace-tool: #1b1f24; --trace-tool-error: #c62828;
+  --trace-tool: #1b1f24; --trace-tool-error: #c62828;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -33,7 +33,7 @@
     --trace-explorer: #f0b060; --trace-code: #b4bcc8;
     --trace-other: #a8a8a8;
     --trace-axis: #6f7b88;
-    --trace-phase: #22334a; --trace-phase-edge: #6cb2ff; --trace-tool: #e6e9ed; --trace-tool-error: #ff7b7b;
+    --trace-tool: #e6e9ed; --trace-tool-error: #ff7b7b;
   }
 }
 * { box-sizing: border-box; }
@@ -46,7 +46,6 @@ h1 { margin: 0; font-size: 1.15rem; }
 @media (prefers-reduced-motion: reduce) { #traces-notice.busy::before { animation: none; } }
 pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-size: 0.8rem; }
 #traces-status { display: block; margin: 8px 16px 0; color: var(--muted); font-size: 0.85rem; }
-#traces-notify { margin: 8px 16px 0; }
 #runs-cards { display: flex; gap: 10px; padding: 16px; overflow-x: auto; align-items: stretch; }
 #runs-cards[hidden] { display: none; }
 .run-card { flex: 0 0 280px; display: block; margin: 0; padding: 10px; text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
@@ -63,10 +62,6 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 #run-cascade, #run-detail { margin: 0 16px 16px; padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
 #run-detail h3 { margin: 0 0 6px; font-size: 1rem; }
 #run-detail h4 { margin: 12px 0 4px; font-size: 0.9rem; }
-.phase-block rect { fill: var(--trace-phase); stroke: var(--trace-phase-edge); }
-.phase-block.phase-running rect { stroke-dasharray: 4 2; }
-.phase-block.phase-failed rect { stroke: var(--trace-tool-error); stroke-width: 2; }
-.phase-block.phase-selected rect { stroke-width: 3; }
 .tool-mark { fill: var(--trace-tool); opacity: 0.7; pointer-events: none; }
 .tool-mark-error { fill: var(--trace-tool-error); opacity: 1; }
 .model-logo path { fill: var(--text); }
@@ -152,8 +147,6 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 </header>
 <div id="traces-notice" role="alert" hidden></div>
 <div id="traces-end" role="status" hidden></div>
-<button type="button" id="traces-notify" hidden>Activar avisos</button>
-<span id="traces-notify-denied" hidden></span>
 <span id="traces-status" role="status"></span>
 <section id="runs-cards" aria-label="Corridas"></section>
 <section id="run-cascade" aria-label="Cascada de la corrida" aria-live="polite">

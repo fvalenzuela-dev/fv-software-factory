@@ -637,7 +637,6 @@ def test_main_flow_starts_polling_on_load_without_tabs():
 
     assert body != ""
     assert "startPolling(" in body
-    assert "setupNotifyButton(" in body
     assert "applyHash(" in body
 
 
@@ -803,19 +802,15 @@ def test_each_lane_shows_the_logo_of_its_model_with_a_generic_fallback_and_no_ex
     assert "lane.model" in label_body
 
 
-def test_the_detail_lists_gates_with_checked_verdicts_costs_and_tools():
+def test_the_detail_lists_the_gates_of_the_step_or_the_code_lane_and_the_tools_of_an_agent():
     text = read_traces()
     body = function_body(text, "paintDetail")
     gates = function_body(text, "buildGateList")
-    verdicts = function_body(text, "buildVerdictList")
 
     assert body != ""
-    assert "buildGateList(" in body and "buildVerdictList(" in body
-    assert "buildCostBlock(" in body and "buildToolCall(" in text
-    assert "KIND_GATE" in body and "KIND_VERDICT" in body
+    assert "buildGateList(" in body and "buildToolList(" in body
+    assert "KIND_GATE" in body
     assert "detail.checked" in gates and "detail.passed" in gates
-    assert "detail.result" in verdicts and "detail.confidence" in verdicts
-    assert "costRows" in function_body(text, "buildCostBlock")
 
 
 def test_cards_show_the_request_a_mini_timeline_state_and_chips():
@@ -829,12 +824,12 @@ def test_cards_show_the_request_a_mini_timeline_state_and_chips():
     assert "selectJob(" in cards
 
 
-def test_costs_by_agent_come_from_the_job_stats_and_the_helper_of_stats_js():
+def test_the_cascade_no_longer_fetches_the_costs_of_the_job_stats():
     text = read_traces()
 
-    assert "SUFFIX_STATS" in text
-    assert "costRows" in function_body(text, "buildCostBlock")
-    assert "window.harnessShared" in function_body(text, "buildCostBlock")
+    assert "SUFFIX_STATS" not in text
+    assert "refreshCosts" not in text
+    assert "buildCostBlock" not in text
 
 
 def test_stats_js_no_longer_depends_on_a_tab_and_shares_its_cost_rows():
