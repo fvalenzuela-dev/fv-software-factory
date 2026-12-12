@@ -358,7 +358,6 @@ def test_job_meta_template_carries_the_cost_and_both_views_fill_it_with_the_shar
     meta = re.search(r'const TEXT_JOB_META = "([^"]*)";', text).group(1)
 
     assert "{cost}" in meta
-    assert re.search(r"cost: formatUsd\(summary\.cost_usd\)", function_body(text, "renderSummary")) is not None
     assert re.search(r"cost: formatUsd\(job\.cost_usd\)", text) is not None
 
 
@@ -1141,17 +1140,12 @@ def test_gaps_without_agents_or_steps_are_python_other_and_the_last_one_runs():
     assert re.search(r'const TEXT_CODE_OTHER = "Python \(otro\)"', text)
 
 
-def test_time_split_is_total_minus_agents_and_the_summary_shows_both():
-    text = read_traces()
-    split = function_body(text, "timeSplitOf")
-    summary = function_body(text, "renderSummary")
+def test_time_split_is_total_minus_agents():
+    split = function_body(read_traces(), "timeSplitOf")
 
     assert split != ""
     assert "duration_seconds" in split
     assert "Math.max(" in split
-    assert "timeSplitOf(" in summary
-    assert "TEXT_TIME_SPLIT" in summary
-    assert "formatDuration(" in summary
 
 
 def test_paint_detail_shows_the_chosen_step_with_its_gates():
@@ -1373,8 +1367,20 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
 
 
 def test_cascade_header_does_not_use_the_shared_session_note():
-    body = function_body(read_traces(), "renderSummary")
+    body = function_body(read_traces(), "buildCascadeHeader")
 
-    assert "TEXT_JOB_META" in body
-    assert "TEXT_TIME_SPLIT" in body
+    assert "TEXT_HEADER_PATH" in body
     assert "TEXT_SHARED_NOTE" not in body
+
+
+def test_the_summary_block_above_the_cascade_is_gone_and_the_header_keeps_the_live_badge():
+    text = read_traces()
+    body = function_body(text, "buildCascadeHeader")
+
+    assert "renderSummary" not in text
+    assert "run-summary" not in text
+    assert "TEXT_JOB_TITLE" not in text
+    assert "TEXT_TIME_SPLIT" not in text
+    assert "TEXT_JOB_META" in text
+    assert "STATUS_RUNNING" in body and "TEXT_LIVE" in body
+    assert "run-summary" not in (Path(__file__).resolve().parent.parent / "board" / "dashboard.html").read_text(encoding="utf-8")
