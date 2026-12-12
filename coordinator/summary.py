@@ -120,6 +120,12 @@ FACT_TIME = "Tiempo"
 FACT_AGENTS = "Agentes"
 SPENT_FORMAT = "{spent:.2f} USD de {budget:.2f} USD"
 TIME_FORMAT = "{seconds} s"
+COST_NOTE_FORMAT = "- {agent}: {text}"
+COST_NOTE_TEXTS = {
+    spending.SOURCE_ESTIMATED: "costo estimado con los tokens que informó Claude Code",
+    spending.SOURCE_SESSION: "costo estimado con el uso de su sesión",
+    spending.SOURCE_ASSUMED: "costo asumido igual al tope entregado",
+}
 STATUS_CHANGED = "cambiado"
 STATUS_DELETED = "borrado"
 NO_COMMITS_TEXT = "Sin commits."
@@ -363,13 +369,18 @@ def _previous_failures(ending: RunEnding) -> List[str]:
 
 
 def _cost(request: request_module.Request, meter: spending.RunMeter) -> List[str]:
-    """Return the section of what the run cost: money, time and agents."""
+    """Return the section of what the run cost: money, time, agents and how each unreported cost was calculated."""
     spent = SPENT_FORMAT.format(spent=meter.spent_usd, budget=request.limits.budget_usd)
+    notes = [
+        COST_NOTE_FORMAT.format(agent=inline_code(charge.agent, FIELD_LIMIT), text=COST_NOTE_TEXTS[charge.source])
+        for charge in meter.charges
+        if charge.source in COST_NOTE_TEXTS
+    ]
     return _heading(HEADING_COST) + [
         _fact(FACT_SPENT, spent),
         _fact(FACT_TIME, TIME_FORMAT.format(seconds=int(meter.elapsed_s))),
         _fact(FACT_AGENTS, str(len(meter.charges))),
-    ]
+    ] + notes
 
 
 def _fit(lines: List[str]) -> str:

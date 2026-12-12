@@ -18,7 +18,9 @@ import process_runner
 import run_control
 import run_log
 import run_trace
+import session_usage
 import spending
+import traces_store
 
 FAILURE_LIMIT = 300
 NOT_LAUNCHED_TEXT = "no se lanzó: {reason}"
@@ -67,6 +69,9 @@ class Launcher:
         cwd: Directory where the agents run.
         runner: Process runner, injected so tests can fake it.
         clock: Monotonic clock in seconds, used to time each agent.
+        wall_clock: UTC time as ISO 8601 text, taken before each agent to find its session in the traces.
+        read_usage: Reader of the tokens of a session (``session_usage.read_session_usage``), used
+            only for an agent that left no readable output.
     """
 
     def __init__(
@@ -79,6 +84,10 @@ class Launcher:
         cwd: str,
         runner: process_runner.ProcessRunner = process_runner.run_process,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], str] = traces_store.utc_now_iso,
+        read_usage: Callable[
+            [str, Optional[str], str], Optional[session_usage.SessionUsage]
+        ] = session_usage.read_session_usage,
     ) -> None:
         self._meter = meter
         self._control = control
@@ -88,11 +97,24 @@ class Launcher:
         self._cwd = cwd
         self._runner = runner
         self._clock = clock
+        self._wall_clock = wall_clock
+        self._read_usage = read_usage
 
     def _not_launched(self, agent: str, reason: str) -> Launch:
         """Note that ``agent`` was not launched and return the stop."""
         self._log.add(agent, NOT_LAUNCHED_TEXT.format(reason=reason))
         return Launch(None, None, reason, None)
+
+    def _lost_usage(
+        self, run: agent_runner.AgentRun, resume: Optional[str], started_at: str
+    ) -> Optional[session_usage.SessionUsage]:
+        """Return the tokens of the session of an agent that left no result, or ``None``.
+
+        A process that never started has no session, and an agent with a result has its own cost.
+        """
+        if run.result is not None or run.error == agent_runner.ERROR_BINARY_MISSING:
+            return None
+        return self._read_usage(self._cwd, resume, started_at)
 
     def launch(
         self,
@@ -123,6 +145,7 @@ class Launcher:
         if allowance is None:
             return self._not_launched(agent, str(decision.stop_reason))
         started = self._clock()
+        started_at = self._wall_clock()
         try:
             run = agent_runner.run_agent(
                 agent=agent,
@@ -141,7 +164,7 @@ class Launcher:
             return Launch(None, None, None, failure)
         finally:
             self._control.agent_finished()
-        stop = self._meter.charge(run, allowance)
+        stop = self._meter.charge(run, allowance, self._lost_usage(run, resume, started_at))
         self._trace.agent(
             run,
             self._meter.charges[-1],

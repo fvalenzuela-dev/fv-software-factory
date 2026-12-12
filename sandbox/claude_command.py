@@ -22,6 +22,7 @@ from sandbox_config import (
 PLUGIN_NAME = "fabrica"
 PLUGIN_AGENT_FORMAT = PLUGIN_NAME + ":{name}"
 KILL_AFTER_S = 30
+TIMEOUT_EXIT_CODE = 124
 HOST_MARGIN_S = 30
 PERMISSION_MODE = "bypassPermissions"
 OUTPUT_FORMAT = "json"

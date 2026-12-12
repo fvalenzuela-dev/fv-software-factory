@@ -231,6 +231,86 @@ def test_nothing_usable_charges_the_whole_allowance(table, run_kwargs):
     assert (charge.cost_usd, charge.cost_micro_usd, charge.source) == (1.25, 1250000, spending.SOURCE_ASSUMED)
 
 
+def session_tokens(**overrides):
+    """Build a ``SessionUsage`` (imported here so each test fails on its own)."""
+    import session_usage
+
+    values = dict(input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0, model=None)
+    values.update(overrides)
+    return session_usage.SessionUsage(**values)
+
+
+def test_session_usage_without_a_result_is_charged_at_the_maximum_price(table):
+    run = make_run(has_result=False, error=agent_runner.ERROR_TIMEOUT)
+    tokens = session_tokens(output_tokens=MILLION)
+
+    charge = spending.agent_cost(run, table, 5.0, session_usage=tokens)
+
+    assert (charge.cost_usd, charge.source) == (pytest.approx(30), spending.SOURCE_SESSION)
+    assert spending.SOURCE_SESSION == "session"
+
+
+def test_every_session_token_column_uses_its_own_maximum_price(table):
+    run = make_run(has_result=False, error=agent_runner.ERROR_TIMEOUT)
+    tokens = session_tokens(
+        input_tokens=MILLION, output_tokens=MILLION, cache_read_tokens=MILLION, cache_write_tokens=MILLION
+    )
+
+    charge = spending.agent_cost(run, table, 100.0, session_usage=tokens)
+
+    assert charge.cost_usd == pytest.approx(3 + 30 + 0.3 + 6)
+
+
+def test_reported_cost_wins_over_session_usage(table):
+    run = make_run(total=0.42)
+
+    charge = spending.agent_cost(run, table, 5.0, session_usage=session_tokens(output_tokens=MILLION))
+
+    assert (charge.cost_usd, charge.source) == (0.42, spending.SOURCE_REPORTED)
+
+
+def test_model_usage_wins_over_session_usage(table):
+    run = make_run(models=[usage(cost=0.5)])
+
+    charge = spending.agent_cost(run, table, 5.0, session_usage=session_tokens(output_tokens=MILLION))
+
+    assert (charge.cost_usd, charge.source) == (0.5, spending.SOURCE_ESTIMATED)
+
+
+def test_without_session_usage_the_allowance_is_still_assumed(table):
+    run = make_run(has_result=False, error=agent_runner.ERROR_TIMEOUT)
+
+    charge = spending.agent_cost(run, table, 1.25, session_usage=None)
+
+    assert (charge.cost_usd, charge.source) == (1.25, spending.SOURCE_ASSUMED)
+
+
+def test_overflowing_session_estimate_falls_back_to_the_allowance(table):
+    run = make_run(has_result=False, error=agent_runner.ERROR_TIMEOUT)
+
+    charge = spending.agent_cost(run, table, 1.5, session_usage=session_tokens(cache_write_tokens=1e308))
+
+    assert (charge.cost_usd, charge.source) == (1.5, spending.SOURCE_ASSUMED)
+
+
+def test_binary_missing_ignores_session_usage(table):
+    run = make_run(has_result=False, error=agent_runner.ERROR_BINARY_MISSING)
+
+    charge = spending.agent_cost(run, table, 1.5, session_usage=session_tokens(output_tokens=MILLION))
+
+    assert (charge.cost_usd, charge.source) == (0.0, spending.SOURCE_NOT_STARTED)
+
+
+def test_meter_charge_uses_the_session_usage(table):
+    meter, _ = make_meter(table, budget=100)
+    run = make_run(has_result=False, error=agent_runner.ERROR_TIMEOUT)
+
+    meter.charge(run, spending.Allowance(2.0, 600), session_usage=session_tokens(output_tokens=MILLION))
+
+    assert meter.charges[-1].source == spending.SOURCE_SESSION
+    assert meter.spent_micro_usd == 30 * MICRO
+
+
 def test_binary_missing_charges_nothing(table):
     run = make_run(has_result=False, error=agent_runner.ERROR_BINARY_MISSING)
 

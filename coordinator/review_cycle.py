@@ -18,6 +18,7 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import agent_runner
 import board
 import board_client
 import briefs
@@ -41,6 +42,7 @@ DECISION_REJECT = "reject"
 DECISION_REJECT_REASON = "reason"
 IMPLEMENTER_FAILED_MESSAGE = "El implementer no entregó una respuesta usable: {detail}"
 NO_SESSION_DETAIL = "la respuesta no trae una sesión que reanudar"
+TIMEOUT_DETAIL = "cortado por el tope de tiempo del agente"
 THREE_RETURNS_MESSAGE = "El trabajo volvió {count} veces al implementer: se llegó al máximo."
 DIFF_CHECK_FAILED_MESSAGE = "No se pudo medir el tamaño del cambio con board.py."
 SEVERITY = {
@@ -142,6 +144,7 @@ class _State:
     previous: Optional[review_round.RoundResult] = None
     base_suite: Optional[evidence.SuiteReport] = None
     previous_failures: Tuple[str, ...] = ()
+    implementer_ran: bool = False
 
 
 class _Finish(Exception):
@@ -315,11 +318,13 @@ def unusable(launch: launcher_module.Launch) -> Optional[str]:
         launch: What the launcher returned for an agent that was not stopped.
 
     Returns:
-        The failure of the launcher, the error of the run or a note that there is no session; ``None``
-        if the run is healthy and has a session to resume.
+        The failure of the launcher, the error of the run (a timeout as ``TIMEOUT_DETAIL``) or a note
+        that there is no session; ``None`` if the run is healthy and has a session to resume.
     """
     if launch.failure is not None:
         return launch.failure
+    if launch.run.error == agent_runner.ERROR_TIMEOUT:
+        return TIMEOUT_DETAIL
     if launch.run.error is not None:
         return launch.run.error
     if launch.run.session_id is None:
@@ -350,6 +355,7 @@ def _implement(
     launch = round_tools.launcher.launch(
         IMPLEMENTER_AGENT, brief, resume=resume, stage=review.stage, iteration=iteration
     )
+    state.implementer_ran = launch.run is not None
     if launch.stop is not None:
         raise _Finish(_outcome(state, board.RESULT_STOPPED, launch.stop))
     problem = unusable(launch)
@@ -456,6 +462,21 @@ def _run(setup: CycleSetup, tools: CycleTools, state: _State) -> CycleOutcome:
         resume = state.session_id
 
 
+def _with_real_head(outcome: CycleOutcome, state: _State, tools: CycleTools) -> CycleOutcome:
+    """Return ``outcome`` with the ``HEAD`` the repository has now, if an ``implementer`` ran.
+
+    Whatever ended the cycle (a stop, a failed gate, a git error), the ``implementer`` may have left
+    commits that the state never saw. If git cannot answer, the last known ``HEAD`` stays.
+    """
+    if not state.implementer_ran:
+        return outcome
+    try:
+        head = tools.round.git.snapshot(tools.round.root).head
+    except git_client.GitError:
+        return outcome
+    return dataclasses.replace(outcome, head_sha=head)
+
+
 def run_review_cycle(setup: CycleSetup, tools: CycleTools) -> CycleOutcome:
     """Run the cycle of a job: implement, check, review and correct until it ends.
 
@@ -474,9 +495,10 @@ def run_review_cycle(setup: CycleSetup, tools: CycleTools) -> CycleOutcome:
     """
     state = _State(setup.review.base_sha)
     try:
-        return _run(setup, tools, state)
+        outcome = _run(setup, tools, state)
     except _Finish as finish:
-        return finish.outcome
+        outcome = finish.outcome
     except git_client.GitError as error:
         message = review_round.GIT_FAILED_MESSAGE.format(detail=error)
-        return _not_accepted(state, REASON_GATE_FAILED, (message,))
+        outcome = _not_accepted(state, REASON_GATE_FAILED, (message,))
+    return _with_real_head(outcome, state, tools)

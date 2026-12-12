@@ -6,6 +6,14 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [0.21.0] - 2026-12-12
 
+### Agregado
+- Coordinador y trazas (`trazas-pasos-coordinador-con-duracion`, issue #39): cada paso del coordinador (rama, suite en la base, compuertas, suite y evidencia en HEAD, `combine`, versión, resumen, push y PR) queda en `traces.db` como evento `step` con inicio, fin y resultado; el carril «Código» de la API trae esos pasos y `/api/jobs/<id>/stats` suma `time_split` con el tiempo de Python y el de agentes.
+
+## [0.20.2] - 2026-12-12
+
+### Corregido
+- Coordinador (`resumen-head-y-costo-agente-cortado`, issue #41): el resumen y `CloseOutcome` informan el `HEAD` real de la rama al terminar el ciclo, un agente cortado por el tope de tiempo (código 124) se nombra así y su costo se estima con lo que se pueda leer antes de asumir el tope entregado.
+
 ## [0.20.1] - 2026-12-12
 
 ### Corregido

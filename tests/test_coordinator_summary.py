@@ -331,6 +331,38 @@ def test_cost_shows_spent_budget_time_and_agents():
     assert "- Agentes: 2" in lines(text)
 
 
+def run_named(name, result=None, error=None):
+    return agent_runner.AgentRun(agent=name, result=result, pid=1, returncode=0, timed_out=False, error=error)
+
+
+def test_cost_says_how_each_cost_that_claude_did_not_report_was_calculated():
+    import session_usage
+
+    meter = make_meter([0.37])
+    allowance = spending.Allowance(budget_usd=5.0, timeout_s=600)
+    tokens = session_usage.SessionUsage(0, 1000, 0, 0, None)
+    usage_only = AgentResult(
+        session_id="s", is_error=False, subtype=None, result="ok", input_tokens=1, output_tokens=1,
+        cache_read_tokens=0, cache_write_tokens=0, total_cost_usd=None, structured_output=None, model_usage=(),
+    )
+    meter.charge(run_named("fabrica:planner", usage_only), allowance)
+    meter.charge(run_named("fabrica:implementer", error=agent_runner.ERROR_TIMEOUT), allowance, session_usage=tokens)
+    meter.charge(run_named("fabrica:reviewer", error=agent_runner.ERROR_TIMEOUT), allowance)
+
+    text = render(meter=meter)
+
+    assert "- `fabrica:planner`: costo estimado con los tokens que informó Claude Code" in lines(text)
+    assert "- `fabrica:implementer`: costo estimado con el uso de su sesión" in lines(text)
+    assert "- `fabrica:reviewer`: costo asumido igual al tope entregado" in lines(text)
+    assert text.count("costo") == 3
+
+
+def test_cost_without_estimated_charges_adds_no_calculation_lines():
+    text = render(meter=make_meter([0.37, 0.5]))
+
+    assert "costo" not in text
+
+
 def test_hostile_text_never_starts_a_heading_or_a_bullet_of_its_own():
     req = make_request(title=HOSTILE, description=HOSTILE, acceptance=[HOSTILE])
     end = ending(
