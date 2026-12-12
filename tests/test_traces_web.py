@@ -752,3 +752,28 @@ def test_stats_js_no_longer_depends_on_a_tab_and_shares_its_cost_rows():
     assert shared is not None and "costRows" in shared.group(1)
     assert 'getElementById("stats-section")' in text
     assert '"toggle"' in text
+
+
+def test_cards_are_hidden_when_there_is_exactly_one_run():
+    text = read_traces()
+    cards = function_body(text, "paintCards")
+
+    assert re.search(r"const SINGLE_JOB_COUNT = 1;", text)
+    assert re.search(r"cards\.hidden\s*=\s*jobs\.length === SINGLE_JOB_COUNT", cards)
+    assert cards.index("cards.hidden") < cards.index("state.cardsSignature = signature")
+
+
+def test_the_hidden_cards_container_is_not_overridden_by_its_flex_display():
+    text = read_source(DASHBOARD_PATH)
+
+    assert re.search(r"#runs-cards\[hidden\]\s*\{\s*display:\s*none", text)
+
+
+def test_a_single_run_is_selected_automatically_after_the_hash_is_applied():
+    body = function_body(read_traces(), "refreshJobs")
+    applied = body.index("applyHash();")
+    auto = re.search(r"state\.jobId === null && state\.jobs\.length === SINGLE_JOB_COUNT", body)
+
+    assert auto is not None and auto.start() > applied
+    assert "selectJob(state.jobs[0])" in body[auto.start():]
+    assert body.index("selectJob(state.jobs[0])") < body.index("state.jobSummary = current")
