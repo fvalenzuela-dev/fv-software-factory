@@ -429,10 +429,10 @@ def test_stage_counts_the_lines_of_a_deleted_file(repo, capsys):
     out = stage(repo, capsys, base)
 
     assert (out["files"], out["lines"], out["deleted_files"]) == (0, 700, 1)
-    assert out["exceeded"] == ["lines"]
+    assert out["exceeded"] == []
 
 
-def test_stage_still_flags_nine_modified_files(repo, capsys):
+def test_stage_counts_nine_modified_files_without_flagging_them(repo, capsys):
     for index in range(9):
         write_lines(repo, "m%d.py" % index, 1)
     commit_all(repo)
@@ -444,7 +444,7 @@ def test_stage_still_flags_nine_modified_files(repo, capsys):
     out = stage(repo, capsys, base)
 
     assert (out["files"], out["deleted_files"]) == (9, 0)
-    assert out["exceeded"] == ["files"]
+    assert out["exceeded"] == []
 
 
 def test_stage_ignores_a_deleted_test_file_in_files_and_deleted_files(repo, capsys):

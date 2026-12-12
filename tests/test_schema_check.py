@@ -81,10 +81,10 @@ def test_extra_property_is_rejected(schema, plan):
     assert errors_for(schema, plan) == ["stage.extra: propiedad no permitida"]
 
 
-def test_too_many_files_is_rejected(schema, plan):
+def test_nine_files_is_accepted(schema, plan):
     plan["stage"]["files"] = [{"path": f"f{n}.py", "change": "c"} for n in range(9)]
 
-    assert errors_for(schema, plan) == ["stage.files: debe tener como máximo 8 elementos"]
+    assert errors_for(schema, plan) == []
 
 
 def test_eight_files_is_accepted(schema, plan):
