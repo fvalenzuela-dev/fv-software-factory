@@ -445,7 +445,8 @@ def test_the_end_notice_shows_only_for_a_job_that_is_not_running_and_never_injec
     assert "hidden" in body and "STATUS_RUNNING" in body
     assert "replaceChildren" in body and "el(" in body
     assert all(api not in body for api in HTML_INJECTION_APIS)
-    assert "END_RESULT_LABELS" in body and "TABLERO_COMMAND" in text
+    assert "endSummaryText(" in body and "TABLERO_COMMAND" in text
+    assert "END_RESULT_LABELS" in function_body(text, "endSummaryText")
 
 
 def test_the_end_notice_links_the_pull_request_only_when_its_protocol_is_https():
