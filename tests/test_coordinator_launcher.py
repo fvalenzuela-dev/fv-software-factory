@@ -26,7 +26,7 @@ from review_support import (
 
 ROOT = Path(__file__).resolve().parent.parent
 PRICES = ROOT / "tests" / "fixtures" / "prices_valid.json"
-PLUGIN_DIR = "/factory"
+PLUGIN_DIR = "/nonexistent/factory"
 CWD = "/work/repo"
 PROMPT = "--review this\nplease"
 BUDGET = 5.0

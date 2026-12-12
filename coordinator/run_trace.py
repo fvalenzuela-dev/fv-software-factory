@@ -242,6 +242,7 @@ class RunTrace:
         session_id: str,
         stage: Optional[int] = None,
         iteration: Optional[int] = None,
+        model: Optional[str] = None,
     ) -> None:
         """Record that an agent is about to run, so the viewer shows it in its row while it works.
 
@@ -250,8 +251,11 @@ class RunTrace:
             session_id: Session id the agent runs under (new or resumed).
             stage: Stage number, if any.
             iteration: Round number, if any.
+            model: Model the agent declares, if known; anything that is not text is ignored.
         """
-        detail = {"agent": agent, "session_id": session_id}
+        detail: Dict[str, Any] = {"agent": agent, "session_id": session_id}
+        if isinstance(model, str):
+            detail["model"] = model
         self._record(
             KIND_AGENT_START, detail, stage, iteration, session_id, traces_store.main_agent_id(session_id)
         )

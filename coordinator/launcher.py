@@ -8,6 +8,7 @@ anywhere (``RunTrace.agent`` trims and masks what it keeps). The reasons a perso
 Spanish; internal ``ValueError`` messages stay in English.
 """
 
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -26,6 +27,10 @@ import traces_store
 FAILURE_LIMIT = 300
 NOT_LAUNCHED_TEXT = "no se lanzó: {reason}"
 LAUNCH_FAILED_TEXT = "no se lanzó, argumento inválido: {reason}"
+AGENTS_FOLDER = "agents"
+AGENT_FILE_SUFFIX = ".md"
+FRONTMATTER_FENCE = "---"
+MODEL_KEY_PREFIX = "model:"
 
 
 def agent_id(name: str) -> str:
@@ -38,6 +43,34 @@ def agent_id(name: str) -> str:
         The name with the plugin prefix, for example ``fabrica:reviewer``.
     """
     return claude_command.plugin_agent(name)
+
+
+def agent_model(plugin_dir: str, name: str) -> Optional[str]:
+    """Return the model an agent declares in the frontmatter of its definition, or ``None``.
+
+    Args:
+        plugin_dir: Plugin folder that holds ``agents/<name>.md``.
+        name: Agent name without the plugin prefix.
+
+    Returns:
+        The value of the ``model`` line of the frontmatter, or ``None`` if the file is missing or
+        unreadable, has no closed frontmatter, or declares no model.
+    """
+    path = os.path.join(plugin_dir, AGENTS_FOLDER, name + AGENT_FILE_SUFFIX)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not lines or lines[0].strip() != FRONTMATTER_FENCE:
+        return None
+    model = None
+    for line in lines[1:]:
+        if line.strip() == FRONTMATTER_FENCE:
+            return model
+        if line.startswith(MODEL_KEY_PREFIX):
+            model = line[len(MODEL_KEY_PREFIX):].strip() or None
+    return None
 
 
 @dataclass(frozen=True)
@@ -158,7 +191,9 @@ class Launcher:
         started = self._clock()
         started_at = self._wall_clock()
         session_id = resume if resume is not None else self._new_session_id()
-        self._trace.agent_start(agent, session_id, stage=stage, iteration=iteration)
+        self._trace.agent_start(
+            agent, session_id, stage=stage, iteration=iteration, model=agent_model(self._plugin_dir, name)
+        )
         try:
             run = agent_runner.run_agent(
                 agent=agent,

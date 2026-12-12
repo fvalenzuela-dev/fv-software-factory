@@ -320,18 +320,40 @@ def close_tool_call(conn: Any, payload: Payload, root: str, status: str, snippet
     )
 
 
+def read_live_usage(conn: Any, payload: Payload, root: str) -> None:
+    """Update the tokens and the context of the main agent from its transcript, with no events.
+
+    Only the main agent's calls trigger it (a payload with ``agent_id`` belongs to a sub-agent,
+    whose tokens are read when it stops). The read is incremental and idempotent, so ``Stop`` and
+    ``SessionEnd`` can read the same transcript later without adding anything twice. A transcript
+    that cannot be read leaves the totals as they were.
+    """
+    transcript_path = text_field(payload, "transcript_path")
+    if text_field(payload, "agent_id") is not None or not transcript_path:
+        return
+    session_id = ensure_session(conn, payload, root)
+    if session_id is None:
+        return
+    try:
+        add_main_usage(conn, session_id, transcript_path)
+    except OSError:
+        return
+
+
 def handle_post_tool(conn: Any, payload: Payload, root: str) -> None:
-    """Close a tool call that finished well."""
+    """Close a tool call that finished well and refresh the live usage of the main agent."""
     snippet = traces_redact.redact_tool_result(
         text_field(payload, "tool_name"), payload.get("tool_response")
     )
     close_tool_call(conn, payload, root, traces_store.STATUS_OK, snippet)
+    read_live_usage(conn, payload, root)
 
 
 def handle_tool_failure(conn: Any, payload: Payload, root: str) -> None:
-    """Close a tool call that failed, keeping its trimmed error."""
+    """Close a tool call that failed, keeping its trimmed error, and refresh the live usage."""
     snippet = traces_redact.redact_text(payload.get("error"), traces_redact.RESULT_LIMIT)
     close_tool_call(conn, payload, root, traces_store.STATUS_ERROR, snippet)
+    read_live_usage(conn, payload, root)
 
 
 def handle_subagent_start(conn: Any, payload: Payload, root: str) -> None:
@@ -466,6 +488,8 @@ def add_main_usage(conn: Any, session_id: str, transcript_path: str) -> None:
         context_tokens=usage.context_tokens if usage.context_tokens is not None else context,
         tool_uses=tool_uses + usage.tool_uses,
     )
+    if usage.model is not None:
+        traces_store.upsert_agent(conn, main_id, model=usage.model)
     traces_store.upsert_session(
         conn, session_id, transcript_path=transcript_path, transcript_offset=usage.offset
     )
