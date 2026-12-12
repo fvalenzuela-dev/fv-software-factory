@@ -580,9 +580,7 @@ def test_without_any_claude_token_the_message_names_both_variables_and_docker_is
 
     err = capsys.readouterr().err
     assert code == launch.EXIT_USAGE
-    assert launch.MISSING_CLAUDE_TOKEN_MESSAGE in err
-    assert CLAUDE_TOKEN in launch.MISSING_CLAUDE_TOKEN_MESSAGE
-    assert experiments.CLAUDE_TOKEN_ALIAS_NAME in launch.MISSING_CLAUDE_TOKEN_MESSAGE
+    assert launch.missing_token_message(CLAUDE_TOKEN) in err
     assert runner.calls == []
 
 
@@ -593,4 +591,24 @@ def test_publish_without_the_github_token_still_names_only_that_token_with_the_a
     code = launch_main(tmp_path, project, runner, environ=environ, extra=["--publish"])
 
     assert code == launch.EXIT_USAGE
-    assert launch.MISSING_TOKEN_MESSAGE.format(name=GITHUB_TOKEN) in capsys.readouterr().err
+    assert launch.missing_token_message(GITHUB_TOKEN) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", [CLAUDE_TOKEN, GITHUB_TOKEN])
+def test_the_missing_token_message_names_the_token_and_its_own_alias_with_nothing_unreplaced(name):
+    alias = experiments.TOKEN_ALIASES[name]
+
+    message = launch.missing_token_message(name)
+
+    assert name in message and alias in message
+    assert "{" not in message and "}" not in message
+
+
+def test_the_missing_token_message_does_not_name_the_alias_of_the_other_token():
+    message = launch.missing_token_message(GITHUB_TOKEN)
+
+    assert experiments.CLAUDE_TOKEN_ALIAS_NAME not in message
+
+
+def test_the_old_claude_only_message_no_longer_exists():
+    assert not hasattr(launch, "MISSING_CLAUDE_TOKEN_MESSAGE")

@@ -784,7 +784,18 @@ LANZAR_HINT_PUBLISH = "[--publish]"
 LANZAR_CONFIRMATION_PHRASES = ["sí explícito", "pide confirmación", "pide confirmacion", "Confirmar y lanzar"]
 LANZAR_IMMEDIATE_LAUNCH_PHRASE = "en cuanto `--check` da `0`, lanza de inmediato"
 LANZAR_SUFFIX_PHRASE = "no preguntes: usa un `slug` nuevo con sufijo"
-LANZAR_TOKEN_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"]
+LANZAR_TOKEN_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "FABRICA_CLAUDE_TOKEN", "FABRICA_GH_TOKEN"]
+LANZAR_GITHUB_ALIAS_NAME = "FABRICA_GH_TOKEN"
+MARKETPLACE_MANIFEST = ".claude-plugin/marketplace.json"
+MARKETPLACE_SOURCE = "./"
+README_FILE = "README.md"
+README_MARKETPLACE_COMMANDS = [
+    "/plugin marketplace add kuroroluzbell/fv-software-factory",
+    "/plugin install fabrica@fabrica-marketplace",
+]
+README_ALIAS_NAMES = ["FABRICA_CLAUDE_TOKEN", "FABRICA_GH_TOKEN"]
+README_GLOBAL_EXPORT_PREFIXES = ["export GH_TOKEN", "export CLAUDE_CODE_OAUTH_TOKEN"]
+README_NOT_YET_PHRASES = ["todavía no es posible", "aún no existe"]
 LANZAR_FORBIDDEN_EXPANSIONS = ["$", "${"]
 
 
@@ -871,3 +882,41 @@ def test_the_changelog_has_a_section_for_the_version_of_the_plugin_manifest():
     manifest = json.loads(read_repo_file(PLUGIN_MANIFEST))
 
     assert f"## [{manifest['version']}]" in read_repo_file(CHANGELOG_FILE)
+
+
+def test_the_marketplace_manifest_declares_the_single_plugin_of_this_repo():
+    import check_plugin_update
+
+    marketplace = json.loads(read_repo_file(MARKETPLACE_MANIFEST))
+    manifest = json.loads(read_repo_file(PLUGIN_MANIFEST))
+
+    assert marketplace["name"] == check_plugin_update.MARKETPLACE_NAME
+    assert marketplace["owner"]["name"]
+    assert len(marketplace["plugins"]) == 1
+    entry = marketplace["plugins"][0]
+    assert entry["name"] == manifest["name"] == check_plugin_update.PLUGIN_NAME
+    assert entry["source"] == MARKETPLACE_SOURCE
+    assert "version" not in entry
+
+
+def test_lanzar_command_names_the_github_token_alias():
+    assert LANZAR_GITHUB_ALIAS_NAME in read_repo_file(LANZAR_COMMAND_FILE)
+
+
+@pytest.mark.parametrize("command", README_MARKETPLACE_COMMANDS)
+def test_readme_installs_from_the_marketplace(command: str):
+    assert command in read_repo_file(README_FILE)
+
+
+def test_readme_no_longer_says_the_marketplace_is_missing():
+    text = read_repo_file(README_FILE)
+
+    assert [phrase for phrase in README_NOT_YET_PHRASES if phrase in text] == []
+
+
+def test_readme_exports_only_the_aliases_and_never_the_standard_token_names():
+    text = read_repo_file(README_FILE)
+    lines = [line.strip() for line in text.splitlines()]
+
+    assert [name for name in README_ALIAS_NAMES if f"export {name}=" not in text] == []
+    assert [line for line in lines for prefix in README_GLOBAL_EXPORT_PREFIXES if line.startswith(prefix)] == []
