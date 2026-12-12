@@ -474,3 +474,54 @@ def test_limits_override_does_not_hide_the_errors_of_the_file(tmp_path, data):
         request.load_request(file, limits_override={"budget_usd": 2})
 
     assert "title" in joined(caught.value.errors)
+
+
+# issue
+
+ISSUE_NUMBER = 123
+ISSUE_FIELD = "issue"
+
+
+def test_issue_is_kept_and_does_not_change_id_or_branch(data):
+    without = request.parse_request(dict(data))
+    data[ISSUE_FIELD] = ISSUE_NUMBER
+
+    parsed = request.parse_request(data)
+
+    assert parsed.issue == ISSUE_NUMBER
+    assert (parsed.id, parsed.branch) == (without.id, without.branch)
+
+
+def test_missing_issue_is_none(data):
+    assert request.parse_request(data).issue is None
+
+
+def test_null_issue_is_none(data):
+    data[ISSUE_FIELD] = None
+
+    assert request.parse_request(data).issue is None
+
+
+@pytest.mark.parametrize("value", [0, -5, "123", True, 1.5])
+def test_invalid_issue_is_rejected_naming_the_field(data, value):
+    data[ISSUE_FIELD] = value
+
+    assert ISSUE_FIELD in joined(errors_of(data))
+
+
+def test_invalid_issue_does_not_create_the_harness_folder(tmp_path, data):
+    data[ISSUE_FIELD] = 0
+    file = write(tmp_path / "pedido.json", data)
+
+    with pytest.raises(request.RequestError):
+        request.load_request(file)
+
+    assert not (tmp_path / ".harness").exists()
+
+
+def test_schema_declares_issue_as_optional_integer_or_null():
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    assert ISSUE_FIELD not in schema["required"]
+    assert schema["properties"][ISSUE_FIELD]["type"] == ["integer", "null"]
+    assert schema["properties"][ISSUE_FIELD]["minimum"] == 1

@@ -112,6 +112,8 @@ FACT_RETURNS = "Devoluciones"
 FACT_TITLE = "Título"
 FACT_DESCRIPTION = "Descripción"
 FACT_CRITERION = "Criterio"
+FACT_ISSUE = "Issue"
+ISSUE_FORMAT = "#{number}"
 FACT_DETAIL = "Detalle"
 FACT_SPENT = "Gasto"
 FACT_TIME = "Tiempo"
@@ -288,6 +290,8 @@ def _requested(request: request_module.Request) -> List[str]:
     lines = _heading(HEADING_REQUESTED)
     lines.append(_fact(FACT_TITLE, inline_code(request.title, TITLE_LIMIT)))
     lines.append(_fact(FACT_DESCRIPTION, inline_code(request.description, DESCRIPTION_LIMIT)))
+    if request.issue is not None:
+        lines.append(_fact(FACT_ISSUE, ISSUE_FORMAT.format(number=request.issue)))
     for number, criterion in enumerate(request.acceptance, start=1):
         lines.append(NUMBERED_FACT_FORMAT.format(
             name=FACT_CRITERION, number=number, value=inline_code(criterion, CRITERION_LIMIT),

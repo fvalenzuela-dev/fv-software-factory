@@ -42,6 +42,7 @@ PUBLISH_CHECKED = "rama de trabajo, configuración de git, rutas prohibidas, mer
 PUBLISH_TIMEOUT_S = 120
 PR_TITLE_LIMIT = 200
 PR_ERROR_LIMIT = 300
+PR_CLOSES_TEMPLATE = "\n\nCloses #{issue}"
 PR_FOOTER = "\n\nAbierto por la fábrica: revíselo y únalo a mano.\n"
 PR_URL_PATTERN = re.compile(r"https://[A-Za-z0-9.-]+/[^/\s]+/[^/\s]+/pull/\d+")
 PR_TITLE_TEMPLATE = "{job_id}: {title}"
@@ -195,6 +196,20 @@ def publish_checks(
     )
 
 
+def pull_request_body(request: request_module.Request, body: str) -> str:
+    """Return the text sent to ``gh`` by stdin: the summary, the issue link if any, and the footer.
+
+    Args:
+        request: The validated request; its ``issue`` adds a ``Closes #<n>`` line.
+        body: The summary text.
+
+    Returns:
+        ``body`` followed by ``Closes #<n>`` (only with an issue) and ``PR_FOOTER``.
+    """
+    closes = "" if request.issue is None else PR_CLOSES_TEMPLATE.format(issue=request.issue)
+    return body + closes + PR_FOOTER
+
+
 def pull_request_args(request: request_module.Request, base_branch: str) -> List[str]:
     """Return the ``gh pr create`` command: every value is one ``--option=value`` token and the body is stdin.
 
@@ -261,7 +276,7 @@ def open_pull_request(
     try:
         args = pull_request_args(request, base_branch)
         check_arguments(args)
-        outcome = runner(args, cwd=root, stdin=body + PR_FOOTER, timeout_s=timeout_s, env=None)
+        outcome = runner(args, cwd=root, stdin=pull_request_body(request, body), timeout_s=timeout_s, env=None)
     except ValueError as error:
         return None, (PR_NOT_OPENED_MESSAGE.format(error=run_log.one_line(error, PR_ERROR_LIMIT)),)
     problem = command_guard.outcome_problem(outcome, PR_OUTCOME_MESSAGES, _clean_pr_error)

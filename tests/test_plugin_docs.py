@@ -966,3 +966,18 @@ def test_readme_exports_only_the_aliases_and_never_the_standard_token_names():
 
     assert [name for name in README_ALIAS_NAMES if f"export {name}=" not in text] == []
     assert [line for line in lines for prefix in README_GLOBAL_EXPORT_PREFIXES if line.startswith(prefix)] == []
+
+
+LANZAR_ISSUE_TOOLS = ["Bash(gh issue view:*)", "Bash(gh repo view:*)"]
+LANZAR_ISSUE_PHRASES = ["gh issue view", "issue: 123", "otro repositorio"]
+
+
+def test_lanzar_command_allows_reading_a_github_issue():
+    allowed = parse_frontmatter(read_repo_file(LANZAR_COMMAND_FILE))["allowed-tools"]
+
+    assert all(tool in allowed for tool in LANZAR_ISSUE_TOOLS)
+
+
+@pytest.mark.parametrize("phrase", LANZAR_ISSUE_PHRASES)
+def test_lanzar_command_explains_how_to_link_a_github_issue(phrase: str):
+    assert phrase in read_repo_file(LANZAR_COMMAND_FILE)

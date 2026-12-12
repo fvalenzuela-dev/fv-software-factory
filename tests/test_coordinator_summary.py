@@ -780,3 +780,16 @@ def test_ending_from_cycle_copies_the_previous_failures():
 
 def test_early_ending_has_no_previous_failures():
     assert summary.early_ending(board.RESULT_STOPPED, "x", (), HEAD_SHA).previous_failures == ()
+
+
+# ---------------------------------------------------------------- issue
+
+def test_the_request_section_names_the_issue_when_there_is_one():
+    text = render(req=make_request(issue=123))
+
+    assert "- Issue: #123" in lines(text)
+    assert "Closes" not in text
+
+
+def test_the_summary_has_no_issue_line_without_issue():
+    assert not [line for line in lines(render()) if line.startswith("- Issue")]
