@@ -1367,3 +1367,17 @@ def test_close_tools_default_clock_gives_a_iso_date():
     tools = closing.CloseTools(board=None, trace=None, meter=None, root="/r")
 
     assert len(tools.today().split("-")) == 3
+
+
+def test_close_run_does_not_trust_a_manifest_inside_a_linked_folder(scene, tmp_path):
+    outside = tmp_path.parent / (tmp_path.name + "-folder")
+    outside.mkdir()
+    (outside / "plugin.json").write_text('{"version": "0.16.0"}', encoding="utf-8")
+    run = scene(plugin_text=None)
+    (tmp_path / ".claude-plugin").symlink_to(outside)
+
+    result = run.close()
+
+    assert result.version_commit is None
+    assert (outside / "plugin.json").read_text(encoding="utf-8") == '{"version": "0.16.0"}'
+    assert result.problems[0] == NOT_BUMPED

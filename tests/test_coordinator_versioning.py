@@ -249,3 +249,66 @@ def test_plan_bump_rejects_an_unknown_kind_as_a_problem():
 def test_manifests_are_the_three_supported_ones():
     assert versioning.MANIFESTS == (PLUGIN, PYPROJECT, PACKAGE)
     assert versioning.CHANGELOG_PATH == CHANGELOG
+
+
+# ---------------------------------------------------------------- characterization: messages and edges
+
+LITERAL_MESSAGES = [
+    (versioning.NO_VERSION_MESSAGE, "Ningún manifiesto (plugin.json, pyproject.toml o package.json) trae una versión."),
+    (versioning.CONFLICT_MESSAGE, "Los manifiestos traen versiones distintas: {paths}."),
+    (versioning.INVALID_VERSION_MESSAGE, "La versión '{version}' no es MAYOR.MENOR.PARCHE de enteros."),
+    (versioning.UNKNOWN_KIND_MESSAGE, "El tipo de cambio '{kind}' no tiene una subida de versión."),
+    (versioning.INVALID_JSON_MESSAGE, "no es un JSON válido"),
+    (versioning.NOT_AN_OBJECT_MESSAGE, "no es un objeto JSON"),
+    (versioning.VERSION_NOT_TEXT_MESSAGE, "la clave version no es texto"),
+    (versioning.VERSION_NOT_FOUND_MESSAGE, "no se encontró la clave version"),
+    (versioning.PYPROJECT_FORM_MESSAGE, "la clave version de [project] no es un texto entre comillas"),
+    (versioning.NO_UNRELEASED_MESSAGE, "no tiene exactamente un encabezado '## [Sin publicar]'"),
+    (versioning.ALREADY_RELEASED_MESSAGE, "ya tiene una sección '## [{version}]'"),
+]
+
+
+@pytest.mark.parametrize("constant, literal", LITERAL_MESSAGES)
+def test_messages_are_the_spanish_texts_a_person_reads(constant, literal):
+    assert constant == literal
+
+
+def test_results_are_immutable():
+    bump = versioning.VersionBump(version="1.0.1", files={})
+    problem = versioning.VersionProblem(reason="x")
+
+    with pytest.raises(AttributeError):
+        bump.version = "2.0.0"
+    with pytest.raises(AttributeError):
+        problem.reason = "y"
+
+
+def test_write_json_version_without_the_key_raises():
+    with pytest.raises(versioning.VersionError, match=versioning.VERSION_NOT_FOUND_MESSAGE):
+        versioning.write_json_version('{"name": "x"}', "1.0.1")
+
+
+def test_write_pyproject_version_without_the_key_or_with_another_form_raises():
+    with pytest.raises(versioning.VersionError, match=versioning.VERSION_NOT_FOUND_MESSAGE):
+        versioning.write_pyproject_version('[project]\nname = "d"\n', "1.0.1")
+    with pytest.raises(versioning.VersionError, match="entre comillas"):
+        versioning.write_pyproject_version('[project]\nversion = {file = "V"}\n', "1.0.1")
+
+
+def test_pyproject_ignores_a_version_before_any_table_and_after_the_project_one():
+    text = 'version = "9.9.9"\n[tool.x]\nversion = "8.8.8"\n[project]\nname = "d"\n[[tool.y]]\nversion = "7.7.7"\n'
+
+    assert versioning.read_pyproject_version(text) is None
+
+
+def test_the_json_scanner_handles_whitespace_around_keys_and_nested_values():
+    text = '{ "a" : [1, {"version": "5.5.5"}] ,\n  "version"  :   "1.0.0" ,\n "b": null }'
+
+    assert versioning.read_json_version(text) == "1.0.0"
+    assert json.loads(versioning.write_json_version(text, "1.0.1"))["version"] == "1.0.1"
+
+
+def test_the_last_duplicated_version_key_is_the_one_that_counts():
+    text = '{"version": "1.0.0", "version": "2.0.0"}'
+
+    assert versioning.read_json_version(text) == "2.0.0"
