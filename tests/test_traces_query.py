@@ -837,3 +837,67 @@ def test_main_agent_falls_back_to_the_session_model(conn):
 
     assert lane["context_window"] == 200000
     assert lane["context_percent"] == 25.0
+
+
+def add_step(conn, seconds, name="combine", duration=2.5, result="ok", detail_text=None, stage=None, iteration=None, **over):
+    payload = {
+        "step": name, "started_at": at(seconds), "ended_at": at(seconds + 2),
+        "duration_s": duration, "result": result,
+    }
+    if detail_text is not None:
+        payload["detail"] = detail_text
+    payload.update(over)
+    return add_event(conn, "step", seconds, stage=stage, iteration=iteration, detail=payload)
+
+
+def test_step_events_join_the_code_lane_and_show_up_as_steps(conn):
+    add_event(conn, "phase", 10, detail={"phase": "planning"})
+    add_event(conn, "gate", 20, detail={"gate": "tdd"})
+    add_step(conn, 30, "combine", 2.5, "ok", stage=1, iteration=2)
+    add_step(conn, 40, "push", 1.0, "failed", "rechazado")
+
+    [lane] = code_lanes(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert lane["tool_uses"] == 4
+    assert lane["steps"] == [
+        {"step": "combine", "started_at": at(30), "ended_at": at(32), "duration_seconds": 2.5,
+         "result": "ok", "detail": None, "stage": 1, "iteration": 2},
+        {"step": "push", "started_at": at(40), "ended_at": at(42), "duration_seconds": 1.0,
+         "result": "failed", "detail": "rechazado", "stage": None, "iteration": None},
+    ]
+
+
+def test_a_malformed_step_gives_none_fields_and_does_not_break_the_timeline(conn):
+    add_step(conn, 10, duration="2", started_at=5)
+    add_step(conn, 20, duration=float("nan"), result="maybe")
+    add_step(conn, 30, duration=-1)
+
+    [lane] = code_lanes(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    first, second, third = lane["steps"]
+    assert (first["duration_seconds"], first["started_at"]) == (None, None)
+    assert (second["duration_seconds"], second["result"]) == (None, None)
+    assert third["duration_seconds"] is None
+
+
+def test_old_data_with_only_phase_and_gate_has_an_empty_steps_list(conn):
+    add_code_events(conn, with_close=True)
+
+    [lane] = code_lanes(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert lane["steps"] == []
+    assert lane["tool_uses"] == 3
+
+
+def test_step_events_of_other_actors_are_not_steps(conn):
+    add_event(conn, "phase", 10, detail={})
+    add_event(conn, "step", 20, actor="human", detail={"step": "x"})
+
+    [lane] = code_lanes(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert lane["steps"] == []
+
+
+def test_step_constants():
+    assert traces_query.KIND_STEP == "step"
+    assert traces_query.KIND_STEP in traces_query.CODE_KINDS

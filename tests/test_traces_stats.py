@@ -427,3 +427,50 @@ def test_overall_stats_ignores_the_code_lane_in_durations_and_token_average(conn
 
     assert [row["agent_type"] for row in stats["agent_durations"]] == ["planner"]
     assert stats["avg_tokens_per_job"] == 100
+
+
+def add_step(conn, seconds, duration):
+    add_event(
+        conn, "step", seconds, job_id=JOB,
+        detail={"step": "combine", "started_at": at(seconds), "ended_at": at(seconds + 1),
+                "duration_s": duration, "result": "ok"},
+    )
+
+
+def add_agent_run(conn, seconds, duration):
+    add_event(conn, "agent_run", seconds, job_id=JOB, detail={"agent": "implementer", "duration_s": duration})
+
+
+def test_job_stats_time_split_sums_steps_and_agent_runs(conn):
+    add_step(conn, 10, 3)
+    add_step(conn, 20, 2)
+    add_agent_run(conn, 30, 40)
+    add_agent_run(conn, 40, 20)
+
+    split = traces_stats.job_stats(conn, JOB, now=at(1000))["time_split"]
+
+    assert split == {"python_seconds": 5.0, "agents_seconds": 60.0}
+
+
+def test_job_stats_time_split_is_none_without_steps_or_agent_runs(conn):
+    add_event(conn, "phase", 10, job_id=JOB, detail={"phase": "planning"})
+
+    split = traces_stats.job_stats(conn, JOB, now=at(1000))["time_split"]
+
+    assert split == {"python_seconds": None, "agents_seconds": None}
+
+
+def test_job_stats_time_split_ignores_malformed_durations(conn):
+    add_step(conn, 10, "3")
+    add_step(conn, 20, 2)
+    add_agent_run(conn, 30, -5)
+
+    split = traces_stats.job_stats(conn, JOB, now=at(1000))["time_split"]
+
+    assert split == {"python_seconds": 2.0, "agents_seconds": None}
+
+
+def test_job_stats_of_an_unknown_job_has_an_empty_time_split(conn):
+    split = traces_stats.job_stats(conn, "nope", now=at(1000))["time_split"]
+
+    assert split == {"python_seconds": None, "agents_seconds": None}

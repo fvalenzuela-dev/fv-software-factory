@@ -365,3 +365,121 @@ def test_phase_and_gate_kinds_are_the_shared_board_constants():
     assert run_trace.KIND_PHASE == board.TRACE_KIND_PHASE
     assert run_trace.KIND_GATE == board.TRACE_KIND_GATE
     assert (board.TRACE_KIND_PHASE, board.TRACE_KIND_GATE) == ("phase", "gate")
+
+
+class FakeClocks:
+    """Wall and monotonic clocks that advance only when the test says so."""
+
+    def __init__(self):
+        self.seconds = 0.0
+
+    def wall(self):
+        return "2026-12-12T10:00:%06.3fZ" % self.seconds
+
+    def monotonic(self):
+        return self.seconds
+
+
+def stepper(root, clocks):
+    return run_trace.RunTrace(str(root), JOB, now=clocks.wall, monotonic=clocks.monotonic)
+
+
+def test_step_records_name_times_duration_and_ok_result(root):
+    clocks = FakeClocks()
+    trace = stepper(root, clocks)
+
+    with trace.step("combine", stage=1, iteration=2):
+        clocks.seconds += 2.5
+
+    event = only_event(root, "step")
+    assert event["actor"] == "orchestrator"
+    assert event["stage"] == 1
+    assert event["iteration"] == 2
+    assert event["detail"] == {
+        "step": "combine",
+        "started_at": "2026-12-12T10:00:00.000Z",
+        "ended_at": "2026-12-12T10:00:02.500Z",
+        "duration_s": 2.5,
+        "result": "ok",
+    }
+
+
+def test_step_that_raises_is_recorded_as_failed_and_the_error_propagates(root):
+    clocks = FakeClocks()
+    trace = stepper(root, clocks)
+
+    with pytest.raises(ValueError):
+        with trace.step("push"):
+            raise ValueError("boom")
+
+    detail = only_event(root, "step")["detail"]
+    assert detail["result"] == "failed"
+    assert "ValueError" in detail["detail"]
+
+
+def test_step_fail_marks_failed_with_a_detail_that_is_redacted(root):
+    trace = stepper(root, FakeClocks())
+
+    with trace.step("pull_request") as step:
+        step.fail("password=secreto123")
+
+    detail = only_event(root, "step")["detail"]
+    assert detail["result"] == "failed"
+    assert "secreto123" not in json.dumps(detail)
+
+
+def test_step_note_adds_a_detail_and_keeps_ok(root):
+    trace = stepper(root, FakeClocks())
+
+    with trace.step("tdd") as step:
+        step.note("pass")
+
+    detail = only_event(root, "step")["detail"]
+    assert detail["result"] == "ok"
+    assert detail["detail"] == "pass"
+
+
+def test_step_detail_is_trimmed(root):
+    trace = stepper(root, FakeClocks())
+
+    with trace.step("size") as step:
+        step.fail("x" * 5000)
+
+    assert len(only_event(root, "step")["detail"]["detail"]) <= run_trace.STEP_DETAIL_LIMIT + 50
+
+
+def test_step_without_harness_folder_runs_the_block(tmp_path):
+    trace = run_trace.RunTrace(str(tmp_path), JOB)
+    ran = []
+
+    with trace.step("combine"):
+        ran.append(True)
+
+    assert ran == [True]
+
+
+def test_step_with_a_corrupt_database_runs_the_block(root):
+    (root / ".harness" / "traces.db").write_bytes(b"not a database" * 100)
+    trace = run_trace.RunTrace(str(root), JOB)
+    ran = []
+
+    with trace.step("combine"):
+        ran.append(True)
+
+    assert ran == [True]
+
+
+def test_step_kind_constant_lives_in_board():
+    assert board.TRACE_KIND_STEP == "step"
+    assert run_trace.KIND_STEP == board.TRACE_KIND_STEP
+    assert (board.STEP_RESULT_OK, board.STEP_RESULT_FAILED) == ("ok", "failed")
+
+
+def test_step_without_error_recording_leaves_no_event_when_the_block_raises(root):
+    trace = stepper(root, FakeClocks())
+
+    with pytest.raises(ValueError):
+        with trace.step("create_branch", record_errors=False):
+            raise ValueError("boom")
+
+    assert [event for event in events(root) if event["kind"] == "step"] == []

@@ -1418,3 +1418,55 @@ def test_close_run_with_issue_opens_the_pull_request_with_closes(scene):
     stdin = run.runner.named("gh")[0]["stdin"]
     assert "\nCloses #7\n" in stdin
     assert stdin.endswith(closing.PR_FOOTER)
+
+
+def step_results(run):
+    return [(step["name"], step["result"]) for step in run.trace.steps]
+
+
+def test_close_run_records_a_step_for_summary_commits_push_and_pull_request(scene):
+    run = scene()
+
+    run.close()
+
+    assert step_results(run) == [
+        ("version_commit", "ok"), ("summary", "ok"), ("summary_commit", "ok"), ("push", "ok"),
+        ("pull_request", "ok"),
+    ]
+
+
+def test_close_run_leaves_the_push_step_failed_when_the_push_is_refused(scene):
+    run = scene(push=outcome(returncode=1, stderr="rechazado"))
+
+    result = run.close()
+
+    assert ("push", "failed") in step_results(run)
+    assert "pull_request" not in [name for name, _ in step_results(run)]
+    assert result.ending is run.ending
+    assert run.board.named("close")[0]["result"] == board.RESULT_APPROVED
+
+
+def test_close_run_leaves_the_pull_request_step_failed_when_gh_fails(scene):
+    run = scene(gh=outcome(returncode=1, stderr="boom"))
+
+    run.close()
+
+    assert step_results(run)[-1] == ("pull_request", "failed")
+
+
+def test_close_run_leaves_the_version_step_failed_when_there_is_no_version(scene):
+    run = scene(plugin_text=None)
+
+    run.close()
+
+    assert ("version_commit", "failed") in step_results(run)
+
+
+def test_close_run_without_publication_records_no_push_step(scene):
+    run = scene(publish=False)
+
+    run.close()
+
+    names = [name for name, _ in step_results(run)]
+    assert "push" not in names
+    assert "pull_request" not in names

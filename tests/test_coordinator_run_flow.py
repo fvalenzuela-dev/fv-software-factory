@@ -594,3 +594,21 @@ def test_the_conducted_result_is_frozen():
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         conducted.verification = ("x",)
+
+
+def test_create_branch_is_recorded_as_an_ok_step(tmp_path):
+    flow = Flow(tmp_path)
+
+    flow.run()
+
+    assert [(step["name"], step["result"]) for step in flow.trace.steps] == [("create_branch", "ok")]
+
+
+def test_a_failing_start_branch_records_no_step(tmp_path):
+    flow = Flow(tmp_path)
+    flow.git.start_error = git_client.GitError("rama existente")
+
+    with pytest.raises(git_client.GitError):
+        flow.run()
+
+    assert flow.trace.steps == []

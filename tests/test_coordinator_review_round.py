@@ -860,3 +860,35 @@ def test_check_repo_fails_when_an_agent_that_must_not_commit_moved_head():
     reasons = review_round.check_repo(repo_tools(git, FakeTrace(), run_log.RunLog()), BRANCH, 1, 1, snapshot())
 
     assert any(OTHER_SHA[: gates.SHORT_SHA_LENGTH] in reason for reason in reasons)
+
+
+def test_the_round_records_one_repo_step_per_reviewer_and_the_combine_step(tmp_path):
+    harness = Harness(tmp_path, [APPROVED, TEST_APPROVED])
+
+    harness.run()
+
+    assert [(step["name"], step["stage"], step["iteration"], step["result"]) for step in harness.trace.steps] == [
+        ("repo_untouched", 1, ITERATION, "ok"),
+        ("repo_untouched", 1, ITERATION, "ok"),
+        ("combine", 1, ITERATION, "ok"),
+    ]
+
+
+def test_a_reviewer_that_touches_the_repo_leaves_its_step_failed(tmp_path):
+    box = []
+    harness = Harness(tmp_path, [APPROVED, TEST_APPROVED], before=[dirty_hook(box), None])
+    box.append(harness)
+
+    harness.run()
+
+    assert [(step["name"], step["result"]) for step in harness.trace.steps] == [("repo_untouched", "failed")]
+
+
+def test_a_combine_that_fails_leaves_its_step_failed(tmp_path):
+    harness = Harness(tmp_path, [APPROVED, TEST_APPROVED])
+    harness.board.errors["combine"] = board_error("combine")
+
+    harness.run()
+
+    assert harness.trace.steps[-1]["name"] == "combine"
+    assert harness.trace.steps[-1]["result"] == "failed"
