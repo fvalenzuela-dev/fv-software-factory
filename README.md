@@ -200,9 +200,9 @@ Carga la versión de la carpeta solo para esa sesión, sin instalarla.
 
 Claude Code solo detecta una actualización si cambia el campo `version` de `.claude-plugin/plugin.json`. Sin subirla no hay aviso ni actualización.
 
-1. Subir `version` en `.claude-plugin/plugin.json` siguiendo [SemVer](https://semver.org/lang/es/): PARCHE para correcciones, MENOR para funcionalidad nueva, MAYOR para cambios incompatibles. El hook solo acepta el formato `MAYOR.MENOR.PARCHE` con enteros (sin pre-releases como `1.0.0-beta`).
-2. Registrar el cambio en [CHANGELOG.md](./CHANGELOG.md): pasar lo de `[Sin publicar]` a una sección `[X.Y.Z] - AAAA-MM-DD`.
-3. Una persona hace el merge del PR a `main` (los agentes pueden abrir el PR, pero no mergear).
+Cuando la fábrica cierra una corrida **aceptada**, el coordinador sube la versión por ti, en un commit propio `chore(<ámbito>): versión X.Y.Z` que queda antes del commit del resumen: una corrida `fix` sube el PARCHE y una `feature` el MENOR (el MAYOR nunca es automático). Edita `version` en `.claude-plugin/plugin.json`, `pyproject.toml` (`[project]`) o `package.json`, y en `CHANGELOG.md` pasa lo de `[Sin publicar]` a una sección `[X.Y.Z] - AAAA-MM-DD` con la fecha de hoy. El hook solo acepta el formato `MAYOR.MENOR.PARCHE` con enteros (sin pre-releases como `1.0.0-beta`).
+
+Si no hay versión reconocible, los manifiestos no coinciden, la versión no es `MAYOR.MENOR.PARCHE` o `CHANGELOG.md` no tiene exactamente un `## [Sin publicar]`, la fábrica no sube nada, abre el PR igual y lo anota en la sección «Problemas del cierre» de `docs/tareas/<id>.md`: en ese caso sube la versión a mano (con SemVer, PARCHE para correcciones, MENOR para funcionalidad nueva y MAYOR para cambios incompatibles) y registra el cambio en [CHANGELOG.md](./CHANGELOG.md). Una persona hace el merge del PR a `main` (los agentes pueden abrir el PR, pero no mergear).
 
 ### Pruebas (para quien mantiene el harness)
 

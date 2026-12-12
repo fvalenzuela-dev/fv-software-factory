@@ -228,6 +228,48 @@ def test_commit_file_marks_the_path_as_literal_before_each_subcommand(monkeypatc
     assert git_client.LITERAL_PATHSPECS == "--literal-pathspecs"
 
 
+# ---------------------------------------------------------------- commit_files
+
+SECOND_PATH = ".claude-plugin/plugin.json"
+
+
+def test_commit_files_adds_and_commits_all_the_paths_in_one_commit(monkeypatch):
+    calls = GitCalls()
+    monkeypatch.setattr(board, "run_git", calls)
+
+    sha = git_client.commit_files(COMMIT_ROOT, [COMMIT_PATH, SECOND_PATH], COMMIT_MESSAGE)
+
+    assert sha == NEW_SHA
+    assert calls.calls == [
+        (COMMIT_ROOT, ["--literal-pathspecs", "add", "--", COMMIT_PATH, SECOND_PATH]),
+        (
+            COMMIT_ROOT,
+            [
+                "--literal-pathspecs", "-c", "commit.gpgsign=false", "commit", "--only", f"--message={COMMIT_MESSAGE}",
+                "--", COMMIT_PATH, SECOND_PATH,
+            ],
+        ),
+        (COMMIT_ROOT, ["rev-parse", "HEAD"]),
+    ]
+
+
+def test_commit_files_with_no_paths_raises_without_calling_git(monkeypatch):
+    calls = GitCalls()
+    monkeypatch.setattr(board, "run_git", calls)
+
+    with pytest.raises(git_client.GitError, match=git_client.NO_PATHS_MESSAGE):
+        git_client.commit_files(COMMIT_ROOT, [], COMMIT_MESSAGE)
+
+    assert calls.calls == []
+
+
+def test_commit_files_turns_a_git_failure_into_a_git_error(monkeypatch):
+    monkeypatch.setattr(board, "run_git", GitCalls(fail_on="commit"))
+
+    with pytest.raises(git_client.GitError, match="git falló"):
+        git_client.commit_files(COMMIT_ROOT, [COMMIT_PATH], COMMIT_MESSAGE)
+
+
 # ---------------------------------------------------------------- push_args and push_branch
 
 PUSH_ROOT = "/repo"

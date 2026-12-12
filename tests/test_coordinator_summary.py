@@ -694,6 +694,42 @@ def test_ending_from_cycle_still_maps_a_spending_stop_to_not_accepted():
     assert ending.head_sha == HEAD_SHA
 
 
+# ---------------------------------------------------------------- closing problems
+
+
+def render_with_problems(problems):
+    ending = summary.RunEnding(board.RESULT_APPROVED, None, (), 1, 0, HEAD_SHA, ())
+    return summary.render_summary(
+        make_request(), ending, BASE_SHA, [], [], ("pytest",), make_meter(), closing_problems=problems,
+    )
+
+
+def test_render_summary_has_no_closing_problems_section_without_problems():
+    assert "Problemas del cierre" not in render_with_problems(())
+    assert "Problemas del cierre" not in summary.render_summary(
+        make_request(), summary.RunEnding(board.RESULT_APPROVED, None, (), 1, 0, HEAD_SHA, ()), BASE_SHA, [], [],
+        ("pytest",), make_meter(),
+    )
+
+
+def test_render_summary_lists_each_closing_problem_before_the_cost():
+    text = render_with_problems(("No se subió la versión: a", "otro"))
+
+    lines = text.splitlines()
+    start = lines.index("## Problemas del cierre")
+    assert lines[start + 1 : start + 3] == ["- `No se subió la versión: a`", "- `otro`"]
+    assert start < lines.index("## Costo")
+
+
+def test_render_summary_masks_and_fences_a_hostile_closing_problem():
+    text = render_with_problems((HOSTILE + SECRET,))
+
+    section = text.split("## Problemas del cierre")[1].split("## Costo")[0]
+    assert SECRET not in text
+    assert "\n## Falso encabezado" not in section
+    assert len([line for line in section.splitlines() if line.startswith("- ")]) == 1
+
+
 # ---------------------------------------------------------------- previous failures
 
 PREVIOUS_HEADING = "## Fallas previas, no atribuibles a la etapa"

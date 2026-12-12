@@ -243,8 +243,9 @@ class FakeGit:
         changes: What ``changed_paths`` returns.
         ancestry_result: What ``ancestry`` returns.
         commit_sha: What ``commit_file`` returns; the photo moves to it, as a real commit would.
+        version_sha: What ``commit_files`` returns; the photo moves to it too.
         errors: ``GitError`` to raise by method name (``commits``, ``ancestry``, ``changed_paths``, ``merges``
-            or ``commit_file``).
+            or ``commit_file`` or ``commit_files``).
         calls: ``(method, arguments)`` of ``commits``, ``ancestry``, ``changed_paths``, ``merges`` and
             ``commit_file``, in order.
     """
@@ -258,6 +259,7 @@ class FakeGit:
         self.changes: List[git_client.ChangedPath] = []
         self.ancestry_result = git_client.Ancestry(rewritten=(), merges=())
         self.commit_sha = "d" * 40
+        self.version_sha = "e" * 40
         self.errors: Dict[str, git_client.GitError] = {}
         self.calls: List[Tuple[str, Tuple[Any, ...]]] = []
 
@@ -303,6 +305,11 @@ class FakeGit:
         self._record("commit_file", root, relative_path, message)
         self.move_head(self.commit_sha)
         return self.commit_sha
+
+    def commit_files(self, root: str, relative_paths: Sequence[str], message: str) -> str:
+        self._record("commit_files", root, tuple(relative_paths), message)
+        self.move_head(self.version_sha)
+        return self.version_sha
 
 
 class PublishRunner:

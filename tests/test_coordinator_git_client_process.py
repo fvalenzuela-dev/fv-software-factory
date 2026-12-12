@@ -469,6 +469,22 @@ def test_commit_file_treats_a_path_with_pattern_characters_as_literal(repo):
     assert git(repo, "status", "--porcelain", "--untracked-files=no") == "M ab.md"
 
 
+def test_commit_files_commits_both_files_in_one_commit_and_leaves_other_changes_out(repo):
+    configure_identity(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "a.md").write_text("a\n", encoding="utf-8")
+    (repo / "CHANGELOG.md").write_text("c\n", encoding="utf-8")
+    (repo / "src" / "a.py").write_text("a = 3\n", encoding="utf-8")
+    head = git(repo, "rev-parse", "HEAD")
+
+    sha = git_client.commit_files(str(repo), ["docs/a.md", "CHANGELOG.md"], "chore(demo): versión 1.0.1")
+
+    assert sha == git(repo, "rev-parse", "HEAD")
+    assert git(repo, "rev-list", "--count", f"{head}..HEAD") == "1"
+    assert git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == ["CHANGELOG.md", "docs/a.md"]
+    assert git(repo, "status", "--porcelain", "--untracked-files=no") == "M src/a.py"
+
+
 # ---------------------------------------------------------------- push_branch (a local bare remote only)
 
 PUSH_BRANCH = "feature/x"

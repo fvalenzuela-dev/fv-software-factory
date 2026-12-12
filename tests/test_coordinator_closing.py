@@ -1,6 +1,7 @@
 """Unit tests for ``coordinator/closing.py``: what is published and how (no ``gh``, ``claude`` or network)."""
 
 import dataclasses
+import datetime
 import json
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import request
 import review_support
 import spending
 import summary
+import versioning
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUEST_FIXTURE = ROOT / "tests" / "fixtures" / "request_valid.json"
@@ -477,8 +479,16 @@ TRACKED = "docs/tareas/campo-telefono.md"
 LOCAL = ".harness/trabajos/campo-telefono/resumen.md"
 COMMIT_MESSAGE = "docs(campo-telefono-E1): resumen de la tarea"
 COMMIT_SHA = "d" * 40
+VERSION_SHA = "e" * 40
+PLUGIN_PATH = ".claude-plugin/plugin.json"
+CHANGELOG_PATH = "CHANGELOG.md"
+PLUGIN_TEXT = '{\n  "name": "fabrica",\n  "version": "0.16.0"\n}\n'
+CHANGELOG_TEXT = "# Changelog\n\n## [Sin publicar]\n\n### Agregado\n- Algo.\n\n## [0.16.0] - 2026-12-11\n"
+TODAY = "2026-12-12"
+NOT_BUMPED = "No se subió la versión: " + versioning.NO_VERSION_MESSAGE
+VERSION_MESSAGE = "chore(campo-telefono-E1): versión 0.17.0"
 FULL_JOURNAL = [
-    "phase", "commits", "changed_paths", "commit_file", "snapshot", "changed_paths", "merges", "push", "gh",
+    "phase", "commit_files", "commits", "changed_paths", "commit_file", "snapshot", "changed_paths", "merges", "push", "gh",
     "close", "totals",
 ]
 
@@ -502,8 +512,16 @@ def make_ending(result=board.RESULT_APPROVED, reason=None, detail=(), head=HEAD_
 class Scene:
     """A closing with its doubles: git, board, trace, runner and a real ``RunMeter``, all in one journal."""
 
-    def __init__(self, tmp_path, req=None, ending=None, publish=True, base_branch=BASE_BRANCH, digest=DIGEST, **runner):
+    def __init__(
+        self, tmp_path, req=None, ending=None, publish=True, base_branch=BASE_BRANCH, digest=DIGEST,
+        plugin_text=PLUGIN_TEXT, changelog_text=CHANGELOG_TEXT, **runner,
+    ):
         self.root = str(tmp_path)
+        if plugin_text is not None:
+            (tmp_path / PLUGIN_PATH).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / PLUGIN_PATH).write_text(plugin_text, encoding="utf-8")
+        if changelog_text is not None:
+            (tmp_path / CHANGELOG_PATH).write_text(changelog_text, encoding="utf-8")
         self.request = req or make_request()
         self.ending = ending or make_ending()
         self.journal = []
@@ -512,7 +530,7 @@ class Scene:
         self.trace = review_support.FakeTrace()
         self.runner = review_support.PublishRunner(journal=self.journal, **runner)
         self.meter = spending.RunMeter(self.request.limits, pricing.load_price_table(str(PRICES)))
-        watch(self.journal, self.git, "commits", "changed_paths", "commit_file", "snapshot", "merges")
+        watch(self.journal, self.git, "commits", "changed_paths", "commit_file", "commit_files", "snapshot", "merges")
         watch(self.journal, self.board, "close")
         watch(self.journal, self.trace, "phase", "totals")
         self.setup = closing.CloseSetup(
@@ -521,6 +539,7 @@ class Scene:
         )
         self.tools = closing.CloseTools(
             board=self.board, trace=self.trace, meter=self.meter, root=self.root, runner=self.runner, git=self.git,
+            today=lambda: TODAY,
         )
 
     def close(self):
@@ -541,7 +560,7 @@ def test_close_run_of_an_accepted_run_publishes_and_opens_the_pull_request(scene
     result = run.close()
 
     assert run.journal == FULL_JOURNAL
-    assert run.git.calls[0] == ("commits", (run.root, BASE_SHA))
+    assert ("commits", (run.root, BASE_SHA)) in run.git.calls
     assert ("commit_file", (run.root, TRACKED, COMMIT_MESSAGE)) in run.git.calls
     assert result.ending is run.ending
     assert result.branch == "feature/campo-telefono"
@@ -576,7 +595,8 @@ def test_close_run_traces_each_step_as_a_passed_gate(scene):
     run.close()
 
     assert run.gate_results() == [
-        ("summary_commit", True), ("publish_checks", True), ("push", True), ("pull_request", True),
+        ("version_bump", True), ("summary_commit", True), ("publish_checks", True), ("push", True),
+        ("pull_request", True),
     ]
     assert all(item["checked"] for item in run.trace.gates)
 
@@ -606,7 +626,7 @@ def test_close_run_of_a_not_accepted_run_publishes_the_branch_without_a_pull_req
 
     result = run.close()
 
-    assert run.journal == [name for name in FULL_JOURNAL if name != "gh"]
+    assert run.journal == [name for name in FULL_JOURNAL if name not in ("gh", "commit_files")]
     assert result.pushed is True
     assert result.pr_url is None
     assert result.problems == ()
@@ -635,7 +655,10 @@ def test_close_run_without_publication_only_commits_and_it_is_not_a_problem(scen
 
     closed = run.close()
 
-    assert run.journal == ["phase", "commits", "changed_paths", "commit_file", "close", "totals"]
+    expected = ["phase", "commits", "changed_paths", "commit_file", "close", "totals"]
+    if result == board.RESULT_APPROVED:
+        expected.insert(1, "commit_files")
+    assert run.journal == expected
     assert closed.pushed is False
     assert closed.pr_url is None
     assert closed.problems == ()
@@ -742,7 +765,7 @@ def test_close_run_keeps_the_local_copy_and_the_last_head_when_the_commit_fails(
     assert len(result.problems) == 1
     assert "sin identidad" in result.problems[0]
     assert SECRET not in result.problems[0]
-    assert run.gate_results()[0] == ("summary_commit", False)
+    assert ("summary_commit", False) in run.gate_results()
 
 
 def test_close_run_goes_on_when_a_link_stops_the_tracked_summary(scene, tmp_path):
@@ -762,7 +785,9 @@ def test_close_run_goes_on_when_a_link_stops_the_tracked_summary(scene, tmp_path
     assert result.pushed is True
     assert len(result.problems) == 1
     assert "docs/tareas/campo-telefono.md" in result.problems[0]
-    assert run.gate_results() == [("publish_checks", True), ("push", True), ("pull_request", True)]
+    assert run.gate_results() == [
+        ("version_bump", True), ("publish_checks", True), ("push", True), ("pull_request", True),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1192,3 +1217,168 @@ def test_run_step_lets_an_interruption_go_through(interruption):
 
     with pytest.raises(interruption):
         closing.run_step([], "the step", interrupt)
+
+
+# ---------------------------------------------------------------- close_run: version bump
+
+
+def test_close_run_commits_the_bumped_version_and_the_changelog_of_a_feature(scene):
+    run = scene()
+
+    result = run.close()
+
+    assert ("commit_files", (run.root, (PLUGIN_PATH, CHANGELOG_PATH), VERSION_MESSAGE)) in run.git.calls
+    assert '"version": "0.17.0"' in (Path(run.root) / PLUGIN_PATH).read_text(encoding="utf-8")
+    changelog = (Path(run.root) / CHANGELOG_PATH).read_text(encoding="utf-8")
+    assert "## [Sin publicar]\n\n## [0.17.0] - 2026-12-12\n\n### Agregado\n- Algo." in changelog
+    assert result.version_commit == VERSION_SHA
+    assert result.version == "0.17.0"
+    assert result.problems == ()
+
+
+def test_close_run_bumps_the_patch_for_a_fix(scene):
+    run = scene(req=make_request(kind="fix"))
+
+    run.close()
+
+    expected = (run.root, (PLUGIN_PATH, CHANGELOG_PATH), "chore(campo-telefono-E1): versión 0.16.1")
+    assert ("commit_files", expected) in run.git.calls
+
+
+def test_close_run_commits_the_version_before_reading_git_and_before_the_summary(scene):
+    run = scene()
+
+    run.close()
+
+    names = [call[0] for call in run.git.calls]
+    assert names.index("commit_files") < names.index("commits") < names.index("commit_file")
+
+
+def test_close_run_publishes_the_version_commit_when_there_is_no_summary_commit(scene):
+    run = scene()
+    run.git.errors["commit_file"] = git_client.GitError("sin identidad")
+
+    result = run.close()
+
+    assert result.summary_commit is None
+    assert result.version_commit == VERSION_SHA
+    assert result.pushed is True
+    assert len(result.problems) == 1
+
+
+@pytest.mark.parametrize(
+    "ending", [make_ending(NOT_ACCEPTED, board.REASON_THREE_REJECTIONS), make_ending(board.RESULT_STOPPED, "cortada desde fuera")],
+)
+def test_close_run_of_a_run_that_is_not_accepted_never_bumps_the_version(scene, ending):
+    run = scene(ending=ending)
+
+    result = run.close()
+
+    assert not [call for call in run.git.calls if call[0] == "commit_files"]
+    assert (Path(run.root) / PLUGIN_PATH).read_text(encoding="utf-8") == PLUGIN_TEXT
+    assert (Path(run.root) / CHANGELOG_PATH).read_text(encoding="utf-8") == CHANGELOG_TEXT
+    assert result.version_commit is None
+    assert "version_bump" not in [name for name, _ in run.gate_results()]
+
+
+def test_close_run_bumps_the_version_even_without_publication(scene):
+    run = scene(publish=False)
+
+    result = run.close()
+
+    assert result.version_commit == VERSION_SHA
+    assert result.pushed is False
+
+
+def test_close_run_without_a_recognizable_version_goes_on_and_says_so_in_the_summary(scene):
+    run = scene(plugin_text=None)
+
+    result = run.close()
+
+    assert not [call for call in run.git.calls if call[0] == "commit_files"]
+    assert result.version_commit is None
+    assert result.pr_url == PR_URL
+    assert result.problems == (NOT_BUMPED,)
+    assert ("version_bump", False) in run.gate_results()
+    text = (Path(run.root) / TRACKED).read_text(encoding="utf-8")
+    assert "## Problemas del cierre" in text
+    assert NOT_BUMPED in text
+
+
+def test_close_run_with_a_changelog_without_unreleased_does_not_touch_any_file(scene):
+    run = scene(changelog_text="# Changelog\n")
+
+    result = run.close()
+
+    assert (Path(run.root) / PLUGIN_PATH).read_text(encoding="utf-8") == PLUGIN_TEXT
+    assert result.version_commit is None
+    assert len(result.problems) == 1
+    assert versioning.CHANGELOG_PATH in result.problems[0]
+
+
+def test_close_run_keeps_the_result_when_the_version_commit_fails(scene):
+    run = scene()
+    run.git.errors["commit_files"] = git_client.GitError("sin identidad " + SECRET)
+
+    result = run.close()
+
+    assert result.version_commit is None
+    assert result.ending.result == board.RESULT_APPROVED
+    assert result.summary_commit == COMMIT_SHA
+    assert result.pr_url == PR_URL
+    assert len(result.problems) == 1
+    assert SECRET not in result.problems[0]
+    assert ("version_bump", False) in run.gate_results()
+
+
+def test_close_run_does_not_follow_a_link_in_place_of_a_manifest(scene, tmp_path):
+    outside = tmp_path.parent / (tmp_path.name + "-outside.json")
+    outside.write_text('{"version": "0.16.0"}', encoding="utf-8")
+    run = scene(plugin_text=None)
+    (tmp_path / PLUGIN_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / PLUGIN_PATH).symlink_to(outside)
+
+    result = run.close()
+
+    assert result.version_commit is None
+    assert outside.read_text(encoding="utf-8") == '{"version": "0.16.0"}'
+    assert result.problems[0] == NOT_BUMPED
+
+
+def test_close_run_ignores_a_manifest_bigger_than_the_limit(scene):
+    run = scene(plugin_text='{"version": "0.16.0", "x": "' + "a" * closing.MAX_VERSION_FILE_BYTES + '"}')
+
+    result = run.close()
+
+    assert result.version_commit is None
+    assert result.problems[0] == NOT_BUMPED
+
+
+def test_close_outcome_report_shows_the_version_when_it_was_bumped(scene):
+    assert "Versión: 0.17.0" in scene().close().report()
+
+
+def test_close_outcome_report_has_no_version_line_when_it_was_not_bumped(scene):
+    report = scene(plugin_text=None).close().report()
+
+    assert not [line for line in report if line.startswith("Versión")]
+
+
+def test_close_tools_default_clock_gives_a_iso_date():
+    tools = closing.CloseTools(board=None, trace=None, meter=None, root="/r")
+
+    assert datetime.date.fromisoformat(tools.today()) == datetime.date.today()
+
+
+def test_close_run_does_not_trust_a_manifest_inside_a_linked_folder(scene, tmp_path):
+    outside = tmp_path.parent / (tmp_path.name + "-folder")
+    outside.mkdir()
+    (outside / "plugin.json").write_text('{"version": "0.16.0"}', encoding="utf-8")
+    run = scene(plugin_text=None)
+    (tmp_path / ".claude-plugin").symlink_to(outside)
+
+    result = run.close()
+
+    assert result.version_commit is None
+    assert (outside / "plugin.json").read_text(encoding="utf-8") == '{"version": "0.16.0"}'
+    assert result.problems[0] == NOT_BUMPED

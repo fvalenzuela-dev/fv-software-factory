@@ -27,6 +27,11 @@ MAIN = "main"
 BRANCH = "feature/campo-telefono"
 TRACKED = "docs/tareas/campo-telefono.md"
 PR_URL = "https://github.com/owner/repo/pull/12"
+PLUGIN = ".claude-plugin/plugin.json"
+CHANGELOG = "CHANGELOG.md"
+PLUGIN_TEXT = '{\n  "name": "fabrica",\n  "version": "0.16.0"\n}\n'
+CHANGELOG_TEXT = "# Changelog\n\n## [Sin publicar]\n\n### Agregado\n- Algo.\n\n## [0.16.0] - 2026-12-11\n"
+SCOPE = "campo-telefono-E1"
 
 
 def git(root, *args):
@@ -71,7 +76,10 @@ class World:
         git(self.root, "config", "user.email", "tester@example.com")
         git(self.root, "config", "commit.gpgsign", "false")
         git(self.root, "remote", "add", "origin", self.bare.as_uri())
-        self.base_sha = write_and_commit(self.root, "chore: base", {"base.txt": "base\n"})
+        self.base_sha = write_and_commit(
+            self.root, "chore: base",
+            {"base.txt": "base\n", PLUGIN: PLUGIN_TEXT, CHANGELOG: CHANGELOG_TEXT},
+        )
         git(self.root, "push", "-q", "origin", MAIN)
         git(self.root, "switch", "-q", "-c", BRANCH)
         self.head = write_and_commit(self.root, "feat: work", {"src/a.py": "a = 1\n"})
@@ -89,6 +97,7 @@ class World:
         )
         tools = closing.CloseTools(
             board=self.board, trace=self.trace, meter=self.meter, root=str(self.root), runner=self.gh,
+            today=lambda: "2026-12-12",
         )
         return closing.close_run(setup, ending, tools)
 
@@ -117,6 +126,9 @@ def test_an_accepted_run_publishes_only_its_branch_with_the_summary_and_opens_th
     refs = world.remote_refs()
     assert refs == {"refs/heads/" + MAIN: main_before, "refs/heads/" + BRANCH: local_head}
     assert git(world.bare, "show", "--name-only", "--format=", BRANCH) == TRACKED
+    assert git(world.bare, "log", "--format=%s", f"{world.head}..{BRANCH}").splitlines() == [
+        f"docs({SCOPE}): resumen de la tarea", f"chore({SCOPE}): versión 0.17.0",
+    ]
     assert git(world.bare, "tag") == ""
     assert result.pushed is True
     assert result.pr_url == PR_URL
@@ -162,3 +174,19 @@ def test_a_remote_changed_after_the_photo_is_not_pushed_to(world):
     assert closing.CONFIG_CHANGED_MESSAGE in result.problems[0]
     assert result.ending.result == board.RESULT_APPROVED
     assert world.board.named("close") == [{"job_id": "campo-telefono", "result": board.RESULT_APPROVED}]
+
+
+def test_an_accepted_feature_leaves_the_version_commit_before_the_summary_and_publishes_it(world):
+    result = world.close(world.ending())
+
+    version_commit = git(world.root, "rev-parse", "HEAD~1")
+    assert result.version_commit == version_commit
+    assert git(world.root, "log", "-1", "--format=%s", version_commit) == f"chore({SCOPE}): versión 0.17.0"
+    assert sorted(git(world.root, "show", "--name-only", "--format=", version_commit).splitlines()) == [
+        PLUGIN, CHANGELOG,
+    ]
+    assert '"version": "0.17.0"' in git(world.root, "show", f"{BRANCH}:{PLUGIN}")
+    assert "## [0.17.0] - 2026-12-12" in git(world.bare, "show", f"{BRANCH}:{CHANGELOG}")
+    assert git(world.root, "status", "--porcelain", "--untracked-files=no") == ""
+    assert result.pushed is True
+    assert result.problems == ()
