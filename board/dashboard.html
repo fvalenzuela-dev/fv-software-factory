@@ -45,6 +45,7 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 #traces-status { display: block; margin: 8px 16px 0; color: var(--muted); font-size: 0.85rem; }
 #traces-notify { margin: 8px 16px 0; }
 #runs-cards { display: flex; gap: 10px; padding: 16px; overflow-x: auto; align-items: stretch; }
+#runs-cards[hidden] { display: none; }
 .run-card { flex: 0 0 280px; display: block; margin: 0; padding: 10px; text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
 .run-card:hover { border-color: var(--accent); }
 .run-card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
