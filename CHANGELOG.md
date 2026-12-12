@@ -4,6 +4,9 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Corregido
+- Pruebas (`prueba-stop-sin-ps`): `process_is_gone` de `tests/test_coordinator_stop_process.py` lee el estado del proceso desde `/proc/<pid>/stat` y usa `ps` solo donde no hay `/proc`; dentro de la imagen `fabrica-sandbox`, que no trae `procps`, fallaba con `FileNotFoundError: 'ps'`.
+
 ## [0.15.1] - 2026-12-11
 
 ### Corregido
