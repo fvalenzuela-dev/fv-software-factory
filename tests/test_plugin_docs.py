@@ -111,6 +111,10 @@ STAGE_EXECUTION_TITLE = "## Una etapa por corrida"
 CHANGELOG_UNRELEASED_TITLE = "## [Sin publicar]"
 CHANGELOG_SECTION_PATTERN = re.compile(r"^## ", re.MULTILINE)
 CHANGELOG_SUBSECTION_TITLES = ["### Agregado", "### Cambiado"]
+CHANGELOG_SUBSECTION_PREFIX = "### "
+# Version 0.15.0 is the release that removed agents; its section keeps the full subsection set.
+REMOVED_AGENTS_RELEASE = "0.15.0"
+REMOVED_AGENTS_RELEASE_TITLE = f"## [{REMOVED_AGENTS_RELEASE}]"
 CHANGELOG_SAMPLE_BODY = "\n### Agregado\n- algo\n\n"
 CHANGELOG_SAMPLE_OLD = "## [0.1.0] - 2026-01-01\n### Agregado\n- viejo\n"
 DOC_FILES = ["AGENTS.md", "README.md"]
@@ -488,13 +492,24 @@ def test_current_changelog_section_falls_back_to_the_manifest_version_when_unrel
     assert "- viejo" not in section
 
 
-@pytest.mark.parametrize("title", CHANGELOG_SUBSECTION_TITLES)
-def test_current_changelog_has_each_subsection_once(title):
-    assert current_changelog().splitlines().count(title) == 1
+def removed_agents_release_changelog() -> str:
+    """Return the CHANGELOG.md section of the release that removed agents."""
+    return changelog_section(read_repo_file(CHANGELOG_FILE), REMOVED_AGENTS_RELEASE_TITLE)
 
 
-def test_current_changelog_has_a_removed_subsection_with_the_removed_agents():
+def test_current_changelog_has_at_least_one_subsection():
     section = current_changelog()
+
+    assert any(line.startswith(CHANGELOG_SUBSECTION_PREFIX) for line in section.splitlines())
+
+
+@pytest.mark.parametrize("title", CHANGELOG_SUBSECTION_TITLES)
+def test_removed_agents_release_changelog_has_each_subsection_once(title):
+    assert removed_agents_release_changelog().splitlines().count(title) == 1
+
+
+def test_removed_agents_release_changelog_has_a_removed_subsection_with_the_removed_agents():
+    section = removed_agents_release_changelog()
 
     assert section.splitlines().count("### Eliminado") == 1
     assert "architect-howard" in changelog_section(section, "### Eliminado")
