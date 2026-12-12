@@ -566,6 +566,27 @@ def test_agent_start_records_the_session_agent_stage_and_iteration(root, trace):
     assert event["detail"]["session_id"] == SESSION
 
 
+def test_agent_start_with_a_model_records_it_in_the_detail(root, trace):
+    trace.agent_start("fabrica:implementer", SESSION, model="opus")
+
+    event = only_event(root, board.TRACE_KIND_AGENT_START)
+    assert event["detail"] == {"agent": "fabrica:implementer", "session_id": SESSION, "model": "opus"}
+
+
+def test_agent_start_without_a_model_keeps_the_detail_it_had(root, trace):
+    trace.agent_start("fabrica:implementer", SESSION)
+
+    event = only_event(root, board.TRACE_KIND_AGENT_START)
+    assert event["detail"] == {"agent": "fabrica:implementer", "session_id": SESSION}
+
+
+def test_agent_start_ignores_a_model_that_is_not_text(root, trace):
+    trace.agent_start("fabrica:implementer", SESSION, model=5)
+
+    event = only_event(root, board.TRACE_KIND_AGENT_START)
+    assert "model" not in event["detail"]
+
+
 def test_agent_start_masks_secrets_in_the_detail(root, trace):
     secret = "ghp_" + "a" * 36
 

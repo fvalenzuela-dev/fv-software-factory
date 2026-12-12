@@ -986,3 +986,88 @@ def test_agent_row_keeps_only_figures_and_the_model_never_transcript_text(root, 
     assert stored["context_tokens"] == 1 + 100 + 1000
     assert stored["model"] == "claude-opus-5-5"
     assert leaked not in repr(sorted(stored.items()))
+
+
+def event_count(root):
+    return rows(root, "SELECT COUNT(*) AS total FROM events")[0]["total"]
+
+
+def fire_post_tool(root, transcript, event=EVENT_POST, **fields):
+    return fire(root, event, tool_name="Bash", tool_use_id="t1", tool_response={"stdout": "x"}, transcript_path=str(transcript), **fields)
+
+
+def test_post_tool_use_of_the_main_agent_updates_the_context_and_the_tokens_without_events(root, tmp_path):
+    fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"})
+    transcript = append_transcript(tmp_path / "main.jsonl", [assistant("m1", usage(1, 10, 100, 1000), ["t1"])])
+    before = event_count(root)
+
+    code = fire_post_tool(root, transcript)
+
+    main = agent(root, MAIN_AGENT)
+    assert code == SUCCESS_EXIT_CODE
+    assert (main["input_tokens"], main["output_tokens"], main["context_tokens"]) == (1, 10, 1101)
+    assert event_count(root) == before
+    assert tool_call(root, "t1")["status"] == "ok"
+
+
+def test_post_tool_use_failure_of_the_main_agent_also_reads_the_transcript(root, tmp_path):
+    fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"})
+    transcript = append_transcript(tmp_path / "main.jsonl", [assistant("m1", usage(1, 10, 100, 1000), ["t1"])])
+
+    fire(root, EVENT_FAILURE, tool_name="Bash", tool_use_id="t1", error="boom", transcript_path=transcript)
+
+    assert agent(root, MAIN_AGENT)["context_tokens"] == 1101
+    assert tool_call(root, "t1")["status"] == "error"
+
+
+def test_reading_again_at_stop_and_session_end_does_not_duplicate_tokens_or_events(root, tmp_path):
+    fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"})
+    transcript = append_transcript(tmp_path / "main.jsonl", [assistant("m1", usage(1, 10, 100, 1000), ["t1"])])
+    fire_post_tool(root, transcript)
+    after_post = agent(root, MAIN_AGENT)
+    before = event_count(root)
+
+    fire(root, EVENT_STOP, transcript_path=transcript)
+    fire(root, EVENT_SESSION_END, transcript_path=transcript, reason="other")
+
+    after = agent(root, MAIN_AGENT)
+    assert {key: after[key] for key in TOKEN_COLUMNS} == {key: after_post[key] for key in TOKEN_COLUMNS}
+    assert event_count(root) == before + 2
+
+
+TOKEN_COLUMNS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "context_tokens", "tool_uses")
+
+
+def test_post_tool_use_of_a_subagent_does_not_add_tokens_to_the_main_agent(root, tmp_path):
+    fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"}, agent_id="a1")
+    transcript = append_transcript(tmp_path / "main.jsonl", [assistant("m1", usage(1, 10, 100, 1000), ["t1"])])
+
+    fire_post_tool(root, transcript, agent_id="a1")
+
+    main = agent(root, MAIN_AGENT)
+    assert (main["input_tokens"] or 0, main["context_tokens"]) == (0, None)
+    assert tool_call(root, "t1")["status"] == "ok"
+
+
+@pytest.mark.parametrize("missing", ["absent", "directory"])
+def test_post_tool_use_with_an_unreadable_transcript_still_closes_the_call_and_exits_zero(root, tmp_path, missing):
+    fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"})
+    path = tmp_path / "nothing.jsonl"
+    if missing == "directory":
+        path.mkdir()
+
+    code = fire_post_tool(root, path)
+
+    assert code == SUCCESS_EXIT_CODE
+    assert tool_call(root, "t1")["status"] == "ok"
+
+
+def test_the_model_of_the_transcript_is_stored_in_the_main_agent(root, tmp_path):
+    fire(root, EVENT_PRE, tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"})
+    entry = assistant("m1", usage(1, 10, 100, 1000), ["t1"])
+    entry["message"]["model"] = "claude-sonnet-5"
+    transcript = append_transcript(tmp_path / "main.jsonl", [entry])
+
+    fire_post_tool(root, transcript)
+
+    assert agent(root, MAIN_AGENT)["model"] == "claude-sonnet-5"

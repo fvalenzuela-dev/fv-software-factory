@@ -575,7 +575,7 @@ def test_a_round_box_takes_the_color_of_its_agent_and_has_no_accent_nor_separate
     for retired in ("round-accent", "ACCENT_HEIGHT", "ROUND_LINE_DURATION", "round-duration"):
         assert retired not in body, retired
         assert retired not in text, retired
-    assert body.count("fitText(") >= 2
+    assert "captionParts(" in body
 
 
 def test_the_round_title_line_has_state_and_phase_on_the_left_and_the_clock_with_the_duration_on_the_right():
@@ -1161,7 +1161,8 @@ def test_paint_detail_shows_the_chosen_step_with_its_gates():
     assert "state.stepId" in function_body(read_traces(), "selectedStep")
     assert "buildStepDetail(" in body
     detail = function_body(read_traces(), "buildStepDetail")
-    assert "KIND_GATE" in detail
+    assert "KIND_GATE" in function_body(read_traces(), "gatesOfStep")
+    assert "gatesOfStep(" in detail
     assert "buildGateList(" in detail
 
 
@@ -1483,3 +1484,219 @@ def test_agent_color_class_names_the_class_of_each_agent_type(agent):
     result = run_pure(f"agentColorClass({json.dumps(agent)})", AGENT_CLASS_CONSTANTS, ("agentColorClass",))
 
     assert result == f"agent-{agent}"
+
+
+BOX_CONSTANTS = ("LABEL_WIDTH", "CHART_WIDTH", "CHART_PADDING")
+CAPTION_CONSTANTS = ("ROUND_CHAR_WIDTH", "ELLIPSIS", "ROUND_TEXT_X", "CAPTION_SEPARATOR_WIDTH", "CAPTION_MIN_CUT")
+GROUP_CONSTANTS = (
+    "STEP_ID_PREFIX", "GROUP_ID_PREFIX", "GROUP_ID_SEPARATOR", "GROUP_MIN_STEPS", "GAP_MIN_MS", "STEP_GROUP_MIN_WIDTH",
+    "STEP_RESULT_FAILED", "STEP_RESULT_OK",
+)
+GROUP_FUNCTIONS = ("stepIndexOf", "makeStepGroup", "isShortStep")
+PX_PER_MS = 0.05
+SHORT_MS = 20
+LONG_MS = 20000
+
+
+def box_rect(start: int, end: int, scale_start: int = 0, per_ms: float = 0.005) -> dict:
+    scale = json.dumps({"start": scale_start, "perMs": per_ms})
+    return run_pure(f"boxRect({start}, {end}, {scale})", BOX_CONSTANTS, ("boxRect",))
+
+
+def chart_constant(name: str) -> float:
+    return run_pure(name, BOX_CONSTANTS, ("boxRect",))
+
+
+@needs_node
+def test_a_box_starts_at_its_real_start_and_is_as_wide_as_its_real_duration_without_a_minimum():
+    rect = box_rect(10000, 11000)
+
+    assert rect["x"] == chart_constant("LABEL_WIDTH") + 10000 * 0.005
+    assert rect["width"] == 5
+
+
+@needs_node
+def test_a_box_near_the_right_edge_keeps_its_start_and_clips_its_width_to_the_edge():
+    right = chart_constant("CHART_WIDTH") - chart_constant("CHART_PADDING")
+    start = int((right - 3 - chart_constant("LABEL_WIDTH")) / 0.005)
+
+    rect = box_rect(start, start + 100000)
+
+    assert rect["x"] == chart_constant("LABEL_WIDTH") + start * 0.005
+    assert rect["width"] == pytest.approx(3)
+
+
+@needs_node
+def test_a_box_that_ends_before_it_starts_has_no_width_instead_of_a_negative_one():
+    assert box_rect(5000, 4000)["width"] == 0
+
+
+def test_no_box_position_uses_a_minimum_width_or_moves_left_of_its_start():
+    text = read_traces()
+
+    assert "ROUND_MIN_WIDTH" not in text
+    assert "STEP_MIN_WIDTH" not in text
+    assert "codeRowRect" not in text
+    for name in ("buildRoundBox", "buildStepBox", "buildGapBox"):
+        assert "boxRect(" in function_body(text, name), name
+    assert "Math.min(x0" not in function_body(text, "buildRoundBox")
+
+
+def caption(width_chars: float, **parts) -> dict:
+    parts = {"icon": "✓", "title": "Implementar", "clock": "🕒 5 s", "description": "Escribe el código mínimo", **parts}
+    width = (width_chars + 0.01) * char_width() + 2 * run_pure("ROUND_TEXT_X", CAPTION_CONSTANTS, ("fitText",))
+    return run_pure(f"captionParts({width}, {json.dumps(parts)})", CAPTION_CONSTANTS, ("fitText", "captionParts"))
+
+
+EMPTY_PARTS = {"icon": "", "title": "", "clock": "", "description": ""}
+
+
+@needs_node
+def test_caption_parts_shows_only_the_icon_when_only_the_icon_fits():
+    assert caption(2) == {**EMPTY_PARTS, "icon": "✓"}
+
+
+@needs_node
+def test_caption_parts_shows_icon_and_title_but_no_clock_or_description_when_the_clock_does_not_fit():
+    assert caption(13) == {**EMPTY_PARTS, "icon": "✓", "title": "Implementar"}
+
+
+@needs_node
+def test_caption_parts_shows_everything_in_order_inside_the_width_when_the_box_is_wide():
+    parts = caption(200)
+
+    assert parts == {"icon": "✓", "title": "Implementar", "clock": "🕒 5 s", "description": "Escribe el código mínimo"}
+
+
+@needs_node
+def test_caption_parts_never_shows_the_clock_or_the_description_without_the_title():
+    for chars in range(0, 60):
+        parts = caption(chars)
+        if parts["title"] == "":
+            assert parts["clock"] == "" and parts["description"] == "", chars
+        if parts["clock"] == "":
+            assert parts["description"] == "", chars
+
+
+@needs_node
+def test_caption_parts_never_exceeds_the_available_width():
+    for chars in range(0, 60):
+        parts = caption(chars)
+        shown = [text for text in parts.values() if text != ""]
+        assert len(" ".join(shown)) <= chars, chars
+
+
+@needs_node
+def test_caption_parts_without_an_icon_starts_with_the_title():
+    assert caption(20, icon="")["title"] == "Implementar"
+
+
+def short_box(index: int, start: int, ms: int = SHORT_MS, result: str = "ok", running: bool = False) -> dict:
+    return {"id": f"step-{index}", "name": f"s{index}", "result": result, "mark": False, "start": start, "end": start + ms, "running": running}
+
+
+def group_steps(items: list[dict]) -> list[dict]:
+    scale = json.dumps({"start": 0, "perMs": PX_PER_MS})
+    return run_pure(f"groupShortSteps({json.dumps(items)}, {scale})", GROUP_CONSTANTS, ("groupShortSteps",) + GROUP_FUNCTIONS)
+
+
+@needs_node
+def test_four_consecutive_short_ok_steps_become_one_ok_group_of_four():
+    items = [short_box(index, index * 100) for index in range(4)]
+
+    found = group_steps(items)
+
+    assert len(found) == 1
+    assert (found[0]["group"], found[0]["count"], found[0]["result"]) == (True, 4, "ok")
+    assert (found[0]["start"], found[0]["end"]) == (0, 320)
+    assert found[0]["id"] == "group-0-3"
+
+
+@needs_node
+def test_a_group_with_a_failed_step_fails():
+    items = [short_box(0, 0), short_box(1, 100, result="failed"), short_box(2, 200)]
+
+    found = group_steps(items)
+
+    assert [(item["group"], item["count"], item["result"]) for item in found] == [(True, 3, "failed")]
+
+
+@needs_node
+def test_a_short_step_between_two_long_ones_is_not_grouped():
+    items = [short_box(0, 0, LONG_MS), short_box(1, LONG_MS, SHORT_MS), short_box(2, LONG_MS + 100, LONG_MS)]
+
+    found = group_steps(items)
+
+    assert [item["id"] for item in found] == ["step-0", "step-1", "step-2"]
+    assert not any(item.get("group") for item in found)
+
+
+@needs_node
+def test_a_running_short_step_is_never_grouped_and_keeps_its_own_box():
+    items = [short_box(0, 0), short_box(1, 100), short_box(2, 200, running=True)]
+
+    found = group_steps(items)
+
+    assert [(item.get("group", False), item["id"]) for item in found] == [(True, "group-0-1"), (False, "step-2")]
+
+
+@needs_node
+def test_marks_are_not_grouped():
+    mark = {"id": "step-1", "name": "m", "result": "ok", "mark": True, "start": 100, "end": 100}
+
+    found = group_steps([short_box(0, 0), mark, short_box(2, 200)])
+
+    assert [item["id"] for item in found] == ["step-0", "step-1", "step-2"]
+
+
+def find_step(items: list[dict], step_id: str):
+    return run_pure(f"findStepBox({json.dumps(items)}, {json.dumps(step_id)})", GROUP_CONSTANTS, ("findStepBox",) + GROUP_FUNCTIONS)
+
+
+@needs_node
+def test_the_group_id_resolves_to_a_group_that_lists_each_of_its_steps():
+    items = [short_box(0, 0), short_box(1, 100, result="failed"), short_box(2, 200), short_box(3, LONG_MS, LONG_MS)]
+
+    found = find_step(items, "group-0-2")
+
+    assert (found["group"], found["count"], found["result"]) == (True, 3, "failed")
+    assert [member["id"] for member in found["steps"]] == ["step-0", "step-1", "step-2"]
+
+
+@needs_node
+def test_an_id_that_no_longer_exists_resolves_to_nothing_and_a_step_id_to_its_step():
+    items = [short_box(0, 0), short_box(1, 100)]
+
+    assert find_step(items, "group-5-9") is None
+    assert find_step(items, "step-1")["id"] == "step-1"
+    assert find_step(items, "nope") is None
+
+
+@needs_node
+def test_a_step_that_started_and_has_not_ended_is_a_running_box_that_grows_until_now():
+    found = boxes([{"step": "tdd", "started_at": at(3), "ended_at": None, "duration_seconds": None, "result": None, "detail": None}])
+
+    assert (found[0]["mark"], found[0]["running"]) == (False, True)
+    assert found[0]["start"] == epoch(at(3))
+    assert found[0]["end"] > found[0]["start"]
+
+
+def test_the_code_row_groups_short_steps_and_the_detail_of_a_group_lists_its_steps():
+    text = read_traces()
+
+    assert "groupShortSteps(" in function_body(text, "buildCodeRow")
+    assert "findStepBox(" in function_body(text, "selectedStep")
+    detail = function_body(text, "buildGroupDetail")
+    assert "buildGroupDetail(" in function_body(text, "buildStepDetail")
+    assert "group.steps" in detail
+    assert "TEXT_GROUP_STEP_LINE" in detail
+    assert re.search(r'^const TEXT_GROUP_NAME = "Compuertas \(\{count\}\)";$', text, re.MULTILINE)
+
+
+def test_gap_boxes_start_at_their_real_start_and_the_gap_does_not_cover_the_previous_step():
+    text = read_traces()
+
+    assert "boxRect(gap.start, gap.end, scale)" in function_body(text, "buildGapBox")
+    assert "captionParts(" in function_body(text, "buildBoxCaption")
+    assert "buildBoxCaption(" in function_body(text, "buildGapBox")
+    assert "buildBoxCaption(" in function_body(text, "buildStepBox")

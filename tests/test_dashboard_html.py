@@ -309,3 +309,11 @@ def test_the_context_fill_and_the_agent_icon_take_the_color_of_the_agent():
     assert "var(--accent)" not in rule_body(text, ".context-fill")
     assert "fill: currentColor" in rule_body(text, ".context-fill")
     assert "fill: currentColor" in rule_body(text, ".agent-icon")
+
+
+def test_the_grouped_step_box_and_the_group_detail_have_their_own_styles():
+    text = read_dashboard()
+
+    assert ".step-group" in text
+    assert re.search(r"\.step-group \.step-frame\s*\{[^}]*stroke-dasharray", text) is not None
+    assert ".group-step-list" in text
