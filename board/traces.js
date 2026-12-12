@@ -166,6 +166,7 @@ const TEXT_END_COMMAND = "Copia rescatada: {command}";
 const TEXT_RUN_ID_PLACEHOLDER = "<run_id>";
 const TEXT_NO_TRACES = "Todavía no hay trazas guardadas. Se registran cuando el proyecto tiene la carpeta .harness y los hooks del harness están activos.";
 const TEXT_RENDER_FAILED = "No se pudo dibujar la cascada con los datos recibidos; se sigue consultando.";
+const TEXT_PREPARING = "Preparando la corrida…";
 const TEXT_NO_JOBS = "Todavía no hay trabajos con trazas.";
 const TEXT_PICK_JOB = "Elija una corrida de las tarjetas para ver su cascada.";
 const TEXT_PICK_BLOCK = "Pulse una fase o un agente de la cascada para ver su detalle.";
@@ -388,11 +389,17 @@ function setupNotifyButton() {
   repaint();
 }
 
-/** Shows the "no trace database" notice when the API says there are no traces. */
+/**
+ * Shows the notice for a list without usable jobs: "preparing" (with an activity indicator) in the
+ * live viewer of a run, where the database or the job is about to appear, and the "no trace
+ * database" warning elsewhere. Returns true when there is nothing to draw.
+ */
 function showTracesNotice(payload) {
   const missing = payload.traces === false;
-  setNotice(missing ? TEXT_NO_TRACES : "");
-  return missing;
+  const preparing = payload.live === true && (missing || payload.jobs.length === 0);
+  setNotice(preparing ? TEXT_PREPARING : (missing ? TEXT_NO_TRACES : ""));
+  tracesElements.notice.classList.toggle("busy", preparing);
+  return missing || preparing;
 }
 
 /** Builds the label of a lane: the Spanish name of its agent type. */

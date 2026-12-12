@@ -86,6 +86,8 @@ DEFAULT_CONTENT_TYPE = "application/octet-stream"
 SECURITY_HEADERS = (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"))
 
 API_SEGMENT = "api"
+API_JOBS_SEGMENT = "jobs"
+LIVE_KEY = "live"
 PAGE_FILE = "dashboard.html"
 WEB_FILES = frozenset(("traces.js", "stats.js"))
 BOARD_FILE = "board.json"
@@ -409,6 +411,8 @@ class TraceRequestHandler(BaseHTTPRequestHandler):
     def _serve_api(self, segments: Segments, query: str) -> None:
         try:
             status, payload = api_response(self.server.db_path, segments, query)
+            if self.server.live and segments == [API_JOBS_SEGMENT]:
+                payload[LIVE_KEY] = True
             body = encode_json(payload)
         except Exception:
             status = STATUS_SERVER_ERROR
@@ -466,6 +470,7 @@ def create_server(
     server.db_path = db_path
     server.harness_dir = None if traces is not None else os.path.join(root, traces_store.HARNESS_DIR_NAME)
     server.web_dir = web_dir or BOARD_DIR
+    server.live = bind == BIND_ALL
     return server
 
 
