@@ -1105,16 +1105,17 @@ def test_the_cascade_draws_the_code_row_before_the_agent_rows_without_a_conditio
 
 def test_the_code_row_draws_each_step_with_scale_result_duration_and_click():
     text = read_traces()
-    body = function_body(text, "buildCodeRow")
+    row = function_body(text, "buildCodeRow")
+    box = function_body(text, "buildStepBox")
 
-    assert body != ""
-    assert "stepBoxes(" in body
-    assert "scale" in body
-    assert "TEXT_ROUND_OK" in body and "TEXT_ROUND_FAILED" in body
-    assert "formatDuration(" in body
-    assert "makeClickable(" in body
-    assert "textContent" in body
-    assert "step-mark" in body
+    assert "stepBoxes(" in row
+    assert "buildStepBox(" in row
+    assert "scale" in box
+    assert "TEXT_ROUND_OK" in box and "TEXT_ROUND_FAILED" in box
+    assert "formatDuration(" in box
+    assert "makeClickable(" in box
+    assert "textContent" in box
+    assert "step-mark" in box
 
 
 def test_step_boxes_turn_steps_without_valid_times_and_old_gates_into_marks():
@@ -1128,15 +1129,16 @@ def test_step_boxes_turn_steps_without_valid_times_and_old_gates_into_marks():
 
 def test_gaps_without_agents_or_steps_are_python_other_and_the_last_one_runs():
     text = read_traces()
-    gaps = function_body(text, "uncoveredGaps")
     row = function_body(text, "buildCodeRow")
+    gap = function_body(text, "buildGapBox")
 
-    assert gaps != ""
-    assert "roundsOf(" in row
-    assert "step-other" in row
-    assert "TEXT_CODE_OTHER" in row
+    assert function_body(text, "uncoveredGaps") != ""
+    assert "roundsOf(" in function_body(text, "agentIntervals")
+    assert "agentIntervals(" in row and "uncoveredGaps(" in row
     assert "STATUS_RUNNING" in row
-    assert "step-running" in row
+    assert "step-other" in gap
+    assert "TEXT_CODE_OTHER" in gap
+    assert "step-running" in gap
     assert re.search(r'const TEXT_CODE_OTHER = "Python \(otro\)"', text)
 
 
@@ -1156,7 +1158,8 @@ def test_time_split_is_total_minus_agents_and_the_summary_shows_both():
 def test_paint_detail_shows_the_chosen_step_with_its_gates():
     body = function_body(read_traces(), "paintDetail")
 
-    assert "state.stepId" in body
+    assert "selectedStep(" in body
+    assert "state.stepId" in function_body(read_traces(), "selectedStep")
     assert "buildStepDetail(" in body
     detail = function_body(read_traces(), "buildStepDetail")
     assert "KIND_GATE" in detail
