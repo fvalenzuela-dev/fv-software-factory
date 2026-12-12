@@ -17,12 +17,14 @@ import launch
 import rescue
 from launch_support import (
     BRANCH,
+    GITHUB_ALIAS_VALUE,
     CONTAINER,
     RUN_ID,
     FakeGit,
     LaunchRunner,
     assert_in_order,
     git_in,
+    github_alias_environ,
     is_bundle_cp,
     is_bundle_create,
     is_bundle_verify,
@@ -121,7 +123,7 @@ def test_publish_without_gh_token_exits_two_before_docker_and_creates_no_folder(
     assert code == 2
     assert runner.calls == []
     assert not (project / ".harness").exists()
-    assert launch.MISSING_TOKEN_MESSAGE.format(name=GITHUB_TOKEN) in capsys.readouterr().err
+    assert launch.missing_token_message(GITHUB_TOKEN) in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("empty", [""])
@@ -646,3 +648,76 @@ def test_the_notice_of_a_pushed_branch_without_pull_request_does_not_ask_for_a_m
     assert launch.NOT_PUBLISHED_LINE not in output
     assert launch.PUSH_HINT_LINE.format(branch=BRANCH) not in output
     assert "error: gh falló" in output
+
+
+# ---------------------------------------------------------------- the GitHub token alias
+
+
+def test_check_publish_with_only_the_github_alias_exits_0_and_never_prints_its_value(tmp_path, project, capsys):
+    runner = PublishLaunchRunner()
+
+    code = publish_main(tmp_path, project, runner, environ=github_alias_environ(), extra=["--check"])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert GITHUB_ALIAS_VALUE not in captured.out + captured.err
+    assert runner.calls == []
+
+
+def test_check_publish_without_any_github_token_exits_two_naming_both_and_never_touches_docker(
+    tmp_path, project, capsys
+):
+    runner = PublishLaunchRunner()
+    environ = {key: value for key, value in ENVIRON.items() if key != GITHUB_TOKEN}
+
+    code = publish_main(tmp_path, project, runner, environ=environ, extra=["--check"])
+
+    err = capsys.readouterr().err
+    assert code == 2
+    assert launch.missing_token_message(GITHUB_TOKEN) in err
+    assert experiments.GITHUB_TOKEN_ALIAS_NAME in err
+    assert runner.calls == []
+
+
+def test_a_publication_with_only_the_github_alias_forwards_gh_token_by_name_and_never_the_alias(
+    tmp_path, project, capsys
+):
+    runner = PublishLaunchRunner()
+
+    code = publish_main(tmp_path, project, runner, environ=github_alias_environ())
+
+    publication = runner.matching(is_publish_script)[0]
+    assert code == 0
+    assert publication.forwarded == [GITHUB_TOKEN]
+    assert publication.env[GITHUB_TOKEN] == GITHUB_ALIAS_VALUE
+    for call in runner.calls:
+        joined = " ".join(call.args)
+        assert GITHUB_ALIAS_VALUE not in joined
+        assert experiments.GITHUB_TOKEN_ALIAS_NAME not in joined
+        assert experiments.GITHUB_TOKEN_ALIAS_NAME not in call.env
+        if call is not publication:
+            assert GITHUB_TOKEN not in call.env and GITHUB_TOKEN not in call.forwarded
+    captured = capsys.readouterr()
+    stored = (run_folder(project) / "resultado.json").read_text(encoding="utf-8")
+    for text in (stored, captured.out, captured.err):
+        assert GITHUB_ALIAS_VALUE not in text
+
+
+def test_with_gh_token_and_its_alias_the_publication_uses_the_standard_value(tmp_path, project):
+    runner = PublishLaunchRunner()
+
+    publish_main(tmp_path, project, runner, environ=github_alias_environ(standard=GITHUB_VALUE))
+
+    publication = runner.matching(is_publish_script)[0]
+    assert publication.env[GITHUB_TOKEN] == GITHUB_VALUE
+    assert all(experiments.GITHUB_TOKEN_ALIAS_NAME not in call.env for call in runner.calls)
+
+
+def test_without_publish_the_missing_github_token_is_not_mentioned(tmp_path, project, capsys):
+    runner = PublishLaunchRunner()
+    environ = {key: value for key, value in ENVIRON.items() if key != GITHUB_TOKEN}
+
+    code = launch_main(tmp_path, project, runner, environ=environ)
+
+    assert code == 0
+    assert experiments.GITHUB_TOKEN_ALIAS_NAME not in capsys.readouterr().err

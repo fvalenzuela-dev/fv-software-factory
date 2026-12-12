@@ -1,0 +1,16 @@
+{
+  "name": "fabrica-marketplace",
+  "owner": {
+    "name": "Fernando Valenzuela"
+  },
+  "metadata": {
+    "description": "Marketplace de la fábrica de software sin persona en el ciclo."
+  },
+  "plugins": [
+    {
+      "name": "fabrica",
+      "source": "./",
+      "description": "Fábrica de software: sub-agentes, coordinador, reglas de código y pruebas, lanzador en contenedor y hooks de seguridad."
+    }
+  ]
+}

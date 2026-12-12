@@ -50,6 +50,7 @@ OTHER_REQUEST_SLUG = "otro-pedido"
 SPAWN_PID = 4242
 LAUNCHER_START = "start-token-1"
 ALIAS_VALUE = "centinela-alias-123"
+GITHUB_ALIAS_VALUE = "centinela-gh-456"
 
 
 def is_run_script(args: List[str]) -> bool:
@@ -389,6 +390,15 @@ def alias_environ(standard: Optional[str] = None) -> Dict[str, str]:
     environ[experiments.CLAUDE_TOKEN_ALIAS_NAME] = ALIAS_VALUE
     if standard is not None:
         environ[experiments.CLAUDE_TOKEN_NAME] = standard
+    return environ
+
+
+def github_alias_environ(standard: Optional[str] = None) -> Dict[str, str]:
+    """Return the test environment with only the GitHub token alias (and the standard token if given)."""
+    environ = {key: value for key, value in ENVIRON.items() if key != experiments.GITHUB_TOKEN_NAME}
+    environ[experiments.GITHUB_TOKEN_ALIAS_NAME] = GITHUB_ALIAS_VALUE
+    if standard is not None:
+        environ[experiments.GITHUB_TOKEN_NAME] = standard
     return environ
 
 

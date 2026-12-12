@@ -966,10 +966,25 @@ def test_the_claude_token_alias_name_is_the_agreed_one():
     assert experiments.CLAUDE_TOKEN_ALIAS_NAME == "FABRICA_CLAUDE_TOKEN"
 
 
+def test_the_github_token_alias_name_is_the_agreed_one():
+    assert experiments.GITHUB_TOKEN_ALIAS_NAME == "FABRICA_GH_TOKEN"
+
+
+def test_the_alias_map_pairs_each_standard_name_with_its_alias():
+    assert dict(experiments.TOKEN_ALIASES) == {
+        experiments.CLAUDE_TOKEN_NAME: experiments.CLAUDE_TOKEN_ALIAS_NAME,
+        experiments.GITHUB_TOKEN_NAME: experiments.GITHUB_TOKEN_ALIAS_NAME,
+    }
+
+
+def test_the_old_claude_only_resolver_no_longer_exists():
+    assert not hasattr(experiments, "with_claude_token_alias")
+
+
 def test_an_alias_alone_becomes_the_standard_token_and_is_removed():
     environ = {experiments.CLAUDE_TOKEN_ALIAS_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
 
-    resolved = experiments.with_claude_token_alias(environ)
+    resolved = experiments.with_token_aliases(environ)
 
     assert resolved == {experiments.CLAUDE_TOKEN_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
 
@@ -981,7 +996,7 @@ def test_the_standard_token_wins_over_the_alias_and_the_alias_is_removed():
         **OTHER_VARIABLES,
     }
 
-    resolved = experiments.with_claude_token_alias(environ)
+    resolved = experiments.with_token_aliases(environ)
 
     assert resolved == {experiments.CLAUDE_TOKEN_NAME: STANDARD_VALUE, **OTHER_VARIABLES}
 
@@ -993,7 +1008,7 @@ def test_an_empty_standard_token_counts_as_missing_and_the_alias_fills_it():
         **OTHER_VARIABLES,
     }
 
-    resolved = experiments.with_claude_token_alias(environ)
+    resolved = experiments.with_token_aliases(environ)
 
     assert resolved == {experiments.CLAUDE_TOKEN_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
 
@@ -1001,17 +1016,17 @@ def test_an_empty_standard_token_counts_as_missing_and_the_alias_fills_it():
 def test_the_standard_token_alone_is_returned_unchanged():
     environ = {experiments.CLAUDE_TOKEN_NAME: STANDARD_VALUE, **OTHER_VARIABLES}
 
-    assert experiments.with_claude_token_alias(environ) == environ
+    assert experiments.with_token_aliases(environ) == environ
 
 
 def test_without_any_token_the_environment_is_returned_unchanged():
-    assert experiments.with_claude_token_alias(OTHER_VARIABLES) == OTHER_VARIABLES
+    assert experiments.with_token_aliases(OTHER_VARIABLES) == OTHER_VARIABLES
 
 
 def test_an_empty_alias_without_the_standard_token_adds_nothing_and_is_removed():
     environ = {experiments.CLAUDE_TOKEN_ALIAS_NAME: "", **OTHER_VARIABLES}
 
-    resolved = experiments.with_claude_token_alias(environ)
+    resolved = experiments.with_token_aliases(environ)
 
     assert resolved == OTHER_VARIABLES
 
@@ -1020,6 +1035,78 @@ def test_resolving_the_alias_does_not_modify_the_given_mapping():
     environ = {experiments.CLAUDE_TOKEN_ALIAS_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
     before = dict(environ)
 
-    experiments.with_claude_token_alias(environ)
+    experiments.with_token_aliases(environ)
 
     assert environ == before
+
+
+def test_a_github_alias_alone_becomes_gh_token_and_is_removed():
+    environ = {experiments.GITHUB_TOKEN_ALIAS_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
+
+    resolved = experiments.with_token_aliases(environ)
+
+    assert resolved == {experiments.GITHUB_TOKEN_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
+
+
+def test_the_standard_github_token_wins_over_its_alias():
+    environ = {
+        experiments.GITHUB_TOKEN_NAME: STANDARD_VALUE,
+        experiments.GITHUB_TOKEN_ALIAS_NAME: ALIAS_VALUE,
+        **OTHER_VARIABLES,
+    }
+
+    resolved = experiments.with_token_aliases(environ)
+
+    assert resolved == {experiments.GITHUB_TOKEN_NAME: STANDARD_VALUE, **OTHER_VARIABLES}
+
+
+def test_an_empty_standard_github_token_counts_as_missing_and_the_alias_fills_it():
+    environ = {
+        experiments.GITHUB_TOKEN_NAME: "",
+        experiments.GITHUB_TOKEN_ALIAS_NAME: ALIAS_VALUE,
+        **OTHER_VARIABLES,
+    }
+
+    resolved = experiments.with_token_aliases(environ)
+
+    assert resolved == {experiments.GITHUB_TOKEN_NAME: ALIAS_VALUE, **OTHER_VARIABLES}
+
+
+def test_an_empty_github_alias_without_the_standard_token_adds_nothing_and_is_removed():
+    environ = {experiments.GITHUB_TOKEN_ALIAS_NAME: "", **OTHER_VARIABLES}
+
+    resolved = experiments.with_token_aliases(environ)
+
+    assert resolved == OTHER_VARIABLES
+
+
+def test_both_aliases_alone_fill_their_own_standard_names_without_crossing():
+    environ = {
+        experiments.CLAUDE_TOKEN_ALIAS_NAME: ALIAS_VALUE,
+        experiments.GITHUB_TOKEN_ALIAS_NAME: STANDARD_VALUE,
+        **OTHER_VARIABLES,
+    }
+
+    resolved = experiments.with_token_aliases(environ)
+
+    assert resolved == {
+        experiments.CLAUDE_TOKEN_NAME: ALIAS_VALUE,
+        experiments.GITHUB_TOKEN_NAME: STANDARD_VALUE,
+        **OTHER_VARIABLES,
+    }
+
+
+def test_a_standard_claude_token_is_kept_while_the_github_alias_fills_gh_token():
+    environ = {
+        experiments.CLAUDE_TOKEN_NAME: STANDARD_VALUE,
+        experiments.GITHUB_TOKEN_ALIAS_NAME: ALIAS_VALUE,
+        **OTHER_VARIABLES,
+    }
+
+    resolved = experiments.with_token_aliases(environ)
+
+    assert resolved == {
+        experiments.CLAUDE_TOKEN_NAME: STANDARD_VALUE,
+        experiments.GITHUB_TOKEN_NAME: ALIAS_VALUE,
+        **OTHER_VARIABLES,
+    }

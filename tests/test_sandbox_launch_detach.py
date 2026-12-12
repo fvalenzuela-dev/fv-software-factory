@@ -20,6 +20,7 @@ import launch
 from launch_support import (  # noqa: F401 - ``project`` is a fixture used by name
     ALIAS_VALUE,
     BRANCH,
+    GITHUB_ALIAS_VALUE,
     CONTAINER,
     JOB_ID,
     LAUNCHER_START,
@@ -30,6 +31,7 @@ from launch_support import (  # noqa: F401 - ``project`` is a fixture used by na
     LaunchRunner,
     alias_environ,
     git_in,
+    github_alias_environ,
     is_image_inspect,
     launch_main,
     project,
@@ -1018,6 +1020,23 @@ def test_detach_with_only_the_alias_starts_a_command_without_the_value_or_the_al
     assert len(spawn.commands) == 1
     assert ALIAS_VALUE not in everything
     assert experiments.CLAUDE_TOKEN_ALIAS_NAME not in everything
+
+
+def test_detach_publish_with_only_the_github_alias_starts_a_command_without_the_value_or_the_alias_name(
+    tmp_path, project, capsys
+):
+    git_in(project, "remote", "add", "origin", ORIGIN)
+    spawn = FakeSpawn()
+
+    code = detach_main(
+        tmp_path, project, LaunchRunner(), spawn, environ=github_alias_environ(), extra=["--publish"]
+    )
+
+    everything = " ".join(" ".join(command) for command in spawn.commands) + capsys.readouterr().out
+    assert code == 0
+    assert len(spawn.commands) == 1
+    assert GITHUB_ALIAS_VALUE not in everything
+    assert experiments.GITHUB_TOKEN_ALIAS_NAME not in everything
 
 
 def test_estado_and_rescatar_do_not_ask_for_any_claude_token(tmp_path, project, capsys, monkeypatch):
