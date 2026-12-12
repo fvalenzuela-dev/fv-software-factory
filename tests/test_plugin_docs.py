@@ -20,7 +20,7 @@ MARKDOWN_LINK_PATTERN = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
 REPO_PATH_PATTERN = re.compile(r"`((?:agents|skills|commands)/[\w./-]+\.md)`")
 SKILL_CITATION_PATTERN = re.compile(r"(?<![/\w])fabrica:([\w-]+)")
 CITATION_SOURCES = ["skills/*/SKILL.md", "commands/*.md", "agents/*.md"]
-LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "docs/*.md", "agents/*.md", "skills/*/SKILL.md", "commands/*.md"]
+LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "docs/*.md", "agents/*.md", "skills/*/SKILL.md", "skills/testing-standards/medicion-manual.md", "commands/*.md"]
 PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
 AGENTS_FILE = "AGENTS.md"
 CHANGELOG_FILE = "CHANGELOG.md"
@@ -99,9 +99,10 @@ TELEMETRY_SOURCES = [
 ]
 RETIRED_DESCRIPTION_WORDS = ["orquestador", "architect-howard"]
 
+MANUAL_MEASUREMENT_FILE = "skills/testing-standards/medicion-manual.md"
 RED_REASONS_TABLE = 'tabla "Razón correcta del rojo"'
 RED_ENUMERATION_PHRASES = ["ImportError", "una aserción o un error que nombre exactamente"]
-RED_REASONS_FILES = ["agents/implementer.md", "agents/test-reviewer.md"]
+RED_REASONS_FILES = ["agents/implementer.md", "agents/test-reviewer.md", "skills/testing-standards/medicion-manual.md"]
 OUT_OF_SCOPE_RED_RULE_TOKEN = "SystemExit"
 VERDICT_SECTION_TITLE = "## Contrato de veredicto"
 FENCE_MARKER = "```"
@@ -133,6 +134,7 @@ NO_BATCH_FILES = [
     "agents/reviewer.md",
     "agents/test-reviewer.md",
     "skills/testing-standards/SKILL.md",
+    "skills/testing-standards/medicion-manual.md",
     "AGENTS.md",
     "README.md",
     *DETAIL_DOCS,
@@ -427,6 +429,7 @@ def test_agents_catalog_row_does_not_mention_batches(name):
 
 def test_test_reviewer_does_not_define_extra_valid_red_reasons():
     assert OUT_OF_SCOPE_RED_RULE_TOKEN not in read_repo_file("agents/test-reviewer.md")
+    assert OUT_OF_SCOPE_RED_RULE_TOKEN not in read_repo_file(MANUAL_MEASUREMENT_FILE)
 
 
 @pytest.mark.parametrize("relative", RED_REASONS_FILES)
@@ -1061,3 +1064,58 @@ def test_agents_file_links_each_detail_document(relative):
     text = read_repo_file(AGENTS_FILE)
 
     assert f"]({relative})" in text or f"](./{relative})" in text
+
+
+TEST_REVIEWER_MIN_LINES = 90
+TEST_REVIEWER_MAX_LINES = 125
+TEST_REVIEWER_REQUIRED_PHRASES = [
+    "../skills/testing-standards/medicion-manual.md",
+    "no medida",
+    "no viene",
+    briefs.FACT_COVERAGE_REFERENCE,
+    "git stash",
+]
+TEST_REVIEWER_FORBIDDEN_PHRASES = [
+    "en paralelo",
+    "pídelo",
+    "etapa anterior",
+    "una vez por plan",
+    "## Tiempos",
+    "date +%s",
+    "merge-base --is-ancestor",
+    "Orden de commits",
+    "El rojo solo trae pruebas",
+]
+MANUAL_MEASUREMENT_REQUIRED_PHRASES = [
+    "git archive",
+    "$WORK",
+    "Python",
+    "Node",
+    ".NET",
+    "Java",
+    "Go",
+    "git worktree add --detach",
+    "Limpieza",
+    "Razón correcta del rojo",
+]
+
+
+def test_test_reviewer_prompt_is_short():
+    lines = read_repo_file(TEST_REVIEWER_FILE).splitlines()
+
+    assert TEST_REVIEWER_MIN_LINES <= len(lines) <= TEST_REVIEWER_MAX_LINES
+
+
+@pytest.mark.parametrize("phrase", TEST_REVIEWER_REQUIRED_PHRASES)
+def test_test_reviewer_prompt_keeps_the_required_phrases(phrase):
+    assert phrase in read_repo_file(TEST_REVIEWER_FILE)
+
+
+@pytest.mark.parametrize("phrase", TEST_REVIEWER_FORBIDDEN_PHRASES)
+def test_test_reviewer_prompt_drops_the_retired_phrases(phrase):
+    assert phrase not in read_repo_file(TEST_REVIEWER_FILE)
+
+
+@pytest.mark.parametrize("phrase", MANUAL_MEASUREMENT_REQUIRED_PHRASES)
+def test_manual_measurement_reference_has_the_procedure(phrase):
+    assert phrase in read_repo_file(MANUAL_MEASUREMENT_FILE)
