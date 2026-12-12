@@ -41,6 +41,10 @@ KIND_PLAN_PATH = board.TRACE_KIND_PLAN_PATH
 KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
 KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
 KIND_RUN_END = board.TRACE_KIND_RUN_END
+KIND_PHASE = board.TRACE_KIND_PHASE
+KIND_GATE = board.TRACE_KIND_GATE
+CODE_KINDS = (KIND_PHASE, KIND_GATE)
+CODE_ACTOR = board.TRACE_ACTOR_ORCHESTRATOR
 USAGE_COLUMNS = (
     ("input", "input_tokens"),
     ("output", "output_tokens"),
@@ -51,6 +55,9 @@ IMPLEMENTING_STATUSES = frozenset((board.STATUS_IMPLEMENTING, board.STATUS_RETUR
 STATE_RUNNING = "running"
 LANE_AGENT = "agent"
 LANE_ORCHESTRATOR = "orchestrator"
+LANE_CODE = "code"
+CODE_TYPE = "code"
+CODE_AGENT_ID_PREFIX = "code:"
 ORCHESTRATOR_TYPE = traces_store.ORCHESTRATOR_TYPE
 IMPLEMENTER_TYPE = "implementer"
 REVIEWER_TYPES = frozenset(("reviewer", "test-reviewer"))
@@ -383,16 +390,56 @@ def consumed_tokens(tokens: Dict[str, Optional[int]]) -> int:
     return sum(tokens[key] or 0 for key in CONSUMED_TOKEN_KEYS)
 
 
-def _agent_lane(agent: Row, events: Sequence[Row], now: str) -> Row:
-    """Build the timeline lane of an agent row."""
+def session_agents(events: Sequence[Row]) -> Dict[str, Tuple[str, Optional[int], Optional[int]]]:
+    """Map each coordinator session to ``(agent, stage, iteration)`` from the ``agent_run`` events.
+
+    The last event of a session wins (a resumed session has several). An event whose
+    ``detail.agent`` or ``detail.session_id`` is not a text is ignored.
+
+    Args:
+        events: Events of one job (``fetch_job_events``).
+
+    Returns:
+        ``{session_id: (agent without plugin prefix, stage, iteration)}``.
+    """
+    sessions: Dict[str, Tuple[str, Optional[int], Optional[int]]] = {}
+    for event in events:
+        if event["kind"] != KIND_AGENT_RUN:
+            continue
+        agent = _text(event["detail"].get("agent"))
+        session_id = _text(event["detail"].get("session_id"))
+        if agent is not None and session_id is not None:
+            sessions[session_id] = (bare_agent_type(agent), event["stage"], event["iteration"])
+    return sessions
+
+
+def _agent_lane(
+    agent: Row,
+    events: Sequence[Row],
+    now: str,
+    sessions: Optional[Dict[str, Tuple[str, Optional[int], Optional[int]]]] = None,
+) -> Row:
+    """Build the timeline lane of an agent row.
+
+    A main session that has an ``agent_run`` in ``sessions`` is the lane of that agent; one without
+    it stays the orchestrator lane (old data or an interactive session).
+    """
     is_main = agent["agent_id"].startswith(traces_store.MAIN_AGENT_PREFIX)
-    agent_type = ORCHESTRATOR_TYPE if is_main else bare_agent_type(agent["agent_type"])
-    stage, iteration, batch = (
-        (None, None, None) if is_main else _attribution(agent_type, agent["started_at"], events)
-    )
+    launched = (sessions or {}).get(agent["session_id"]) if is_main else None
+    if launched is not None:
+        agent_type, stage, iteration = launched
+        batch = None
+        if stage is None:
+            stage, iteration, batch = _attribution(agent_type, agent["started_at"], events)
+    elif is_main:
+        agent_type = ORCHESTRATOR_TYPE
+        stage, iteration, batch = None, None, None
+    else:
+        agent_type = bare_agent_type(agent["agent_type"])
+        stage, iteration, batch = _attribution(agent_type, agent["started_at"], events)
     ended_at = agent.get("session_ended_at") if is_main else agent["ended_at"]
     lane = {
-        "lane_kind": LANE_ORCHESTRATOR if is_main else LANE_AGENT,
+        "lane_kind": LANE_ORCHESTRATOR if is_main and launched is None else LANE_AGENT,
         "agent_id": agent["agent_id"],
         "agent_type": agent_type,
         "description": agent["description"],
@@ -406,10 +453,42 @@ def _agent_lane(agent: Row, events: Sequence[Row], now: str) -> Row:
     return lane
 
 
+def code_lane(job_id: str, events: Sequence[Row], now: str) -> Optional[Row]:
+    """Build the synthetic "code" lane: the Python coordinator's ``phase`` and ``gate`` events.
+
+    Args:
+        job_id: Job id (part of the lane id).
+        events: Events of the job.
+        now: ISO 8601 UTC "current time" for a job that has not closed yet.
+
+    Returns:
+        The lane, running until the job closes, or ``None`` if the job has no such events.
+    """
+    own = [event for event in events if event["kind"] in CODE_KINDS and event["actor"] == CODE_ACTOR]
+    if not own:
+        return None
+    closed = any(event["kind"] == KIND_CLOSE for event in events)
+    lane = {
+        "lane_kind": LANE_CODE,
+        "agent_id": CODE_AGENT_ID_PREFIX + job_id,
+        "agent_type": CODE_TYPE,
+        "description": None,
+        "stage": None,
+        "iteration": None,
+        "batch": None,
+        "tokens": None,
+        "tool_uses": len(own),
+    }
+    lane.update(_span(own[0]["at"], own[-1]["at"] if closed else None, now))
+    return lane
+
+
 def job_timeline(conn: sqlite3.Connection, job_id: str, now: Optional[str] = None) -> List[Row]:
     """Return the lanes of the cascade of a job ordered by start.
 
-    Lanes are the orchestrator (one per session of the job) and every agent of the job, each
+    Lanes are the agents of the job (a coordinator session with an ``agent_run`` is the lane of
+    that agent; one without it is the orchestrator lane), plus a ``code`` lane with the
+    coordinator's ``phase`` and ``gate`` events when there are any; each
     with start, end, derived duration, ``running`` flag, tokens and the stage and iteration
     attributed by time (``batch`` only for old grouped rounds).
 
@@ -419,11 +498,15 @@ def job_timeline(conn: sqlite3.Connection, job_id: str, now: Optional[str] = Non
         now: ISO 8601 UTC "current time" used for what is still running.
 
     Returns:
-        Lane dictionaries with ``lane_kind`` (``orchestrator`` or ``agent``).
+        Lane dictionaries with ``lane_kind`` (``orchestrator``, ``agent`` or ``code``).
     """
     current = now or traces_store.utc_now_iso()
     events = fetch_job_events(conn, job_id)
-    lanes = [_agent_lane(agent, events, current) for agent in job_agent_rows(conn, job_id)]
+    sessions = session_agents(events)
+    lanes = [_agent_lane(agent, events, current, sessions) for agent in job_agent_rows(conn, job_id)]
+    synthetic = code_lane(job_id, events, current)
+    if synthetic is not None:
+        lanes.append(synthetic)
     return sorted(lanes, key=lambda lane: lane["started_at"] or "")
 
 
