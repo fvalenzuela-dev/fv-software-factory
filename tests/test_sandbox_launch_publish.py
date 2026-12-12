@@ -721,3 +721,18 @@ def test_without_publish_the_missing_github_token_is_not_mentioned(tmp_path, pro
 
     assert code == 0
     assert experiments.GITHUB_TOKEN_ALIAS_NAME not in capsys.readouterr().err
+
+
+def is_run_end(args):
+    return is_exec(args) and "run-end" in args
+
+
+def test_with_publish_the_run_end_carries_the_pull_request_url_before_the_rescue(tmp_path, project):
+    runner = PublishLaunchRunner()
+
+    code = publish_main(tmp_path, project, runner)
+
+    end = runner.matching(is_run_end)[0]
+    assert code == 0
+    assert f"--pr-url={PR_URL}" in end.args
+    assert runner.find(is_publish_script) < runner.find(is_run_end) < runner.find(is_backup)

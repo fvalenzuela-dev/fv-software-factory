@@ -239,3 +239,22 @@ def test_batch_wording_only_appears_in_the_historic_template():
     lines = [line for line in read_dashboard().splitlines() if "Tanda" in line]
 
     assert lines == ['const TEXT_BATCH = "Tanda {batch} (histórica)";']
+
+
+END_NOTICE_ELEMENT = re.compile(r"<[^>]*id=\"traces-end\"[^>]*>")
+
+
+def test_traces_end_notice_is_a_hidden_status_element_separate_from_the_traces_notice():
+    text = read_dashboard()
+
+    element = END_NOTICE_ELEMENT.search(text)
+
+    assert element is not None
+    assert "hidden" in element.group(0)
+    assert 'role="status"' in element.group(0)
+    assert 'id="traces-notice"' in text
+    assert element.group(0) != re.search(r"<[^>]*id=\"traces-notice\"[^>]*>", text).group(0)
+
+
+def test_traces_end_notice_has_the_same_notice_style_as_the_others():
+    assert "#traces-end" in read_dashboard().split("#notice, #traces-notice", 1)[-1].split("{", 1)[0]

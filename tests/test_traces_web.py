@@ -401,3 +401,79 @@ def test_format_usd_is_shared_and_shows_the_dash_for_a_missing_value():
     assert re.search(r"\bformatUsd\b", shared) is not None
     assert "TEXT_NO_VALUE" in body and re.search(r"=== null", body) is not None
     assert "toLocaleString" in body
+
+
+END_RESULT_KEYS = [board.RESULT_APPROVED, board.RESULT_ESCALATED, board.RESULT_STOPPED]
+END_RESULT_WORDS = {
+    board.RESULT_APPROVED: "aceptada",
+    board.RESULT_ESCALATED: "no aceptada",
+    board.RESULT_STOPPED: "cortada",
+}
+ENDED_STATUS_PHRASE = "La corrida terminó y el visor se apagó"
+TABLERO_COMMAND = "/fabrica:tablero"
+
+
+def test_end_result_labels_cover_exactly_the_three_closing_results_in_spanish():
+    text = read_traces()
+
+    keys = label_map_keys(text, "END_RESULT_LABELS")
+    words = {
+        key: re.search(rf'"{key}":\s*"([^"]+)"', text.split("const END_RESULT_LABELS", 1)[-1]).group(1)
+        for key in keys
+    }
+
+    assert sorted(keys) == sorted(END_RESULT_KEYS)
+    assert words == END_RESULT_WORDS
+
+
+def test_the_ended_status_text_says_the_viewer_is_off_and_names_the_rescued_copy_command():
+    text = read_traces()
+
+    match = re.search(r'const TEXT_STATUS_ENDED = "([^"]+)";', text)
+
+    assert match is not None
+    assert ENDED_STATUS_PHRASE in match.group(1)
+    assert TABLERO_COMMAND in text
+
+
+def test_the_end_notice_shows_only_for_a_job_that_is_not_running_and_never_injects_html():
+    text = read_traces()
+    body = function_body(text, "paintRunEnd")
+
+    assert body != ""
+    assert "tracesElements.end" in body
+    assert "hidden" in body and "STATUS_RUNNING" in body
+    assert "textContent" in body
+    assert all(api not in body for api in HTML_INJECTION_APIS)
+    assert "END_RESULT_LABELS" in body and "TABLERO_COMMAND" in text
+
+
+def test_the_end_notice_links_the_pull_request_only_when_its_protocol_is_https():
+    body = function_body(read_traces(), "paintRunEnd")
+
+    assert "pr_url" in body
+    assert "new URL(" in body
+    assert 'protocol === "https:"' in body or "protocol === URL_PROTOCOL_HTTPS" in body
+    assert "href" in body
+
+
+def test_end_seen_is_set_when_the_selected_job_is_not_running_and_refresh_jobs_paints_the_end():
+    text = read_traces()
+
+    assert re.search(r"endSeen:\s*false", text) is not None
+    assert "state.endSeen = true" in text
+    assert "paintRunEnd(" in function_body(text, "refreshJobs")
+    assert "paintRunEnd(" in function_body(text, "selectJob")
+
+
+def test_poll_traces_says_the_viewer_is_off_only_after_seeing_the_end():
+    body = function_body(read_traces(), "pollTraces")
+
+    assert "state.endSeen" in body
+    assert "TEXT_STATUS_ENDED" in body
+    assert "TEXT_STATUS_RETRYING" in body
+    assert body.index("state.endSeen") < body.index("TEXT_STATUS_RETRYING", body.index("state.endSeen"))
+
+
+def test_run_end_events_have_a_spanish_kind_label():
+    assert board.TRACE_KIND_RUN_END in label_map_keys(read_traces(), "KIND_LABELS")

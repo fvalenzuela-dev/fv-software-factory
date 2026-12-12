@@ -519,3 +519,50 @@ def test_implementer_of_an_old_batch_with_several_stages_since_the_last_review_h
     lane = lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(100)))["old-impl"]
 
     assert (lane["stage"], lane["iteration"], lane["batch"]) == (None, 1, 1)
+
+
+RUN_ID = "web-20261212-101500"
+PR_URL = "https://github.com/owner/repo/pull/7"
+LAUNCHER_ACTOR = "launcher"
+
+
+def test_job_summary_carries_run_id_and_pr_url_of_the_latest_run_end(conn):
+    add_event(conn, "job_start", 1, detail={"title": "Web", "branch": "feature/web"})
+    add_event(conn, "run_end", 5, actor=LAUNCHER_ACTOR, detail={"run_id": "old-run", "pr_url": None})
+    add_event(conn, "run_end", 9, actor=LAUNCHER_ACTOR, detail={"run_id": RUN_ID, "pr_url": PR_URL})
+
+    [job] = traces_query.list_jobs(conn, now=at(1000))
+
+    assert job["run_id"] == RUN_ID
+    assert job["pr_url"] == PR_URL
+
+
+def test_job_summary_without_run_end_has_no_run_id_and_no_pr_url(conn):
+    add_event(conn, "job_start", 1, detail={"title": "Web", "branch": "feature/web"})
+
+    [job] = traces_query.list_jobs(conn, now=at(1000))
+
+    assert job["run_id"] is None
+    assert job["pr_url"] is None
+
+
+@pytest.mark.parametrize("detail", [{"run_id": 7, "pr_url": ["x"]}, {"run_id": RUN_ID, "pr_url": 3.5}, {}])
+def test_job_summary_ignores_run_end_values_that_are_not_text(conn, detail):
+    add_event(conn, "job_start", 1, detail={"title": "Web", "branch": "feature/web"})
+    add_event(conn, "run_end", 9, actor=LAUNCHER_ACTOR, detail=detail)
+
+    [job] = traces_query.list_jobs(conn, now=at(1000))
+
+    assert job["run_id"] == (RUN_ID if detail.get("run_id") == RUN_ID else None)
+    assert job["pr_url"] is None
+
+
+def test_run_end_event_does_not_change_the_status_or_create_lanes(seeded_job):
+    add_event(seeded_job, "job_start", 1, detail={"title": "Web", "branch": "feature/web"})
+    add_event(seeded_job, "run_end", 9, actor=LAUNCHER_ACTOR, detail={"run_id": RUN_ID, "pr_url": None})
+
+    [job] = traces_query.list_jobs(seeded_job, now=at(1000))
+
+    assert job["status"] == "running"
+    assert job["agent_count"] == 4
+    assert len(traces_query.job_timeline(seeded_job, JOB, now=at(1000))) == 4
