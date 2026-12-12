@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.19.1] - 2026-12-12
+
 ### Cambiado
 - Visor en vivo (`tablero-texto-de-carga`): con una corrida ya elegida cuyos datos aún no llegaron, la cascada dice «Cargando la corrida…» en vez de «Elija una corrida de las tarjetas…», que queda solo para cuando no hay corrida elegida. Pruebas en `tests/test_traces_web.py`.
 - Visor en vivo (`tablero-sin-tarjeta-unica`): con una sola corrida en `/api/jobs` el recuadro de tarjetas se oculta y esa corrida se selecciona sola (un hash válido manda); con dos o más o con cero todo sigue igual. Pruebas en `tests/test_traces_web.py`.
