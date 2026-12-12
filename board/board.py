@@ -237,8 +237,6 @@ NUMSTAT_BINARY_COUNT = "-"
 MAX_DIRECT_CHANGE_FILES = 3
 MAX_DIRECT_CHANGE_LINES = 100
 MAX_DIRECT_TOTAL_LINES = 250
-MAX_STAGE_LINES = 600
-MAX_STAGE_FILES = 8
 TEST_DIR_NAMES = frozenset(("tests", "test", "__tests__"))
 TEST_FILE_PATTERNS = (
     "test_*.py", "*_test.*", "*.test.*", "*.spec.*", "conftest.py", "pytest.ini", ".coveragerc", "jest.config.*",
@@ -1248,7 +1246,7 @@ def exceeded_limits(measured: Dict[str, int], limits: Dict[str, int]) -> List[st
 
 
 def diff_check(root: str, args: argparse.Namespace) -> None:
-    """Print the size of ``<base>..HEAD`` against the thresholds of the direct path or of a stage.
+    """Print the size of ``<base>..HEAD`` against the thresholds of the direct path (a stage has none).
 
     The stage mode does not count test files (``classify_path``) in ``files`` or ``lines``;
     their lines are reported apart as ``test_lines``. Documentation does count. A deleted
@@ -1275,7 +1273,7 @@ def diff_check(root: str, args: argparse.Namespace) -> None:
         lines_of[kind] += change["lines"]
         deleted_of[kind] += change["deleted"]
     if mode == MODE_STAGE:
-        limits = {"files": MAX_STAGE_FILES, "lines": MAX_STAGE_LINES}
+        limits: Dict[str, int] = {}
         deleted_files = deleted_of[KIND_CHANGE] + deleted_of[KIND_DOC]
         measured = {
             "files": files_of[KIND_CHANGE] + files_of[KIND_DOC] - deleted_files,

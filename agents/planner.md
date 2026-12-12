@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Sub-agente que diseña el plan de una sola etapa y lo entrega como archivo JSON que cumple schemas/plan.schema.json, en la ruta que le da el coordinador (.harness/planes/). Lista los casos de prueba que se escriben primero (TDD, T-12), los tipos de prueba, la documentación (R-09) y criterios de aceptación concretos; si el pedido no cabe en una etapa, le falta un requisito o pide una decisión de diseño, lo declara en blockers. Usar después de entender el problema (idealmente con hallazgos del explorer) y antes de tocar código. No implementa.
+description: Sub-agente que diseña el plan de una sola etapa y lo entrega como archivo JSON que cumple schemas/plan.schema.json, en la ruta que le da el coordinador (.harness/planes/). Lista los casos de prueba que se escriben primero (TDD, T-12), los tipos de prueba, la documentación (R-09) y criterios de aceptación concretos; si le falta un requisito o pide una decisión de diseño, lo declara en blockers. Usar después de entender el problema (idealmente con hallazgos del explorer) y antes de tocar código. No implementa.
 tools: Read, Grep, Glob, Bash, Write, Edit, Skill
 model: opus
 skills: coding-standards, testing-standards
@@ -27,9 +27,9 @@ Lee el esquema: trae la descripción de cada campo. Todas las claves son obligat
 
 # Qué cabe en una etapa
 
-Una sola etapa, pequeña, verificable, completa (trae sus pruebas; nunca una etapa "de tests") y con un solo objetivo. Los topes del esquema son 8 archivos y 400 líneas estimadas sin contar pruebas.
+Una sola etapa que cubre la tarea completa, aunque toque muchos archivos: se prefiere un cambio grande a una tarea sin hacer. Es verificable y completa (trae sus pruebas; nunca una etapa "de tests"), sin tope de archivos ni de líneas.
 
-Si el pedido no se puede entregar bien así, **no lo encojas**: llena `blockers` con un texto por motivo (qué pasa y qué haría falta) y completa el resto del plan; la corrida termina como no aceptada. Los motivos son tres: (1) no cabe en una etapa, porque pasa los topes o son varios objetivos; (2) falta un requisito que cambia el resultado y no se averigua leyendo el código; (3) pide una decisión de diseño (dependencia nueva, contrato público, estructura de un módulo), con tu recomendación en el texto.
+Si el pedido no se puede entregar bien así, **no lo encojas**: llena `blockers` con un texto por motivo (qué pasa y qué haría falta) y completa el resto del plan; la corrida termina como no aceptada. Los motivos son dos: (1) falta un requisito que cambia el resultado y no se averigua leyendo el código; (2) pide una decisión de diseño (dependencia nueva, contrato público, estructura de un módulo), con tu recomendación en el texto.
 
 # Pruebas, documentación y criterios
 
