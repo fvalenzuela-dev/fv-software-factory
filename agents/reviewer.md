@@ -46,7 +46,7 @@ Revisa en este orden. Las dos primeras dimensiones son obligatorias; la tercera 
 - Toda observación de este tipo cita la regla: `[bloqueante] R-05: comparación con literal "active" — src/user.ts:42`.
 - El incumplimiento de una regla en código nuevo o modificado es **bloqueante**.
 - El código existente que no cumple, pero que no se tocó en esta etapa, solo se informa como `[menor]`.
-- **`R-09` (documentación viva), también en etapas sin código:** compara lo que cambió en el diff con `README.md`/`AGENTS.md` y con `stage.docs` del plan, porque lo que falta no aparece en el diff. Documentación faltante, que contradice el cambio o duplicada entre ambos archivos es `[bloqueante] R-09`; "sin cambios de documentación — <motivo>" es válido si el motivo es cierto.
+- **`R-09` (documentación viva), también en etapas sin código:** compara lo que cambió en el diff con `README.md`/`AGENTS.md`, con los documentos de `docs/` que llevan el detalle técnico y con `stage.docs` del plan, porque lo que falta no aparece en el diff. Documentación faltante, que contradice el cambio o duplicada entre ambos archivos es `[bloqueante] R-09`; "sin cambios de documentación — <motivo>" es válido si el motivo es cierto.
 
 ## 3. Correctitud general
 - Errores evidentes de lógica, casos borde sin manejar, manejo de errores ausente, riesgos de seguridad obvios (credenciales en el código, entradas sin validar, inyecciones).
