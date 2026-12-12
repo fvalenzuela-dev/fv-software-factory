@@ -61,7 +61,7 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 .chip-escalated, .chip-stopped { background: var(--bad-bg); color: var(--bad-fg); }
 .mini-timeline { display: block; width: 100%; height: 14px; margin-top: 6px; }
 #run-cascade, #run-detail { margin: 0 16px 16px; padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
-#run-summary h2, #run-detail h3 { margin: 0 0 6px; font-size: 1rem; }
+#run-detail h3 { margin: 0 0 6px; font-size: 1rem; }
 #run-detail h4 { margin: 12px 0 4px; font-size: 0.9rem; }
 .phase-block rect { fill: var(--trace-phase); stroke: var(--trace-phase-edge); }
 .phase-block.phase-running rect { stroke-dasharray: 4 2; }
@@ -157,7 +157,6 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 <span id="traces-status" role="status"></span>
 <section id="runs-cards" aria-label="Corridas"></section>
 <section id="run-cascade" aria-label="Cascada de la corrida" aria-live="polite">
-  <div id="run-summary"></div>
   <div id="run-chart"></div>
 </section>
 <section id="run-detail" aria-label="Detalle del bloque elegido" aria-live="polite"></section>
