@@ -168,6 +168,7 @@ const TEXT_NO_TRACES = "Todavía no hay trazas guardadas. Se registran cuando el
 const TEXT_RENDER_FAILED = "No se pudo dibujar la cascada con los datos recibidos; se sigue consultando.";
 const TEXT_NO_JOBS = "Todavía no hay trabajos con trazas.";
 const TEXT_PICK_JOB = "Elija una corrida de las tarjetas para ver su cascada.";
+const TEXT_LOADING_JOB = "Cargando la corrida…";
 const TEXT_PICK_BLOCK = "Pulse una fase o un agente de la cascada para ver su detalle.";
 const TEXT_NO_LANES = "Este trabajo todavía no tiene agentes registrados.";
 const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes · {cost}";
@@ -952,13 +953,13 @@ function paintRun(jobId, entry) {
   return true;
 }
 
-/** Redraws the selected run from its cache, or the empty prompt when nothing is loaded yet. */
+/** Redraws the selected run from its cache, or a prompt: pick a run when none is chosen, loading text when the chosen one has no data yet. */
 function paintSelection() {
   const entry = state.cache.get(state.jobId);
   if (entry === undefined) {
     tracesElements.summary.replaceChildren();
     tracesElements.detail.replaceChildren();
-    tracesElements.chart.replaceChildren(el("p", "empty", TEXT_PICK_JOB));
+    tracesElements.chart.replaceChildren(el("p", "empty", state.jobId === null ? TEXT_PICK_JOB : TEXT_LOADING_JOB));
     return;
   }
   paintRun(state.jobId, entry);
