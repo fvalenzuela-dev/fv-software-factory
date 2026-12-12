@@ -39,6 +39,7 @@ GATE_SUITE = "suite"
 GATE_PLAN = "plan"
 SHORT_SHA_LENGTH = 7
 REASON_SEPARATOR = " | "
+TEST_ID_SEPARATOR = " "
 LIST_SEPARATOR = verdicts.LIST_SEPARATOR
 
 UNTOUCHED_CHECKED = "rama, refs ajenas, configuración de git, historia y árbol versionado"
@@ -98,6 +99,10 @@ VERDICT_REVIEWER_MISMATCH_MESSAGE = "El veredicto dice que el revisor es '{decla
 
 SUITE_CHECKED = "suite en HEAD, cobertura global y cobertura sobre el diff"
 SUITE_RED_MESSAGE = "La suite falla en HEAD."
+SUITE_NEW_FAILURES_MESSAGE = "La suite falla en HEAD con pruebas que no fallaban en la base: {tests}."
+SUITE_PREVIOUS_FAILURES_MESSAGE = (
+    "La suite falla en HEAD solo con fallas previas, no atribuibles a la etapa (ya fallaban en la base): {tests}."
+)
 SUITE_NOT_MEASURED_MESSAGE = "La suite no se midió: {reason}"
 SUITE_LOW_DIFF_MESSAGE = "La cobertura sobre el diff es {percent} %, menor que el mínimo de {minimum} %."
 
@@ -454,8 +459,33 @@ def check_explorer(report: verdicts.ExplorerReport) -> GateResult:
     return _decide(GATE_EXPLORER, EXPLORER_CHECKED, [], [], [reason])
 
 
-def _suite_data(report: evidence.SuiteReport) -> Dict[str, Any]:
-    """Return the figures of a suite report for the trace (never the output of pytest)."""
+def _comparison(
+    report: evidence.SuiteReport, base: Optional[evidence.SuiteReport]
+) -> Optional[Tuple[Tuple[str, ...], Tuple[str, ...]]]:
+    """Return ``(new, previous)`` failures of a red ``report`` against ``base``, or ``None`` if they cannot be compared.
+
+    Both suites must have been measured (green or red) with a readable list, and ``HEAD`` must list at
+    least one failure; anything else cannot tell a new failure from an old one.
+    """
+    measured = (evidence.STATUS_GREEN, evidence.STATUS_RED)
+    if report.status != evidence.STATUS_RED or not report.failures:
+        return None
+    if base is None or base.status not in measured or base.failures is None:
+        return None
+    known = set(base.failures)
+    new = tuple(item for item in report.failures if item not in known)
+    return new, tuple(item for item in report.failures if item in known)
+
+
+def _one_line_ids(tests: Sequence[str]) -> str:
+    """Return the test ids on one line each (an id comes from agent code), joined for a message."""
+    return REASON_SEPARATOR.join(TEST_ID_SEPARATOR.join(item.split()) for item in tests)
+
+
+def _suite_data(
+    report: evidence.SuiteReport, comparison: Optional[Tuple[Tuple[str, ...], Tuple[str, ...]]]
+) -> Dict[str, Any]:
+    """Return the figures of a suite report for the trace (never the output of pytest or the test ids)."""
     coverage, diff = report.coverage, report.diff_coverage
     return {
         "status": report.status,
@@ -463,33 +493,48 @@ def _suite_data(report: evidence.SuiteReport) -> Dict[str, Any]:
         "branches_percent": None if coverage is None else coverage.branches_percent,
         "diff_percent": None if diff is None else diff.percent,
         "changed_lines": None if diff is None else diff.changed_lines,
+        "new_failures": None if comparison is None else len(comparison[0]),
+        "previous_failures": None if comparison is None else len(comparison[1]),
     }
 
 
-def check_suite(report: evidence.SuiteReport, min_diff_percent: float = evidence.MIN_DIFF_COVERAGE) -> GateResult:
-    """Check the suite measured by Python: red goes back to the implementer, the rest is friction at most.
+def check_suite(
+    report: evidence.SuiteReport,
+    min_diff_percent: float = evidence.MIN_DIFF_COVERAGE,
+    base: Optional[evidence.SuiteReport] = None,
+) -> GateResult:
+    """Check the suite measured by Python: a new failure goes back to the implementer, the rest is friction at most.
 
-    A red suite in ``HEAD`` is a fact (``T-12``), so the work goes back before the reviewers start. A suite
-    that could not be measured, or a diff coverage below the minimum (``diff-cover`` only measures lines and
-    an exclusion can be legitimate, ``T-09``), is friction: the ``test-reviewer`` decides with the numbers.
+    A red suite in ``HEAD`` is a fact (``T-12``), so the work goes back before the reviewers start, unless
+    every failing test was already failing in the base: those are friction (not attributable to the stage).
+    Without a comparable base the red suite goes back, as it always did. A suite that could not be
+    measured, or a diff coverage below the minimum (``diff-cover`` only measures lines and an exclusion
+    can be legitimate, ``T-09``), is friction: the ``test-reviewer`` decides with the numbers.
 
     Args:
         report: Result of ``evidence.measure_suite`` at ``HEAD`` (with the base, to get the diff).
         min_diff_percent: Minimum coverage of the diff; exactly the minimum passes.
+        base: Result of ``evidence.measure_suite`` at the base commit, or ``None`` if there is none.
 
     Returns:
-        The gate result, with the figures in ``data``.
+        The gate result, with the figures and the counts of new and previous failures in ``data``.
     """
     returned: List[str] = []
     friction: List[str] = []
+    comparison = _comparison(report, base)
     if report.status == evidence.STATUS_RED:
-        returned.append(SUITE_RED_MESSAGE)
+        if comparison is None:
+            returned.append(SUITE_RED_MESSAGE)
+        elif comparison[0]:
+            returned.append(SUITE_NEW_FAILURES_MESSAGE.format(tests=_one_line_ids(comparison[0])))
+        else:
+            friction.append(SUITE_PREVIOUS_FAILURES_MESSAGE.format(tests=_one_line_ids(comparison[1])))
     elif report.status == evidence.STATUS_NOT_MEASURED:
         friction.append(SUITE_NOT_MEASURED_MESSAGE.format(reason=report.reason))
     diff = report.diff_coverage
     if diff is not None and diff.percent < min_diff_percent:
         friction.append(SUITE_LOW_DIFF_MESSAGE.format(percent=diff.percent, minimum=min_diff_percent))
-    return _decide(GATE_SUITE, SUITE_CHECKED, [], returned, friction, _suite_data(report))
+    return _decide(GATE_SUITE, SUITE_CHECKED, [], returned, friction, _suite_data(report, comparison))
 
 
 def check_plan(
