@@ -1470,3 +1470,13 @@ def test_close_run_without_publication_records_no_push_step(scene):
     names = [name for name, _ in step_results(run)]
     assert "push" not in names
     assert "pull_request" not in names
+
+
+def test_the_pull_request_step_detail_is_the_reason_of_gh_and_not_an_earlier_problem(scene):
+    run = scene(gh=outcome(returncode=1, stderr="boom"), plugin_text=None)
+
+    run.close()
+
+    [step] = [item for item in run.trace.steps if item["name"] == "pull_request"]
+    assert step["result"] == "failed"
+    assert "boom" in step["detail"]

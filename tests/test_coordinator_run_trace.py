@@ -483,3 +483,22 @@ def test_step_without_error_recording_leaves_no_event_when_the_block_raises(root
             raise ValueError("boom")
 
     assert [event for event in events(root) if event["kind"] == "step"] == []
+
+
+def test_step_with_a_clock_that_raises_when_closing_still_lets_the_block_finish(root):
+    calls = []
+
+    def wall():
+        calls.append(True)
+        if len(calls) > 1:
+            raise RuntimeError("clock")
+        return "2026-12-12T10:00:00.000Z"
+
+    trace = run_trace.RunTrace(str(root), JOB, now=wall)
+    ran = []
+
+    with trace.step("combine"):
+        ran.append(True)
+
+    assert ran == [True]
+    assert [event for event in events(root) if event["kind"] == "step"] == []
