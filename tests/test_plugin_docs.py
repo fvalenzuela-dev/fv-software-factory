@@ -738,6 +738,12 @@ def test_test_reviewer_prompt_has_the_phrases_of_the_suite_facts():
         assert phrase.lower() in text
 
 
+def test_test_reviewer_prompt_has_the_phrase_of_the_previous_failures_fact():
+    text = read_repo_file(TEST_REVIEWER_FILE).lower()
+
+    assert briefs.PREVIOUS_FAILURES_FACT.lower() in text
+
+
 def test_test_reviewer_prompt_still_measures_when_the_suite_is_not_in_the_brief():
     text = read_repo_file(TEST_REVIEWER_FILE)
 

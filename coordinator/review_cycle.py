@@ -115,6 +115,7 @@ class CycleOutcome:
         returns: Times the work went back to the ``implementer``.
         head_sha: Last ``HEAD`` known (the reviewed one if approved).
         last_round: The last review round, or ``None`` if none ran.
+        previous_failures: Tests that already failed in the base commit (empty if it was green or not measured).
     """
 
     result: str
@@ -124,6 +125,7 @@ class CycleOutcome:
     returns: int
     head_sha: str
     last_round: Optional[review_round.RoundResult]
+    previous_failures: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -135,6 +137,8 @@ class _State:
     returns: int = 0
     review_rounds: int = 0
     previous: Optional[review_round.RoundResult] = None
+    base_suite: Optional[evidence.SuiteReport] = None
+    previous_failures: Tuple[str, ...] = ()
 
 
 class _Finish(Exception):
@@ -148,7 +152,8 @@ class _Finish(Exception):
 def _outcome(state: _State, result: str, reason: Optional[str] = None, detail: Sequence[str] = ()) -> CycleOutcome:
     """Build the outcome of the cycle from its state."""
     return CycleOutcome(
-        result, reason, tuple(detail), state.review_rounds, state.returns, state.head_sha, state.previous
+        result, reason, tuple(detail), state.review_rounds, state.returns, state.head_sha, state.previous,
+        state.previous_failures,
     )
 
 
@@ -185,6 +190,7 @@ def _measure(
     head_sha: str,
     round_k: int,
     iteration: int,
+    base_suite: Optional[evidence.SuiteReport],
 ) -> Tuple[Optional[evidence.SuiteReport], Optional[evidence.RedGreenReport]]:
     """Measure the suite (if the work has TDD) and then the red/green evidence (if the ``test-reviewer`` takes part).
 
@@ -195,7 +201,7 @@ def _measure(
     red_green = None
     if tdd_required:
         suite = tools.measure_suite(tools.round.root, head_sha, review.base_sha, setup.measure_timeout_s)
-        _note(tools, results, gates.check_suite(suite), review.stage, iteration)
+        _note(tools, results, gates.check_suite(suite, base=base_suite), review.stage, iteration)
     if review.with_test_reviewer and _worst(results) in gates.PASSING_OUTCOMES:
         pairs = gates.phase_pairs(commits, briefs.commit_scope(review.request), round_k)
         red_green = tools.red_green_evidence(tools.round.root, pairs, setup.measure_timeout_s)
@@ -203,7 +209,12 @@ def _measure(
 
 
 def check_implementation(
-    setup: CycleSetup, tools: CycleTools, round_k: int, before: git_client.RepoSnapshot, iteration: int
+    setup: CycleSetup,
+    tools: CycleTools,
+    round_k: int,
+    before: git_client.RepoSnapshot,
+    iteration: int,
+    base_suite: Optional[evidence.SuiteReport] = None,
 ) -> ImplementationCheck:
     """Run the gates over what an ``implementer`` left and measure what the reviewers will need.
 
@@ -213,6 +224,8 @@ def check_implementation(
         round_k: Correction round: 0 for the first implementation, ``k`` of ``revisión <k>:`` after.
         before: Photo of the repository taken before launching the ``implementer``.
         iteration: Round number the gates are traced with.
+        base_suite: The suite measured at the base commit, to tell the failures the stage added from the ones
+            the base already had; ``None`` if there is none.
 
     Returns:
         The gates, the worst outcome and the measures. The suite and the evidence are only measured
@@ -240,7 +253,9 @@ def check_implementation(
     suite = None
     red_green = None
     if _worst(results) in gates.PASSING_OUTCOMES:
-        suite, red_green = _measure(setup, tools, results, commits, tdd_required, after.head, round_k, iteration)
+        suite, red_green = _measure(
+            setup, tools, results, commits, tdd_required, after.head, round_k, iteration, base_suite
+        )
     return ImplementationCheck(tuple(results), _worst(results), after.head, diff, suite, red_green)
 
 
@@ -300,7 +315,7 @@ def _implement(
         raise _Finish(_not_accepted(state, REASON_IMPLEMENTER_FAILED, (message,)))
     state.session_id = launch.run.session_id
     try:
-        check = check_implementation(setup, tools, round_k, before, iteration)
+        check = check_implementation(setup, tools, round_k, before, iteration, state.base_suite)
     except board_client.BoardCallError as error:
         round_tools.trace.board_error(error)
         raise _Finish(_not_accepted(state, REASON_GATE_FAILED, (DIFF_CHECK_FAILED_MESSAGE,))) from error
@@ -347,15 +362,27 @@ def _go_back(
     tools.round.trace.phase(board.PHASE_IMPLEMENTING, review.stage, state.review_rounds + 1)
 
 
+def _base_failures(report: evidence.SuiteReport) -> Tuple[str, ...]:
+    """Return the tests that fail in the base (empty if it was green, not measured or its list is unreadable)."""
+    if report.status != evidence.STATUS_RED or report.failures is None:
+        return ()
+    return report.failures
+
+
 def _run(setup: CycleSetup, tools: CycleTools, state: _State) -> CycleOutcome:
     """Run the passes of the cycle; every end of it is a ``_Finish``."""
     review, round_tools = setup.review, tools.round
-    if review.with_test_reviewer:
-        report = tools.measure_suite(round_tools.root, review.base_sha, None, setup.measure_timeout_s)
-        review = dataclasses.replace(review, coverage_reference=evidence.coverage_reference(report))
+    report = tools.measure_suite(round_tools.root, review.base_sha, None, setup.measure_timeout_s)
+    state.base_suite = report
+    state.previous_failures = _base_failures(report)
+    review = dataclasses.replace(
+        review, coverage_reference=evidence.coverage_reference(report), previous_failures=state.previous_failures
+    )
     _set_status(tools, review, board.STATUS_IMPLEMENTING)
     round_tools.trace.phase(board.PHASE_IMPLEMENTING, review.stage, state.review_rounds + 1)
-    brief = briefs.implementer_brief(review.request, review.plan_path, review.base_sha, setup.tdd, round_tools.log)
+    brief = briefs.implementer_brief(
+        review.request, review.plan_path, review.base_sha, setup.tdd, round_tools.log, state.previous_failures
+    )
     resume = None
     round_k = gates.FIRST_ROUND
     while True:

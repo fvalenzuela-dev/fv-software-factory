@@ -73,6 +73,7 @@ OUTCOME_PASSED = "passed"
 OUTCOME_FAILED = "failed"
 OUTCOME_ERROR = "error"
 OUTCOME_SKIPPED = "skipped"
+FAILING_OUTCOMES = (OUTCOME_FAILED, OUTCOME_ERROR)
 CHILD_OUTCOMES = (("failure", OUTCOME_FAILED), ("error", OUTCOME_ERROR), ("skipped", OUTCOME_SKIPPED))
 CLASS_VALID = "valid"
 CLASS_TO_CONFIRM = "to_confirm"
@@ -142,12 +143,15 @@ class SuiteReport:
         reason: Why nothing was measured (Spanish, one short line); ``None`` when measured.
         coverage: Global coverage, or ``None`` if it could not be read.
         diff_coverage: Coverage of the diff, or ``None`` (no base, or ``diff-cover`` failed).
+        failures: ``test_id`` of the tests that failed or errored (collection errors included); ``()`` if the
+            suite is green and ``None`` if they could not be read (not measured, or an unreadable JUnit report).
     """
 
     status: str
     reason: Optional[str]
     coverage: Optional[Coverage]
     diff_coverage: Optional[DiffCoverage]
+    failures: Optional[Tuple[str, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -499,20 +503,34 @@ def measure_suite(
         temp_dir = os.path.dirname(worktree)
         env = child_environment(worktree, temp_dir)
         coverage_path = os.path.join(temp_dir, COVERAGE_REPORT_NAME)
+        junit_path = os.path.join(temp_dir, JUNIT_REPORT_NAME)
         command = [
             python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--cov", "--cov-branch",
-            f"--cov-report=xml:{coverage_path}",
+            f"--cov-report=xml:{coverage_path}", f"--junitxml={junit_path}",
         ]
         run = runner(command, cwd=worktree, timeout_s=timeout_s, env=env)
         status, reason = _status_of(run)
         if reason is not None:
             return _not_measured(reason)
+        failures = () if status == STATUS_GREEN else _read_failures(junit_path)
         text = _read_report(coverage_path)
         coverage = None if text is None else parse_coverage_xml(text)
         diff = None
         if base is not None:
             diff = _measure_diff(python, runner, worktree, temp_dir, base, env, timeout_s)
-        return SuiteReport(status, None, coverage, diff)
+        return SuiteReport(status, None, coverage, diff, failures)
+
+
+def failed_tests(outcomes: Sequence[TestOutcome]) -> Tuple[str, ...]:
+    """Return the ``test_id`` of the tests that failed or errored, in report order."""
+    return tuple(item.test_id for item in outcomes if item.outcome in FAILING_OUTCOMES)
+
+
+def _read_failures(junit_path: str) -> Optional[Tuple[str, ...]]:
+    """Read the failing tests of a JUnit report; ``None`` if it is missing, big or unreadable."""
+    text = _read_report(junit_path)
+    outcomes = None if text is None else parse_junit(text)
+    return None if outcomes is None else failed_tests(outcomes)
 
 
 def coverage_reference(report: SuiteReport) -> Optional[float]:

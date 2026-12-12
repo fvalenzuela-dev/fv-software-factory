@@ -27,6 +27,7 @@ import verdicts
 SUMMARY_LIMIT = 60_000
 MAX_COMMITS = 50
 MAX_FILES = 100
+MAX_PREVIOUS_FAILURES = 50
 TITLE_LIMIT = 200
 DESCRIPTION_LIMIT = 1_000
 CRITERION_LIMIT = 500
@@ -96,6 +97,7 @@ HEADING_FILES = "Archivos"
 HEADING_VERIFY = "Cómo verificarlo"
 HEADING_WHY_NOT = "Por qué no se aceptó"
 HEADING_MINOR = "Observaciones menores"
+HEADING_PREVIOUS_FAILURES = "Fallas previas, no atribuibles a la etapa"
 HEADING_COST = "Costo"
 FACT_RESULT = "Resultado"
 FACT_REASON = "Motivo"
@@ -138,6 +140,7 @@ class RunEnding:
         returns: Times the work went back to the ``implementer``.
         head_sha: Last ``HEAD`` known.
         observations: Pairs ``(reviewer, observation)`` of the last round, blocking and minor.
+        previous_failures: Tests that already failed in the base commit (not attributable to the stage).
     """
 
     result: str
@@ -147,6 +150,7 @@ class RunEnding:
     returns: int
     head_sha: str
     observations: Tuple[Tuple[str, verdicts.Observation], ...]
+    previous_failures: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -190,7 +194,7 @@ def ending_from_cycle(outcome: review_cycle.CycleOutcome) -> RunEnding:
     return RunEnding(
         result=_stopped_result(outcome.result, outcome.reason), reason=outcome.reason,
         detail=tuple(outcome.detail), review_rounds=outcome.review_rounds, returns=outcome.returns,
-        head_sha=outcome.head_sha, observations=observations,
+        head_sha=outcome.head_sha, observations=observations, previous_failures=tuple(outcome.previous_failures),
     )
 
 
@@ -344,6 +348,14 @@ def _why_not(ending: RunEnding) -> List[str]:
     return lines + _observation_lines(ending, verdicts.TAG_BLOCKING)
 
 
+def _previous_failures(ending: RunEnding) -> List[str]:
+    """Return the section of the tests that already failed in the base, or nothing if there are none."""
+    if not ending.previous_failures:
+        return []
+    items = [inline_code(item, FIELD_LIMIT) for item in ending.previous_failures]
+    return _heading(HEADING_PREVIOUS_FAILURES) + _limited_items(items, MAX_PREVIOUS_FAILURES)
+
+
 def _cost(request: request_module.Request, meter: spending.RunMeter) -> List[str]:
     """Return the section of what the run cost: money, time and agents."""
     spent = SPENT_FORMAT.format(spent=meter.spent_usd, budget=request.limits.budget_usd)
@@ -400,6 +412,7 @@ def render_summary(
     minor = _observation_lines(ending, verdicts.TAG_MINOR)
     if minor:
         lines += _heading(HEADING_MINOR) + minor
+    lines += _previous_failures(ending)
     lines += _cost(request, meter)
     return _fit(lines)
 

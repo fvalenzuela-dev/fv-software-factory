@@ -983,8 +983,16 @@ def diff_coverage(percent, changed_lines=10):
     )
 
 
-def suite_report(status=GREEN, reason=None, coverage=COVERAGE, diff=None):
-    return evidence.SuiteReport(status, reason, coverage, diff)
+def suite_report(status=GREEN, reason=None, coverage=COVERAGE, diff=None, failures=None):
+    extra = {} if failures is None else {"failures": failures}
+    return evidence.SuiteReport(status, reason, coverage, diff, **extra)
+
+
+RED = evidence.STATUS_RED
+
+
+def red_report(*failures):
+    return suite_report(status=RED, failures=tuple(failures))
 
 
 def test_check_suite_passes_a_green_suite_with_enough_diff_coverage():
@@ -1050,6 +1058,8 @@ def test_check_suite_data_has_the_figures_and_never_the_pytest_output():
         "branches_percent": 95.12,
         "diff_percent": 85.0,
         "changed_lines": 8,
+        "new_failures": None,
+        "previous_failures": None,
     }
 
 
@@ -1062,7 +1072,89 @@ def test_check_suite_data_without_measurements_has_none_values():
         "branches_percent": None,
         "diff_percent": None,
         "changed_lines": None,
+        "new_failures": None,
+        "previous_failures": None,
     }
+
+
+def test_check_suite_with_only_previous_failures_is_friction_that_names_them():
+    result = gates.check_suite(red_report("t::a"), base=red_report("t::a"))
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+    assert result.reasons == (gates.SUITE_PREVIOUS_FAILURES_MESSAGE.format(tests="t::a"),)
+    assert "fallas previas, no atribuibles a la etapa" in result.reasons[0]
+
+
+def test_check_suite_with_a_new_failure_returns_and_names_only_the_new_one():
+    result = gates.check_suite(red_report("t::a", "t::b"), base=red_report("t::a"))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == (gates.SUITE_NEW_FAILURES_MESSAGE.format(tests="t::b"),)
+    assert "t::a" not in result.reasons[0]
+
+
+def test_check_suite_with_a_green_base_returns_the_failures_as_new():
+    result = gates.check_suite(red_report("t::a"), base=suite_report(failures=()))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == (gates.SUITE_NEW_FAILURES_MESSAGE.format(tests="t::a"),)
+
+
+INCOMPARABLE_BASES = {
+    "not_measured": lambda: suite_report(status=evidence.STATUS_NOT_MEASURED, reason="x"),
+    "no_list": lambda: suite_report(status=RED, failures=None),
+    "no_base": lambda: None,
+}
+
+
+@pytest.mark.parametrize("make_base", INCOMPARABLE_BASES.values(), ids=INCOMPARABLE_BASES.keys())
+def test_check_suite_without_a_comparable_base_keeps_the_red_message(make_base):
+    result = gates.check_suite(red_report("t::a"), base=make_base())
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == (gates.SUITE_RED_MESSAGE,)
+
+
+def test_check_suite_with_an_unreadable_failure_list_in_head_keeps_the_red_message():
+    result = gates.check_suite(suite_report(status=RED, failures=None), base=red_report("t::a"))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == (gates.SUITE_RED_MESSAGE,)
+
+
+def test_check_suite_with_a_red_head_and_an_empty_failure_list_keeps_the_red_message():
+    result = gates.check_suite(red_report(), base=red_report("t::a"))
+
+    assert result.reasons == (gates.SUITE_RED_MESSAGE,)
+
+
+def test_check_suite_green_head_passes_even_if_the_base_was_red():
+    result = gates.check_suite(suite_report(failures=()), base=red_report("t::a"))
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_check_suite_data_has_the_counts_of_the_failures_and_never_their_text():
+    result = gates.check_suite(red_report("t::a", "t::b", "t::c"), base=red_report("t::a"))
+
+    assert result.data["new_failures"] == 2
+    assert result.data["previous_failures"] == 1
+    assert "t::a" not in str(result.data)
+
+
+def test_check_suite_previous_failures_keep_the_low_diff_friction_too():
+    result = gates.check_suite(
+        suite_report(status=RED, failures=("t::a",), diff=diff_coverage(10.0)), base=red_report("t::a"),
+    )
+
+    assert result.outcome == gates.OUTCOME_FRICTION
+    assert len(result.reasons) == 2
+
+
+def test_check_suite_ids_with_line_breaks_stay_on_one_line():
+    result = gates.check_suite(red_report("t::a\nforged"), base=suite_report(failures=()))
+
+    assert "\n" not in result.reasons[0]
 
 
 def test_check_suite_red_with_low_diff_still_returns_and_keeps_both_reasons():
