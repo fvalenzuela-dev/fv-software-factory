@@ -17,14 +17,14 @@ Catálogo y convenciones de los agentes del harness. Este archivo también sirve
 | [`planner`](./agents/planner.md) | Diseña un plan de **una sola etapa** como JSON (`schemas/plan.schema.json`) en `.harness/planes/` (local, fuera de git; ver [Identificador de trabajo](#identificador-de-trabajo-ticket)); declara los casos de prueba, la documentación que cambia (`R-09`) y criterios de aceptación; usa `blockers` solo por un requisito faltante o una decisión de diseño | Read, Grep, Glob, Bash (lectura y `schema_check`), Write/Edit (solo `.harness/planes/`), Skill | opus | Borrador v1 |
 | [`implementer`](./agents/implementer.md) | Implementa una etapa del plan en TDD estricto (🔴 pruebas y 🟢 código, en commits de la rama de trabajo), corrige la etapa devuelta o implementa un encargo directo sin plan ([Camino directo](#camino-directo)), con `coding-standards` y `testing-standards` y la documentación de la etapa (`R-09`); en toda devolución usa el `k` del encargo y deja al menos un commit nuevo | Read, Edit, Write, Grep, Glob, Bash, Skill | sonnet | Borrador v1 |
 | [`reviewer`](./agents/reviewer.md) | Revisor general: verifica el plan **y** `coding-standards` (citando `R-XX`), incluida la documentación al día (`R-09`). Con el contrato de veredicto. En el [camino directo](#camino-directo) hace la revisión liviana, sin `test-reviewer` | Read, Grep, Glob, Bash (lectura + linter/type-check; tests solo si no participa el `test-reviewer`), Skill | opus | Borrador v1 |
-| [`test-reviewer`](./agents/test-reviewer.md) | Revisor de pruebas: veredicto de la etapa con código; cobertura ≥ 80 % sobre lo cambiado, calidad de las pruebas (`T-XX`) y evidencia TDD (`T-12`). Responde con el contrato de veredicto. Usa la suite y la evidencia rojo/verde que mide el coordinador (`coordinator/evidence.py`) y, si dicen `no medida` o no vienen, las mide como siempre | Read, Grep, Glob, Bash (lectura + pruebas, cobertura, mutación, carga local), Skill | sonnet | Borrador v1 |
+| [`test-reviewer`](./agents/test-reviewer.md) | Revisor de pruebas: veredicto de la etapa con código; cobertura ≥ 80 % sobre lo cambiado, calidad de las pruebas (`T-XX`) y evidencia TDD (`T-12`). Con el contrato de veredicto. Usa la suite y la evidencia rojo/verde que mide el coordinador (`coordinator/evidence.py`) y, si dicen `no medida` o no vienen, sigue `skills/testing-standards/medicion-manual.md` | Read, Grep, Glob, Bash (lectura + pruebas, cobertura, mutación, carga local), Skill | sonnet | Borrador v1 |
 
 ## Skills compartidas
 
 | Skill | Propósito | La usan |
 |---|---|---|
 | [`coding-standards`](./skills/coding-standards/SKILL.md) | Reglas de código y de documentación (`R-01` a `R-10`) y la tabla "Lenguaje del proyecto", único lugar de la detección | `planner` (define), `implementer` (aplica), `reviewer` (verifica); `test-reviewer`, solo la tabla de detección |
-| [`testing-standards`](./skills/testing-standards/SKILL.md) | Reglas de pruebas (`T-01` a `T-12`): cobertura ≥ 80 % sobre el diff, tipos de prueba, calidad, carga, mutación y TDD estricto | `planner` (define), `implementer` (aplica), `test-reviewer` (verifica) |
+| [`testing-standards`](./skills/testing-standards/SKILL.md) | Reglas de pruebas (`T-01` a `T-12`): cobertura ≥ 80 % sobre el diff, tipos de prueba, calidad, carga, mutación y TDD estricto; referencia `medicion-manual.md` | `planner` (define), `implementer` (aplica), `test-reviewer` (verifica) |
 | [`lang-python`](./skills/lang-python/SKILL.md) | Reglas específicas de Python (`PY-01` a `PY-08`): nombres, type hints, docstrings, versión mínima y comandos de pruebas, mutación, linter y tipos | Los cuatro agentes con `Skill`, si `coding-standards` detecta Python |
 
 ## Identificador de trabajo (`<TICKET>`)
@@ -46,7 +46,7 @@ El plan vive en [`agents/planner.md`](./agents/planner.md) y [`schemas/plan.sche
 
 ## Camino directo
 
-Los cambios chicos y claros no necesitan plan: el camino lo declara el pedido (sin clasificador, D4) con `path` (`directo` o `completo`; ausente es `completo`) y, en el directo, `run_flow` lanza a un solo `implementer` sin `explorer` ni `planner`, sin plan y sin `test-reviewer`. El **camino completo** lanza al `explorer`, al `planner` (plan validado por Python) y al ciclo con sus revisores. Los pedidos que no cambian el repo (preguntas, explicaciones, git) no son de ningún camino.
+Los cambios chicos y claros no necesitan plan: el camino lo declara el pedido (sin clasificador, D4) con `path` (`directo` o `completo`; ausente es `completo`) y, en el directo, `run_flow` lanza a un solo `implementer` sin `explorer` ni `planner`, sin plan y sin `test-reviewer`. El **camino completo** lanza al `explorer`, al `planner` (plan validado por Python) y al ciclo con sus revisores. Los pedidos que no cambian el repo (preguntas, git) no son de ningún camino.
 
 Los criterios del camino directo (un solo objetivo, requisitos claros, sin decisiones de diseño, fuera de zonas sensibles) y sus umbrales (constantes de [`board/board.py`](./board/board.py), que `diff-check` mide) están en [`docs/coordinador.md`](./docs/coordinador.md#camino-directo-detalle). Con código, TDD estricto con ámbito `<id>` sin `-E<N>` (`T-12`); solo documentación o configuración, el `reviewer` revisa igual los criterios del encargo, la coherencia y `R-09` (nunca se aprueba sola).
 
@@ -122,7 +122,7 @@ Todo agente o skill de revisión debe terminar su respuesta con este bloque, par
 
 Orden de los revisores: en serie, `reviewer` y luego `test-reviewer` (D11); todos revisan aunque uno rechace (D88).
 
-Tope de devoluciones (D87): la tercera devolución al `implementer`, por rechazo o por compuerta, termina la corrida como no aceptada (`three_rejections`). Lectura del bloque: `Resultado` y `Confianza` exactos; un `APROBADA` con `[bloqueante]` cuenta como `RECHAZADA`. Detalle en [`docs/coordinador.md`](./docs/coordinador.md#tope-de-devoluciones-y-lectura-del-veredicto).
+Tope de devoluciones (D87): la tercera devolución al `implementer`, por rechazo o por compuerta, termina la corrida como no aceptada (`three_rejections`). Lectura: `Resultado` y `Confianza` exactos; un `APROBADA` con `[bloqueante]` cuenta como `RECHAZADA`. Detalle en [`docs/coordinador.md`](./docs/coordinador.md#tope-de-devoluciones-y-lectura-del-veredicto).
 
 Regla de omisión: un revisor que no responde o no entrega el bloque de veredicto cuenta como confianza < 0.7 en la etapa.
 

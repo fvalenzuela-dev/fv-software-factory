@@ -56,7 +56,7 @@ harness/
 │   ├── plugin.json        # Manifiesto del plugin (nombre, versión, descripción)
 │   └── marketplace.json   # Marketplace `fabrica-marketplace` con el plugin `fabrica` (sin versión propia: vive en plugin.json)
 ├── agents/                # Definiciones de agentes y sub-agentes
-├── skills/                # Una carpeta por skill, con su SKILL.md
+├── skills/                # Una carpeta por skill, con su SKILL.md y referencias opcionales
 ├── hooks/
 │   ├── hooks.json         # Registro de hooks por evento
 │   └── scripts/           # Scripts que ejecutan los hooks
