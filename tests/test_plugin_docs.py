@@ -740,6 +740,7 @@ IMPLEMENTER_REQUIRED_PHRASES = [
     "## Encargo directo:",
     "## Etapa <N>",
     "suite verde",
+    "## Verificación",
 ]
 IMPLEMENTER_FORBIDDEN_PHRASES = [
     "cobertura sobre el diff",
