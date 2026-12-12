@@ -170,11 +170,17 @@ class FakeTrace:
         )
 
     def agent_start(
-        self, agent: str, session_id: str, stage: Optional[int] = None, iteration: Optional[int] = None
+        self,
+        agent: str,
+        session_id: str,
+        stage: Optional[int] = None,
+        iteration: Optional[int] = None,
+        model: Optional[str] = None,
     ) -> None:
-        self.starts.append(
-            {"agent": agent, "session_id": session_id, "stage": stage, "iteration": iteration}
-        )
+        start = {"agent": agent, "session_id": session_id, "stage": stage, "iteration": iteration}
+        if model is not None:
+            start["model"] = model
+        self.starts.append(start)
 
     def totals(self, meter: spending.RunMeter) -> None:
         self.totals_calls.append(meter)

@@ -264,3 +264,21 @@ def test_script_session_end_closes_a_blocked_call_with_no_output(root, tmp_path)
     assert "abc123" not in stored[0][1]
     assert kinds.count("tool_denied") == 1
     assert "session_end" in kinds
+
+
+def test_post_tool_use_with_a_transcript_runs_as_a_process_exits_zero_and_prints_nothing(root, tmp_path):
+    transcript = tmp_path / "main.jsonl"
+    usage = {"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4}
+    line = {"type": "assistant", "message": {"id": "m1", "model": "claude-opus-5-5", "content": [], "usage": usage}}
+    transcript.write_text(json.dumps(line) + "\n", encoding="utf-8")
+    pre = payload("PreToolUse", tool_name="Bash", tool_use_id="t1", tool_input={"command": "ls"})
+    post = payload("PostToolUse", tool_name="Bash", tool_use_id="t1", tool_response={"stdout": "x"}, transcript_path=str(transcript))
+
+    run_hook(pre, root)
+    result = run_hook(post, root)
+
+    assert (result.returncode, result.stdout, result.stderr) == (SUCCESS_EXIT_CODE, "", "")
+    conn = sqlite3.connect(str(root / ".harness" / "traces.db"))
+    stored = conn.execute("SELECT context_tokens FROM agents WHERE agent_id = ?", ("main:s1",)).fetchall()
+    conn.close()
+    assert stored == [(8,)]

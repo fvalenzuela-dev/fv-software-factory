@@ -42,7 +42,7 @@ class Setup:
 
     def __init__(
         self, outcome, budget=BUDGET, total=TOTAL_TIMEOUT, elapsed_s=0.0, before=None, error=None,
-        stopped=False, new_session_id=None,
+        stopped=False, new_session_id=None, plugin_dir=PLUGIN_DIR,
     ):
         self.clock = FakeClock()
         limits = request.Limits(budget_usd=budget, agent_timeout_s=AGENT_TIMEOUT, total_timeout_s=total)
@@ -53,7 +53,7 @@ class Setup:
         self.runner = FakeRunner(outcome, self.clock, elapsed_s, before, error)
         extra = {} if new_session_id is None else {"new_session_id": new_session_id}
         self.launcher = launcher.Launcher(
-            self.meter, self.control, self.trace, self.log, PLUGIN_DIR, CWD,
+            self.meter, self.control, self.trace, self.log, plugin_dir, CWD,
             runner=self.runner, clock=self.clock, **extra,
         )
 
@@ -355,6 +355,54 @@ def test_resume_records_agent_start_with_the_resumed_id_and_no_session_id():
     args = setup.runner.calls[0]["args"]
     assert "--session-id" not in args
     assert args[args.index("--resume") + 1] == SESSION_ID
+
+
+def write_agent(plugin_dir: Path, name: str, text: str) -> None:
+    folder = plugin_dir / "agents"
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}.md").write_text(text, encoding="utf-8")
+
+
+def test_launch_records_the_model_declared_in_the_frontmatter_of_the_agent(tmp_path):
+    write_agent(tmp_path, NAME, "---\nname: reviewer\ndescription: x\nmodel: sonnet\n---\n\nBody model: opus\n")
+    setup = ok_setup(plugin_dir=str(tmp_path), new_session_id=lambda: NEW_SESSION_ID)
+
+    setup.launcher.launch(NAME, PROMPT, stage=1, iteration=1)
+
+    assert setup.trace.starts == [
+        {"agent": FULL_NAME, "session_id": NEW_SESSION_ID, "stage": 1, "iteration": 1, "model": "sonnet"}
+    ]
+
+
+def test_launch_without_a_definition_file_records_no_model_and_still_launches(tmp_path):
+    setup = ok_setup(plugin_dir=str(tmp_path))
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.run is not None
+    assert "model" not in setup.trace.starts[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["---\nname: reviewer\n---\nBody\n", "no frontmatter\nmodel: sonnet\n", "---\nmodel:\n---\n", "---\nmodel: sonnet\n"],
+    ids=["no-model", "no-frontmatter", "empty-model", "unclosed-frontmatter"],
+)
+def test_launch_records_no_model_when_the_frontmatter_has_none(tmp_path, text):
+    write_agent(tmp_path, NAME, text)
+    setup = ok_setup(plugin_dir=str(tmp_path))
+
+    result = setup.launcher.launch(NAME, PROMPT)
+
+    assert result.run is not None
+    assert "model" not in setup.trace.starts[0]
+
+
+def test_agent_model_reads_only_the_model_line_of_the_frontmatter(tmp_path):
+    write_agent(tmp_path, NAME, "---\nname: reviewer\nmodel: opus\ntools: Read\n---\nmodel: haiku\n")
+
+    assert launcher.agent_model(str(tmp_path), NAME) == "opus"
+    assert launcher.agent_model(str(tmp_path), "missing") is None
 
 
 def test_default_session_id_is_a_fresh_uuid_each_launch():
