@@ -20,7 +20,7 @@ MARKDOWN_LINK_PATTERN = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
 REPO_PATH_PATTERN = re.compile(r"`((?:agents|skills|commands)/[\w./-]+\.md)`")
 SKILL_CITATION_PATTERN = re.compile(r"(?<![/\w])fabrica:([\w-]+)")
 CITATION_SOURCES = ["skills/*/SKILL.md", "commands/*.md", "agents/*.md"]
-LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "agents/*.md", "skills/*/SKILL.md", "commands/*.md"]
+LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "docs/*.md", "agents/*.md", "skills/*/SKILL.md", "commands/*.md"]
 PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
 AGENTS_FILE = "AGENTS.md"
 CHANGELOG_FILE = "CHANGELOG.md"
@@ -29,7 +29,7 @@ RENAMED_PLUGIN_FORBIDDEN_PHRASES = ["harness" + ":tablero", "harness" + "@harnes
 RENAMED_PLUGIN_SOURCES = [
     "AGENTS.md",
     "README.md",
-    "docs/sandbox.md",
+    "docs/*.md",
     "agents/*.md",
     "skills/*/SKILL.md",
     "commands/*.md",
@@ -117,7 +117,15 @@ REMOVED_AGENTS_RELEASE = "0.15.0"
 REMOVED_AGENTS_RELEASE_TITLE = f"## [{REMOVED_AGENTS_RELEASE}]"
 CHANGELOG_SAMPLE_BODY = "\n### Agregado\n- algo\n\n"
 CHANGELOG_SAMPLE_OLD = "## [0.1.0] - 2026-01-01\n### Agregado\n- viejo\n"
-DOC_FILES = ["AGENTS.md", "README.md"]
+DETAIL_DOCS = [
+    "docs/coordinador.md",
+    "docs/estado-de-trabajos.md",
+    "docs/trazas.md",
+    "docs/tablero.md",
+    "docs/sandbox.md",
+]
+DOC_FILES = ["AGENTS.md", "README.md", *DETAIL_DOCS]
+AGENTS_MAX_BYTES = 20_000
 RENAMED_SKILL_OLD_NAME = "batch" + "-flow"
 NO_BATCH_FILES = [
     "agents/planner.md",
@@ -127,10 +135,11 @@ NO_BATCH_FILES = [
     "skills/testing-standards/SKILL.md",
     "AGENTS.md",
     "README.md",
+    *DETAIL_DOCS,
     *sorted(str(path.relative_to(REPO_ROOT)) for path in REPO_ROOT.glob("commands/*.md")),
 ]
 HISTORICAL_LINE_PATTERN = re.compile(r"hist[óo]ric[ao]", re.IGNORECASE)
-HISTORICAL_EXEMPT_FILES = ["AGENTS.md", "README.md"]
+HISTORICAL_EXEMPT_FILES = ["AGENTS.md", "README.md", *DETAIL_DOCS]
 HISTORICAL_PROMPT_SAMPLE = "Las tandas ya no existen (nota histórica).\nUna línea limpia."
 BATCH_VOCABULARY_PATTERN = re.compile(
     r"\btandas?\b|\bbatch(?:es)?\b|--batch|--scope|approve_batch|overlap-check|batch-flow|--mode batch",
@@ -403,7 +412,7 @@ def test_file_does_not_mention_batches(relative):
 
 
 def test_historical_exemption_is_only_for_the_listed_files():
-    assert HISTORICAL_EXEMPT_FILES == ["AGENTS.md", "README.md"]
+    assert HISTORICAL_EXEMPT_FILES == ["AGENTS.md", "README.md", *DETAIL_DOCS]
     assert batch_vocabulary_lines(HISTORICAL_PROMPT_SAMPLE) == [HISTORICAL_PROMPT_SAMPLE.splitlines()[0]]
     assert batch_vocabulary_lines(HISTORICAL_PROMPT_SAMPLE, allow_historical=True) == []
 
@@ -1034,3 +1043,21 @@ def test_lanzar_command_allows_reading_a_github_issue():
 @pytest.mark.parametrize("phrase", LANZAR_ISSUE_PHRASES)
 def test_lanzar_command_explains_how_to_link_a_github_issue(phrase: str):
     assert phrase in read_repo_file(LANZAR_COMMAND_FILE)
+
+
+def test_agents_file_stays_below_the_size_limit():
+    size = len(read_repo_file(AGENTS_FILE).encode("utf-8"))
+
+    assert size < AGENTS_MAX_BYTES
+
+
+@pytest.mark.parametrize("relative", DETAIL_DOCS)
+def test_detail_document_exists(relative):
+    assert (REPO_ROOT / relative).is_file()
+
+
+@pytest.mark.parametrize("relative", DETAIL_DOCS)
+def test_agents_file_links_each_detail_document(relative):
+    text = read_repo_file(AGENTS_FILE)
+
+    assert f"]({relative})" in text or f"](./{relative})" in text

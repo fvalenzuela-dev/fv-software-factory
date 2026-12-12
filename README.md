@@ -32,11 +32,21 @@ Una corrida tiene **una sola etapa**: la implementa un `implementer` desde el SH
 
 Cada pedido que cambia el repo irá por uno de **dos caminos**: el **directo** (`implementer` y un solo revisor liviano, para cambios chicos y claros, sin decisiones de diseño ni zonas sensibles) o el **completo** (`explorer`, `planner`, `implementer` y dos revisores). La clasificación y el procedimiento los escribirá Python en la Fase 2; los umbrales están en las constantes de `board/board.py`. Ver [AGENTS.md → Camino directo](./AGENTS.md#camino-directo).
 
-Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harness/` (`board.json` con etapas y rondas de revisión, y los veredictos completos de cada revisor en `trabajos/<id>/veredictos/`), escrito con `board/board.py` e ignorado por git de forma local, así `git status` no cambia. Ver [AGENTS.md → Estado de trabajos](./AGENTS.md#estado-de-trabajos-boardjson).
+Cada proyecto donde corre el harness guarda el estado de sus trabajos en `.harness/` (`board.json` con etapas y rondas de revisión, y los veredictos completos de cada revisor en `trabajos/<id>/veredictos/`), escrito con `board/board.py` e ignorado por git de forma local, así `git status` no cambia. Ver [AGENTS.md → Estado de trabajos](./AGENTS.md#estado-de-trabajos-boardjson) y [docs/estado-de-trabajos.md](./docs/estado-de-trabajos.md).
 
 Los planes son de una sola etapa y los escribe el `planner` como JSON (contrato en `schemas/plan.schema.json`) en `.harness/planes/<id>-<yyyymmdd>.json`: son locales, no se commitean ni viajan con la rama (para seguir en otra máquina hay que copiar `.harness/`), y la etapa se aprueba sin commit de aprobación. El plan cubre la tarea completa sin tope de archivos ni de líneas, y `blockers` solo se usa por un requisito faltante o una decisión de diseño.
 
 Cada cambio deja `README.md` y `AGENTS.md` al día en la misma etapa (regla `R-09`). Ver [AGENTS.md → Documentación viva](./AGENTS.md#documentación-viva).
+
+### Dónde está la documentación
+
+- **`README.md`** (este archivo): qué es el harness, cómo instalarlo y usarlo.
+- **`AGENTS.md`**: lo esencial para un agente (catálogo, skills, reglas de seguridad, contrato de veredicto, TDD y convenciones) y un índice del resto.
+- **[`docs/coordinador.md`](./docs/coordinador.md)**: el detalle de cada módulo de `coordinator/`.
+- **[`docs/estado-de-trabajos.md`](./docs/estado-de-trabajos.md)**: `board.json`, los subcomandos de `board.py`, los planes, los veredictos y la cola de trabajo.
+- **[`docs/trazas.md`](./docs/trazas.md)**: `traces.db`, sus consultas, el enmascarado de secretos y el hook `capture_trace.py`.
+- **[`docs/tablero.md`](./docs/tablero.md)**: `/fabrica:lanzar`, `/fabrica:tablero` y el servidor del visor.
+- **[`docs/sandbox.md`](./docs/sandbox.md)**: el contenedor, el lanzador y los módulos de `sandbox/`.
 
 ## Estructura propuesta
 
@@ -55,7 +65,7 @@ harness/
 ├── schemas/               # plan.schema.json (contrato del plan de una etapa) y request.schema.json (contrato del pedido); los valida board/schema_check.py
 ├── coordinator/           # Fase 2: runner de procesos (grupo, timeout, PID), carga del pedido (valida y deriva id, rama, camino y topes) y lanzamiento de agentes con `claude -p`, con su costo y modelo, tabla de precios de respaldo y medidor de gasto y tiempo de la corrida, cliente de `board.py`, cliente git (rama, SHA base y fotos del repo) y compuertas (nadie más tocó el repo, TDD en los commits, rutas permitidas y tamaño), lectura del bloque de veredicto de los revisores y compuerta de consistencia, encargos de cada agente (`explorer`, `planner`, `implementer` y revisores) con el texto ajeno en bloques de datos y bitácora corta de la corrida (lectura y compuerta del informe del `explorer`), registro de fases, compuertas, agentes y costos en `traces.db`, suite, cobertura y evidencia rojo/verde medidas por Python en un worktree temporal (`evidence.py`) y entregadas al `test-reviewer` en su encargo (la compuerta de la suite compara con la base y no cobra al `implementer` las fallas que ya estaban allí), registro del agente en curso, `stop.py` para cortar una corrida desde fuera y lanzador de un agente con topes (`launcher.py`: marca de corte, gasto y tiempo restantes, cobro, traza y bitácora) y ronda de revisión en serie (`review_round.py`: repo intacto por revisor, veredicto guardado y registrado, `combine`) y ciclo de implementación y corrección con `--resume`, máx. 3 devoluciones (`review_cycle.py`) y resumen de la corrida en Markdown (`summary.py`: `docs/tareas/<id>.md` y copia local; el commit, el push y el PR los hace el cierre) y piezas de publicación (`git_client.push_branch` con refspec explícito sin push a ramas protegidas, `closing.py`: compuerta `publish_checks`, PR con `gh` solo si se acepta) y guarda de comandos compartida por el push y el PR (`command_guard.py`: por token contra `merge` y `--force`, y una sola traducción de un proceso fallido) y cierre de la corrida en una sola llamada (`closing.close_run`: resumen, commit, push, PR si se acepta, `close` y totales; un fallo de publicación no cambia el resultado) y lectura del plan y fase de plan (`planning.py`: `explorer` y `planner` con un reintento cada uno y plan validado por Python), flujo de una corrida (`run_flow.py`: rama, camino completo o directo y cierre garantizado) y su CLI (`run.py`)
 ├── sandbox/               # Fase 0: contenedor Docker, cortafuegos, rescate de traces.db y los experimentos E1 a E14
-├── docs/                  # sandbox.md (decisiones y experimentos del contenedor)
+├── docs/                  # detalle técnico: coordinador.md, estado-de-trabajos.md, trazas.md, tablero.md y sandbox.md (decisiones y experimentos del contenedor)
 ├── AGENTS.md
 └── README.md
 ```
@@ -160,7 +170,7 @@ Para ver las corridas de la fábrica del proyecto, con las fichas de cada reviso
 
 #### Trazas capturadas por hooks
 
-En un proyecto que ya tiene la carpeta `.harness/`, el harness guarda solo, mediante hooks, la historia de cada sesión (agentes, herramientas con sus duraciones, tokens y mensajes) en `.harness/traces.db`, una base local que no se commitea. No bloquea ni imprime nada, y no guarda el contenido de los archivos que se leen o escriben; los secretos se enmascaran. Para apagarla, defina `HARNESS_TRACES=off`, por ejemplo en `env` de `~/.claude/settings.json`: `{"env": {"HARNESS_TRACES": "off"}}`. Ver [AGENTS.md → Hooks informativos](./AGENTS.md#hooks-informativos).
+En un proyecto que ya tiene la carpeta `.harness/`, el harness guarda solo, mediante hooks, la historia de cada sesión (agentes, herramientas con sus duraciones, tokens y mensajes) en `.harness/traces.db`, una base local que no se commitea. No bloquea ni imprime nada, y no guarda el contenido de los archivos que se leen o escriben; los secretos se enmascaran. Para apagarla, defina `HARNESS_TRACES=off`, por ejemplo en `env` de `~/.claude/settings.json`: `{"env": {"HARNESS_TRACES": "off"}}`. Ver [AGENTS.md → Hooks informativos](./AGENTS.md#hooks-informativos) y [docs/trazas.md](./docs/trazas.md).
 
 ### Actualizar
 

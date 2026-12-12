@@ -1,6 +1,6 @@
 ---
 name: coding-standards
-description: Reglas de código obligatorias del harness (idioma de identificadores y comentarios, mensajes al usuario, código comentado, literales en comparaciones y retornos, convenciones de nombres, que remite a la skill del lenguaje, y sin código duplicado) y documentación viva (README.md y AGENTS.md al día en cada cambio). Define también qué skill de lenguaje cargar según los manifiestos del proyecto. Cargar SIEMPRE antes de escribir, modificar, documentar o revisar código. La usan el implementer al programar, los revisores al verificar, y el planner y el test-reviewer para detectar el lenguaje.
+description: Reglas de código obligatorias del harness (idioma de identificadores y comentarios, mensajes al usuario, código comentado, literales en comparaciones y retornos, convenciones de nombres, que remite a la skill del lenguaje, y sin código duplicado) y documentación viva (README.md, AGENTS.md y el detalle en docs/ al día en cada cambio). Define también qué skill de lenguaje cargar según los manifiestos del proyecto. Cargar SIEMPRE antes de escribir, modificar, documentar o revisar código. La usan el implementer al programar, los revisores al verificar, y el planner y el test-reviewer para detectar el lenguaje.
 ---
 
 # Reglas de código
@@ -177,7 +177,7 @@ AGENTS.md  → en "Comandos": "- `npm run seed`: carga datos de ejemplo."
 - **Es documentable:** comportamiento visible para quien usa el proyecto, comandos o scripts, configuración y variables de entorno, instalación y dependencias, estructura de carpetas, convenciones de código o de trabajo, comandos de build/test/lint y, en el harness, agentes, skills, hooks y comandos.
 - **No lo es:** refactor interno sin efecto visible, cambios solo en pruebas, correcciones que no alteran lo documentado y formato. La etapa lo declara con una línea: "sin cambios de documentación — <motivo>".
 - **`README.md`** (para personas): qué es el proyecto, cómo instalarlo, configurarlo y usarlo, y cómo correr lo básico.
-- **`AGENTS.md`** (para agentes de IA): convenciones, estructura y dónde está cada cosa, comandos de build/test/lint, reglas y restricciones.
+- **`AGENTS.md`** (para agentes de IA): lo esencial (convenciones, estructura, comandos de build/test/lint, reglas y restricciones) y un índice de dónde está cada cosa. Cuando el detalle técnico de cada módulo haría crecer `AGENTS.md`, ese detalle vive en documentos de `docs/` enlazados desde `AGENTS.md`, y se actualiza allí.
 - **`AGENTS.md` es la fuente única para agentes de IA** (estándar abierto que leen Codex, Gemini CLI, Claude y otros). `CLAUDE.md`, `GEMINI.md` y similares solo lo referencian (en `CLAUDE.md`, la línea `@AGENTS.md`) y, como mucho, agregan lo exclusivo de su herramienta. Si el proyecto tiene instrucciones generales en `CLAUDE.md`, se mueven a `AGENTS.md`. No se crea un `CLAUDE.md` o `GEMINI.md` que el proyecto no tenga.
 - **Si el archivo no existe, se crea** con lo mínimo que exige el cambio, no con toda la documentación del proyecto.
 - **Breve y sin duplicar:** un dato vive en un solo archivo y el otro lo enlaza. Se actualiza la sección afectada; no se reescribe el archivo.
