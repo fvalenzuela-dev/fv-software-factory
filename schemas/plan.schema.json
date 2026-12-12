@@ -27,7 +27,7 @@
     },
     "blockers": {
       "type": "array",
-      "description": "Motivos por los que la etapa no puede empezar: falta un requisito, hay una decisión de diseño que pide una persona. Si no está vacía, la corrida termina como no aceptada.",
+      "description": "Motivos por los que la etapa no puede empezar: falta un requisito o hay una decisión de diseño que pide una persona. Si no está vacía, la corrida termina como no aceptada.",
       "items": {"type": "string", "minLength": 1}
     },
     "stage": {
