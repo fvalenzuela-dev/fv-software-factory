@@ -865,3 +865,9 @@ def test_lanzar_command_launches_as_soon_as_the_check_passes():
 
 def test_lanzar_command_does_not_ask_about_an_existing_request_and_uses_a_suffix():
     assert LANZAR_SUFFIX_PHRASE in read_repo_file(LANZAR_COMMAND_FILE)
+
+
+def test_the_changelog_has_a_section_for_the_version_of_the_plugin_manifest():
+    manifest = json.loads(read_repo_file(PLUGIN_MANIFEST))
+
+    assert f"## [{manifest['version']}]" in read_repo_file(CHANGELOG_FILE)
