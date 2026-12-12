@@ -175,6 +175,29 @@ def test_run_agent_timeout_sets_error_even_with_partial_output():
     assert run.result is None
 
 
+def test_the_inner_timeout_exit_code_is_the_one_of_timeout_command():
+    assert claude_command.TIMEOUT_EXIT_CODE == 124
+
+
+def test_run_agent_inner_timeout_code_with_unreadable_output_is_a_timeout():
+    runner = FakeRunner(outcome("", returncode=124))
+
+    run = launch(runner)
+
+    assert run.error == agent_runner.ERROR_TIMEOUT
+    assert run.timed_out is False
+    assert run.result is None
+
+
+def test_run_agent_inner_timeout_code_with_readable_json_keeps_the_result():
+    runner = FakeRunner(outcome(json.dumps(GOOD_OUTPUT), returncode=124))
+
+    run = launch(runner)
+
+    assert run.error is None
+    assert run.session_id == "sess-9"
+
+
 def test_run_agent_missing_binary_sets_error():
     runner = FakeRunner(
         outcome("", returncode=process_runner.COMMAND_NOT_FOUND_CODE)
