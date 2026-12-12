@@ -480,3 +480,70 @@ def test_poll_traces_says_the_viewer_is_off_only_after_seeing_the_end():
 
 def test_run_end_events_have_a_spanish_kind_label():
     assert board.TRACE_KIND_RUN_END in label_map_keys(read_traces(), "KIND_LABELS")
+
+
+NOTIFICATION_TITLE_TEXT = "Corrida terminada"
+
+
+def test_notify_run_end_builds_a_notification_with_title_tag_and_result_body():
+    text = read_traces()
+    body = function_body(text, "notifyRunEnd")
+
+    assert f'const TEXT_NOTIFICATION_TITLE = "{NOTIFICATION_TITLE_TEXT}";' in text
+    assert "new Notification(" in body
+    assert "TEXT_NOTIFICATION_TITLE" in body
+    assert "tag: summary.job_id" in body
+    assert "END_RESULT_LABELS" in body and "summary.branch" in body
+
+
+def test_notify_run_end_checks_support_and_permission_before_notifying_once_per_job():
+    body = function_body(read_traces(), "notifyRunEnd")
+
+    created = body.index("new Notification(")
+    assert 0 <= body.index("window.Notification") < created
+    assert 0 <= body.index("NOTIFICATION_GRANTED") < created
+    assert "notifiedJobs" in body
+
+
+def test_notify_run_end_is_safe_and_focuses_the_page_on_click():
+    body = function_body(read_traces(), "notifyRunEnd")
+
+    assert all(api not in body for api in HTML_INJECTION_APIS)
+    assert "icon" not in body
+    assert ABSOLUTE_URL.search(body) is None
+    assert "onclick" in body and "window.focus()" in body
+    assert "try" in body and "catch" in body
+
+
+def test_refresh_jobs_notifies_only_after_seeing_the_job_running():
+    body = function_body(read_traces(), "refreshJobs")
+
+    assert "state.runningSeen = true" in body
+    assert re.search(r"if \([^)]*state\.runningSeen[^)]*\)\s*\{[^}]*notifyRunEnd\(", body) is not None
+
+
+def test_select_job_resets_running_seen_and_never_notifies():
+    body = function_body(read_traces(), "selectJob")
+
+    assert "state.runningSeen" in body
+    assert "notifyRunEnd(" not in body
+
+
+def test_paint_run_end_never_notifies():
+    assert "notifyRunEnd(" not in function_body(read_traces(), "paintRunEnd")
+
+
+def test_request_permission_is_called_only_from_the_button_click_handler():
+    text = read_traces()
+    body = function_body(text, "setupNotifyButton")
+
+    assert text.count("Notification.requestPermission(") == 1
+    assert re.search(r'addEventListener\("click",[\s\S]*Notification\.requestPermission\(', body) is not None
+
+
+def test_setup_notify_button_hides_on_grant_or_no_support_and_shows_denied_text():
+    body = function_body(read_traces(), "setupNotifyButton")
+
+    assert "window.Notification" in body
+    assert "NOTIFICATION_GRANTED" in body and "NOTIFICATION_DENIED" in body
+    assert "hidden" in body
