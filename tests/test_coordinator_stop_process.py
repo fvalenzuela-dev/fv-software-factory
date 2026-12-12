@@ -26,6 +26,8 @@ WAIT_LIMIT_S = 20
 POLL_S = 0.05
 STOP_TIMEOUT_S = 60
 OLD_START = "old-start"
+PROC_DIR = "/proc"
+ZOMBIE_STATE = "Z"
 TOKEN = "0123456789abcdef0123456789abcdef"
 SPAWN_CODE = (
     "import subprocess, sys, time;"
@@ -58,14 +60,28 @@ def wait_until(condition):
     return condition()
 
 
+def process_state(pid):
+    """Return the state letter of ``pid`` (``/proc`` on Linux, ``ps`` elsewhere), or ``""`` if gone."""
+    if os.path.isdir(PROC_DIR):
+        try:
+            with open(os.path.join(PROC_DIR, str(pid), "stat"), encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            return ""
+        fields = text[text.rfind(")") + 1:].split()
+        return fields[0] if fields else ""
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return state.stdout.strip()
+
+
 def process_is_gone(pid):
     """Return whether ``pid`` no longer runs (a zombie counts as gone)."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
-    return state.stdout.strip().startswith("Z") or state.stdout.strip() == ""
+    state = process_state(pid)
+    return state.startswith(ZOMBIE_STATE) or state == ""
 
 
 def run_stop(root, *extra):
