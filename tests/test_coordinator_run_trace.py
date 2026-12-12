@@ -11,6 +11,7 @@ import pytest
 import agent_runner
 import board
 import board_client
+import claude_command
 import pricing
 import request
 import run_trace
@@ -572,3 +573,28 @@ def test_agent_start_masks_secrets_in_the_detail(root, trace):
 
     event = only_event(root, board.TRACE_KIND_AGENT_START)
     assert secret not in json.dumps(event["detail"])
+
+
+def test_agent_records_the_context_window_of_the_run(root, trace):
+    run = make_run(model="claude-opus-5-5")
+    run = agent_runner.AgentRun(
+        agent=run.agent, pid=run.pid, returncode=0, timed_out=False, error=None,
+        result=AgentResult(
+            session_id=SESSION, is_error=False, subtype="success", result="Done",
+            input_tokens=1, output_tokens=1, cache_read_tokens=1, cache_write_tokens=1,
+            total_cost_usd=0.25, structured_output=None,
+            model_usage=(claude_command.ModelUsage("claude-opus-5-5", 1, 1, 1, 1, 0.25, 1000000),),
+        ),
+    )
+
+    trace.agent(run, charge_of(run), ALLOWANCE)
+
+    assert only_event(root, "agent_run")["detail"]["context_window"] == 1000000
+
+
+def test_agent_without_a_window_records_none(root, trace):
+    run = make_run()
+
+    trace.agent(run, charge_of(run), ALLOWANCE)
+
+    assert only_event(root, "agent_run")["detail"]["context_window"] is None
