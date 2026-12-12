@@ -26,10 +26,8 @@ ABSOLUTE_URL = re.compile(r"https?://|(?<![\w:])//[\w.-]", re.IGNORECASE)
 DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
 FETCH_CALL = re.compile(r"\bfetch\(([^)]*)\)")
 API_CONSTANT = re.compile(r"^const API_[A-Z_]+ = (.+?);$", re.MULTILINE)
-POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*3000\s*;")
+POLL_INTERVAL_CONSTANT = re.compile(r"POLL_INTERVAL_MS\s*=\s*500\s*;")
 POLL_TIMER = re.compile(r"set(?:Interval|Timeout)\([^;]*\bPOLL_INTERVAL_MS\b")
-TAB_TRACES_SELECTED_PATTERN = re.compile(r"TAB_SELECTED_ATTRIBUTE\)\s*===|\bTAB_TRACES\b")
-TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
 HOOK_KINDS = (
     capture_trace.KIND_SESSION_START, traces_store.KIND_PROMPT, traces_store.KIND_TURN_END,
     capture_trace.KIND_SUBAGENT_START, capture_trace.KIND_SUBAGENT_STOP, capture_trace.KIND_SESSION_END,
@@ -95,7 +93,7 @@ def test_fetches_only_relative_api_routes_without_cache():
     assert re.search(r'const FETCH_OPTIONS = \{ cache: "no-store" \};', text) is not None
 
 
-def test_polls_every_three_seconds_asking_only_for_what_is_new():
+def test_polls_every_half_second_asking_only_for_what_is_new():
     text = read_traces()
 
     assert POLL_INTERVAL_CONSTANT.search(text) is not None
@@ -104,12 +102,12 @@ def test_polls_every_three_seconds_asking_only_for_what_is_new():
 
 
 def test_event_cursor_advances_only_after_painting():
-    body = function_body(read_traces(), "refreshJob")
+    body = function_body(read_traces(), "refreshRun")
 
     assert body != ""
-    assert "paintJob(" in body
+    assert "paintRun(" in body
     assert "eventsCursor = " in body
-    assert body.index("paintJob(") < body.index("eventsCursor = ")
+    assert body.index("paintRun(") < body.index("eventsCursor = ")
 
 
 def test_draws_the_cascade_with_svg_elements():
@@ -192,15 +190,13 @@ def test_dashboard_loads_traces_js_with_a_relative_path():
     assert re.search(r'<script src="traces\.js"></script>', text) is not None
 
 
-def test_dashboard_has_two_accessible_tabs():
-    text = read_source(DASHBOARD_PATH)
+def test_traces_js_no_longer_handles_tabs():
+    text = read_traces()
 
-    tabs = TAB_ELEMENT.findall(text)
-
-    assert len(tabs) == 2
-    assert all("aria-controls=" in tab and "aria-selected=" in tab for tab in tabs)
-    assert 'role="tablist"' in text
-    assert text.count('role="tabpanel"') == 2
+    assert text != ""
+    assert 'role="tab"' not in text and '[role=\"tab\"]' not in text
+    assert "initTabs" not in text and "showTab" not in text
+    assert "harness:tab-shown" not in text
 
 
 def test_server_whitelist_serves_the_real_traces_js(tmp_path):
@@ -237,11 +233,11 @@ def test_reuses_the_page_helpers_instead_of_redefining_them():
     assert missing_in_page == []
 
 
-def test_refresh_job_asks_for_events_after_the_stored_cursor():
-    body = function_body(read_traces(), "refreshJob")
+def test_refresh_run_asks_for_events_after_the_stored_cursor():
+    body = function_body(read_traces(), "refreshRun")
 
     assert body != ""
-    assert re.search(r"SUFFIX_EVENTS \+ state\.eventsCursor", body) is not None
+    assert re.search(r"SUFFIX_EVENTS \+ entry\.eventsCursor", body) is not None
 
 
 def test_place_lane_clips_the_orchestrator_with_max_and_min():
@@ -257,11 +253,11 @@ def test_refresh_jobs_shows_the_notice_for_a_missing_database():
 
 
 def test_refresh_tools_uses_its_cursor_and_merges_pages_by_id():
-    body = function_body(read_traces(), "refreshTools")
+    body = function_body(read_traces(), "refreshAgentTools")
 
     assert body != ""
     assert re.search(r"SUFFIX_TOOLS \+ cursor", body) is not None
-    assert "state.toolsCursor" in body
+    assert "slot.cursor" in body
     assert "mergeCalls(" in body
     assert "payload.tools : " not in body
 
@@ -591,21 +587,165 @@ def test_code_lane_has_its_own_first_group():
     assert body.index("LANE_CODE") < body.index("TEXT_GROUP_SESSION")
 
 
-def test_clicking_the_code_lane_lists_its_events_without_asking_for_tools():
-    text = read_traces()
-    body = function_body(text, "selectAgent")
-
-    assert "LANE_CODE" in body
-    assert "paintCodeEvents(" in body
-    assert body.index("LANE_CODE") < body.index("refreshTools")
-    assert re.search(r"LANE_CODE[^}]*return;", body, re.DOTALL) is not None
-    assert "refreshTools" not in function_body(text, "paintCodeEvents")
-    assert "state.events" in function_body(text, "paintCodeEvents")
-
-
-def test_init_tabs_activates_the_polling_of_the_initially_selected_tab():
-    body = function_body(read_traces(), "initTabs")
+def test_the_code_lane_asks_for_no_tools():
+    body = function_body(read_traces(), "refreshAgentTools")
 
     assert body != ""
-    assert "setActive(" in body
-    assert TAB_TRACES_SELECTED_PATTERN.search(body) is not None
+    assert "LANE_CODE" in body
+    assert body.index("LANE_CODE") < body.index("getJson(")
+
+
+def test_main_flow_starts_polling_on_load_without_tabs():
+    body = function_body(read_traces(), "init")
+
+    assert body != ""
+    assert "startPolling(" in body
+    assert "setupNotifyButton(" in body
+    assert "applyHash(" in body
+
+
+def test_polling_is_stopped_while_the_page_is_hidden_and_restarted_when_visible():
+    text = read_traces()
+    loop = function_body(text, "pollTraces")
+    restart = function_body(text, "onVisibilityChange")
+
+    assert "document.hidden" in loop
+    assert "setTimeout(pollTraces, POLL_INTERVAL_MS)" in loop
+    assert "document.hidden" in restart
+    assert "startPolling(" in restart
+    assert 'document.addEventListener("visibilitychange", onVisibilityChange)' in text
+
+
+def test_only_runs_that_are_running_or_never_loaded_are_asked_for():
+    text = read_traces()
+    needs = function_body(text, "needsRefresh")
+    loop = function_body(text, "refreshRuns")
+
+    assert "STATUS_RUNNING" in needs
+    assert "state.cache.has(" in needs
+    assert "needsRefresh(" in loop
+    assert loop.index("needsRefresh(") < loop.index("refreshRun(")
+
+
+def test_closed_runs_are_cached_after_one_load():
+    body = function_body(read_traces(), "refreshRun")
+
+    assert "state.cache.set(" in body or "state.cache.get(" in body
+    assert "SUFFIX_TIMELINE" in body
+    assert "refreshAgentTools(" in body
+
+
+def test_selection_lives_in_the_hash_as_run_slash_phase():
+    text = read_traces()
+    read = function_body(text, "readHash")
+    write = function_body(text, "writeHash")
+
+    assert 'const HASH_SEPARATOR = "/";' in text
+    assert "location.hash" in read and "location.hash" in write
+    assert "decodeURIComponent" in read and "try" in read and "catch" in read
+    assert "encodeURIComponent" in write and "HASH_SEPARATOR" in write
+    assert 'addEventListener("hashchange"' in text
+    assert "writeHash(" in function_body(text, "selectJob")
+    assert "writeHash(" in function_body(text, "selectPhase")
+
+
+def test_a_hash_with_an_unknown_run_or_odd_text_is_ignored():
+    body = function_body(read_traces(), "applyHash")
+
+    assert body != ""
+    assert "state.jobs.find(" in body
+    assert "return" in body
+    assert "innerHTML" not in body and "eval(" not in body
+
+
+def test_phase_blocks_come_from_phase_events_with_status_and_duration():
+    text = read_traces()
+    blocks = function_body(text, "phaseBlocks")
+    drawn = function_body(text, "buildPhaseBlock")
+
+    assert "KIND_PHASE" in blocks
+    assert "detail.phase" in blocks
+    assert "formatDuration(" in drawn
+    assert "PHASE_STATUS_LABELS" in drawn
+    assert "phase-failed" in text
+    assert "buildPhaseBlock(" in function_body(text, "renderCascade")
+    assert label_map_keys(text, "PHASE_LABELS") == ["planning", "implementing", "reviewing", "returned", "closing"]
+
+
+def test_tool_marks_are_drawn_per_call_and_red_when_the_call_failed():
+    text = read_traces()
+    body = function_body(text, "buildToolMark")
+
+    assert "tool-mark" in body
+    assert "STATUS_ERROR" in body and "tool-mark-error" in body
+    assert "started_at" in body
+    assert "buildToolMark(" in function_body(text, "renderCascade")
+
+
+def test_each_lane_shows_the_logo_of_its_model_with_a_generic_fallback_and_no_external_resource():
+    text = read_traces()
+    family = function_body(text, "modelFamily")
+    logo = function_body(text, "buildModelLogo")
+    label_body = function_body(text, "buildLaneLabel")
+
+    for name in ("opus", "sonnet", "haiku"):
+        assert f'"{name}"' in text
+    assert "MODEL_FAMILIES" in family
+    assert "MODEL_FAMILY_GENERIC" in family
+    assert "svg(" in logo and "model-logo" in logo
+    assert "<image" not in text and "xlink:href" not in text
+    assert "buildModelLogo(" in label_body
+    assert "lane.model" in label_body
+
+
+def test_the_detail_lists_gates_with_checked_verdicts_costs_and_tools():
+    text = read_traces()
+    body = function_body(text, "paintDetail")
+    gates = function_body(text, "buildGateList")
+    verdicts = function_body(text, "buildVerdictList")
+
+    assert body != ""
+    assert "buildGateList(" in body and "buildVerdictList(" in body
+    assert "buildCostBlock(" in body and "buildToolCall(" in text
+    assert "KIND_GATE" in gates and "detail.checked" in gates and "detail.passed" in gates
+    assert "KIND_VERDICT" in verdicts and "detail.result" in verdicts and "detail.confidence" in verdicts
+    assert "costRows" in function_body(text, "buildCostBlock")
+
+
+def test_a_block_filters_its_gates_and_costs_by_its_window_stage_and_iteration():
+    text = read_traces()
+    body = function_body(text, "eventsInBlock")
+    costs = function_body(text, "costsOfBlock")
+
+    assert body != ""
+    assert "block.start" in body and "block.end" in body
+    assert "block.stage" in costs and "block.iteration" in costs
+
+
+def test_cards_show_the_request_a_mini_timeline_state_and_chips():
+    text = read_traces()
+    cards = function_body(text, "paintCards")
+
+    assert "buildMiniTimeline(" in cards
+    assert "run-card" in cards and "chip" in cards
+    assert "formatDuration(" in cards and "formatCount(" in cards and "formatUsd(" in cards
+    assert "label(JOB_STATUS_LABELS" in cards
+    assert "selectJob(" in cards
+
+
+def test_costs_by_agent_come_from_the_job_stats_and_the_helper_of_stats_js():
+    text = read_traces()
+
+    assert "SUFFIX_STATS" in text
+    assert "harnessShared.costRows" in text
+
+
+def test_stats_js_no_longer_depends_on_a_tab_and_shares_its_cost_rows():
+    text = read_source(STATS_PATH)
+    shared = re.search(r"Object\.assign\(window\.harnessShared, \{(.*?)\}\);", text, re.DOTALL)
+
+    assert text != ""
+    assert "TAB_STATS" not in text and "EVENT_TAB_SHOWN" not in text
+    assert shared is not None and "costRows" in shared.group(1)
+    assert 'getElementById("stats-section")' in text
+    assert '"toggle"' in text

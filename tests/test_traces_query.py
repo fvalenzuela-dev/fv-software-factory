@@ -714,3 +714,64 @@ def test_job_without_phase_or_gate_events_has_no_code_lane(conn):
     add_event(conn, "stage_set", 10, stage=1, detail={"status": "implementing"})
 
     assert code_lanes(traces_query.job_timeline(conn, JOB, now=at(100))) == []
+
+
+def test_agent_lane_carries_the_model_of_its_agent_run(conn):
+    add_main_agent(conn, "s-impl")
+    agent_run(
+        conn, 400, "s-impl", None,
+        detail={"agent": "fabrica:implementer", "session_id": "s-impl", "model": "claude-sonnet-5-5"},
+    )
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["model"] == "claude-sonnet-5-5"
+
+
+def test_resumed_session_carries_the_model_of_the_last_agent_run(conn):
+    add_main_agent(conn, "s-impl")
+    agent_run(
+        conn, 300, "s-impl", None,
+        detail={"agent": "fabrica:implementer", "session_id": "s-impl", "model": "claude-haiku-4"},
+    )
+    agent_run(
+        conn, 400, "s-impl", None,
+        detail={"agent": "fabrica:implementer", "session_id": "s-impl", "model": "claude-opus-4"},
+    )
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["model"] == "claude-opus-4"
+
+
+@pytest.mark.parametrize("model", [None, 7, ["opus"], {"name": "opus"}])
+def test_agent_run_without_a_text_model_gives_a_lane_with_model_none(conn, model):
+    add_main_agent(conn, "s-impl")
+    agent_run(
+        conn, 400, "s-impl", None,
+        detail={"agent": "fabrica:implementer", "session_id": "s-impl", "model": model},
+    )
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert "model" in lane
+    assert lane["model"] is None
+
+
+def test_agent_run_without_the_model_key_gives_a_lane_with_model_none(conn):
+    add_main_agent(conn, "s-plan")
+    agent_run(conn, 400, "s-plan", "fabrica:planner")
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["model"] is None
+
+
+def test_orchestrator_and_code_lanes_carry_model_none(conn):
+    add_main_agent(conn, "s-old")
+    add_code_events(conn, with_close=True)
+
+    timeline = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert {lane["lane_kind"] for lane in timeline} == {"orchestrator", "code"}
+    assert [lane["model"] for lane in timeline] == [None, None]

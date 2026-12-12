@@ -3,7 +3,8 @@
 The dashboard is a single self-contained file, so these tests read it as
 text. The helper returns an empty string when the file does not exist, which
 makes every missing-file failure an assertion failure instead of an I/O error.
-The page has two tabs (traces and statistics); the old board tab is gone.
+The page is one screen: run cards, the cascade of the chosen run and the detail of the chosen block,
+with the statistics across jobs in a collapsible section. There are no tabs.
 """
 
 import re
@@ -123,9 +124,8 @@ def test_traces_end_notice_has_the_same_notice_style_as_the_others():
     assert "#traces-end" in selector.group(1)
 
 
-TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
-TRACES_TAB = re.compile(r"<[^>]*id=\"tab-traces\"[^>]*>")
-TRACES_PANEL = re.compile(r"<[^>]*id=\"panel-traces\"[^>]*>")
+SCREEN_IDS = ("runs-cards", "run-cascade", "run-detail")
+STATS_SECTION = re.compile(r"<details[^>]*id=\"stats-section\"[^>]*>")
 REMOVED_BOARD_WORDS = ("tab-board", "panel-board", "board.json", "BOARD_URL", "renderBoard", "id=\"columns\"", "id=\"detail\"")
 PAGE_DECLARATIONS = ("PERCENT", "TEXT_STATUS_ONLINE", "fill", "el", "label")
 
@@ -139,25 +139,47 @@ def test_has_no_board_tab_panel_or_board_json_reader():
     assert found == []
 
 
-def test_has_only_the_traces_and_statistics_tabs():
+def test_has_one_screen_with_cards_cascade_and_detail_in_that_order():
     text = read_dashboard()
 
-    tabs = TAB_ELEMENT.findall(text)
+    positions = [text.find(f'id="{name}"') for name in SCREEN_IDS]
 
-    assert [re.search(r'id="([^"]+)"', tab).group(1) for tab in tabs] == ["tab-traces", "tab-stats"]
-    assert text.count('role="tabpanel"') == 2
-    assert 'id="panel-stats"' in text
+    assert all(position >= 0 for position in positions)
+    assert positions == sorted(positions)
 
 
-def test_traces_is_the_initial_visible_tab():
+def test_has_no_tabs_or_tab_panels():
     text = read_dashboard()
-    tab = TRACES_TAB.search(text)
-    panel = TRACES_PANEL.search(text)
 
-    assert tab is not None and panel is not None
-    assert 'aria-selected="true"' in tab.group(0)
-    assert "tabindex" not in tab.group(0)
-    assert "hidden" not in panel.group(0)
+    assert text != ""
+    assert 'role="tab"' not in text
+    assert 'role="tabpanel"' not in text
+    assert 'role="tablist"' not in text
+
+
+def test_statistics_live_in_a_collapsible_section_of_the_same_screen():
+    text = read_dashboard()
+    section = STATS_SECTION.search(text)
+
+    assert section is not None
+    assert "open" not in section.group(0).split()
+    assert text.index("</details>") > text.index('id="stats-layout"')
+    assert text.index('id="stats-section"') > text.index('id="run-detail"')
+
+
+def test_keeps_the_ids_the_scripts_and_the_end_notice_use():
+    text = read_dashboard()
+
+    missing = [name for name in ("traces-status", "stats-refresh", "stats-overall", "stats-jobs", "stats-job") if f'id="{name}"' not in text]
+
+    assert missing == []
+
+
+def test_declares_the_styles_of_the_cards_phase_blocks_tool_marks_and_model_logo():
+    text = read_dashboard()
+
+    for selector in (".run-card", ".chip", ".phase-block", ".phase-failed", ".tool-mark", ".tool-mark-error", ".model-logo"):
+        assert selector in text
 
 
 def test_header_has_no_board_connection_status():
