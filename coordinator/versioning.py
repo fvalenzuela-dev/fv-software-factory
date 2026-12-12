@@ -8,7 +8,7 @@ rest of each file keeps its formatting. A ``MAJOR`` bump is never automatic.
 import json
 import re
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Tuple, Union
+from typing import Dict, List, Mapping, Optional, Tuple, Union
 
 PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
 PYPROJECT_MANIFEST = "pyproject.toml"
@@ -30,6 +30,7 @@ PROJECT_TABLE_PATTERN = re.compile(r"^\s*\[\s*project\s*\]\s*(#.*)?$")
 VERSION_ASSIGNMENT_PATTERN = re.compile(r"^\s*version\s*=")
 VERSION_LITERAL_PATTERN = re.compile(r"""^(\s*version\s*=\s*)(["'])([^"'\n]*)\2(.*)$""", re.DOTALL)
 EMPTY_TEXT = ""
+NEWLINE = "\n"
 JSON_OBJECT_START = "{"
 JSON_OBJECT_END = "}"
 JSON_KEY_SEPARATOR = ":"
@@ -174,7 +175,7 @@ def write_json_version(text: str, version: str) -> str:
     return text[: span[0]] + json.dumps(version) + text[span[1] :]
 
 
-def _project_version_line(lines: list) -> Optional[int]:
+def _project_version_line(lines: List[str]) -> Optional[int]:
     """Return the index of the ``version = ...`` line of the ``[project]`` table, or ``None``."""
     inside = False
     for index, line in enumerate(lines):
@@ -240,8 +241,8 @@ def release_changelog(text: str, version: str, date: str) -> str:
     if released.search(text):
         raise VersionError(ALREADY_RELEASED_MESSAGE.format(version=version))
     end = headings[0].end()
-    if text[end : end + 1] == "\n":
-        end += 1
+    if text[end : end + len(NEWLINE)] == NEWLINE:
+        end += len(NEWLINE)
     heading = RELEASE_HEADING_TEMPLATE.format(version=version, date=date)
     return text[:end] + heading + text[end:]
 

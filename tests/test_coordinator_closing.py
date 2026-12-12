@@ -1,6 +1,7 @@
 """Unit tests for ``coordinator/closing.py``: what is published and how (no ``gh``, ``claude`` or network)."""
 
 import dataclasses
+import datetime
 import json
 from pathlib import Path
 
@@ -1366,7 +1367,7 @@ def test_close_outcome_report_has_no_version_line_when_it_was_not_bumped(scene):
 def test_close_tools_default_clock_gives_a_iso_date():
     tools = closing.CloseTools(board=None, trace=None, meter=None, root="/r")
 
-    assert len(tools.today().split("-")) == 3
+    assert datetime.date.fromisoformat(tools.today()) == datetime.date.today()
 
 
 def test_close_run_does_not_trust_a_manifest_inside_a_linked_folder(scene, tmp_path):

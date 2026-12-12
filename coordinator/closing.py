@@ -21,7 +21,7 @@ import os
 import re
 import stat
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import board
 import board_client
@@ -430,7 +430,9 @@ def _read_project_file(root: str, relative: str) -> Optional[str]:
         return None
 
 
-def _plan_version(root: str, kind: str, date: str) -> Any:
+def _plan_version(
+    root: str, kind: str, date: str,
+) -> Union[versioning.VersionBump, versioning.VersionProblem]:
     """Read the manifests and ``CHANGELOG.md`` of the project and return ``versioning.plan_bump`` of them."""
     paths = (*versioning.MANIFESTS, versioning.CHANGELOG_PATH)
     files: Dict[str, Optional[str]] = {path: _read_project_file(root, path) for path in paths}
