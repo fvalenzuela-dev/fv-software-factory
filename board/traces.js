@@ -69,7 +69,6 @@ const MINI_HEIGHT = 10;
 const ROW_BOX_HEIGHT = 62;
 const ROUND_PADDING = 4;
 const ROUND_HEIGHT = 56;
-const ROUND_MIN_WIDTH = 60;
 const ROUND_TEXT_X = 8;
 const ROUND_LINE_TITLE = 14;
 const ROUND_LINE_PHRASE = 25;
@@ -82,7 +81,9 @@ const ROUND_RADIUS = 4;
 const CODE_ROW_HEIGHT = 44;
 const STEP_PADDING = 6;
 const STEP_BOX_HEIGHT = 32;
-const STEP_MIN_WIDTH = 24;
+const STEP_GROUP_MIN_WIDTH = 40;
+const CAPTION_SEPARATOR_WIDTH = 1;
+const CAPTION_MIN_CUT = 2;
 const STEP_MARK_WIDTH = 3;
 const STEP_TEXT_X = 6;
 const STEP_TEXT_Y = 20;
@@ -90,6 +91,9 @@ const STEP_TOLERANCE_MS = 1000;
 const GAP_MIN_MS = 500;
 const STEP_ID_PREFIX = "step-";
 const GATE_ID_PREFIX = "gate-";
+const GROUP_ID_PREFIX = "group-";
+const GROUP_ID_SEPARATOR = "-";
+const GROUP_MIN_STEPS = 2;
 const COORDINATOR_ACTOR = "orchestrator";
 const STEP_RESULT_OK = "ok";
 const STEP_RESULT_FAILED = "failed";
@@ -197,7 +201,10 @@ const TEXT_PICK_BLOCK = "Pulse un paso o un agente de la cascada para ver su det
 const TEXT_CODE_TITLE = "Código";
 const TEXT_CODE_OTHER = "Python (otro)";
 const TEXT_CODE_SUBTITLE = "orquestador";
-const TEXT_STEP_CAPTION = "{status} {name} {duration}";
+const TEXT_GROUP_NAME = "Compuertas ({count})";
+const TEXT_GROUP_TOOLTIP = "{name}: {status}, {duration}";
+const TEXT_GROUP_STEP_LINE = "{name}: {status}, {duration}";
+const STATUS_ICON_RUNNING = "●";
 const TEXT_STEP_TOOLTIP = "{name} ({step}): {status}, {duration}";
 const TEXT_GAP_TOOLTIP = "Python (otro): {duration}";
 const TEXT_GAP_RUNNING = "en curso";
@@ -251,7 +258,7 @@ const TEXT_CONTEXT_PERCENT = "CONTEXTO {percent} %";
 const TEXT_ROUND_OK = "✓";
 const TEXT_ROUND_FAILED = "✗";
 const TEXT_ROUND_RUNNING = "en curso";
-const TEXT_ROUND_TITLE = "{status} {phase}{revision}";
+const TEXT_ROUND_TITLE = "{phase}{revision}";
 const TEXT_ROUND_REVISION = "revisión {k}";
 const TEXT_ROUND_REVISION_PART = " · {revision}";
 const TEXT_ROUND_DURATION = "{clock} {duration}";
@@ -670,7 +677,9 @@ function stepBoxes(entry) {
     const end = Date.parse(step.ended_at);
     const base = { id: STEP_ID_PREFIX + index, name: String(step.step), result: step.result, note: step.detail, duration: step.duration_seconds };
     if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
-      boxes.push(Object.assign(base, { mark: false, start, end }));
+      boxes.push(Object.assign(base, { mark: false, running: false, start, end }));
+    } else if (Number.isFinite(start) && !Number.isFinite(end)) {
+      boxes.push(Object.assign(base, { mark: false, running: true, start, end: Math.max(Date.now(), start) }));
     } else if (Number.isFinite(end) || Number.isFinite(start)) {
       const at = Number.isFinite(end) ? end : start;
       boxes.push(Object.assign(base, { mark: true, start: at, end: at }));
@@ -739,34 +748,139 @@ function agentIntervals(entry) {
   return lanes.flatMap((lane) => roundsOf(entry, lane)).filter((round) => Number.isFinite(round.start) && Number.isFinite(round.end));
 }
 
-/** Returns the horizontal position and width of an interval of the code row. */
-function codeRowRect(start, end, scale) {
-  const x0 = LABEL_WIDTH + (start - scale.start) * scale.perMs;
-  const width = Math.max((end - start) * scale.perMs, STEP_MIN_WIDTH);
-  return { x: Math.min(x0, CHART_WIDTH - CHART_PADDING - width), width };
+/** Returns the horizontal position and width of an interval: it starts where it really started and is as wide as it really lasted, clipped to the right edge. */
+function boxRect(start, end, scale) {
+  const x = LABEL_WIDTH + (start - scale.start) * scale.perMs;
+  const room = Math.max(CHART_WIDTH - CHART_PADDING - x, 0);
+  return { x, width: Math.min(Math.max((end - start) * scale.perMs, 0), room) };
 }
 
-/** Draws the box of a step (or a stretch of other Python): a frame, a caption and a tooltip, all text with textContent. */
+/** Returns the numeric position of a step box in the steps list, from its id. */
+function stepIndexOf(item) {
+  return Number(item.id.slice(STEP_ID_PREFIX.length));
+}
+
+/** Returns one box that stands for consecutive short steps: ✗ if any failed, with their count and the steps themselves. */
+function makeStepGroup(members) {
+  const first = members[0];
+  const last = members[members.length - 1];
+  const failed = members.some((item) => item.result === STEP_RESULT_FAILED);
+  return {
+    id: GROUP_ID_PREFIX + stepIndexOf(first) + GROUP_ID_SEPARATOR + stepIndexOf(last), group: true, mark: false, running: false,
+    count: members.length, steps: members, name: "", result: failed ? STEP_RESULT_FAILED : STEP_RESULT_OK, start: first.start, end: last.end
+  };
+}
+
+/** Tells whether a finished step is too narrow, at this scale, to deserve a box of its own. */
+function isShortStep(item, scale) {
+  return !item.mark && !item.running && (item.end - item.start) * scale.perMs < STEP_GROUP_MIN_WIDTH;
+}
+
+/** Replaces each run of two or more consecutive short finished steps with one group box; marks and running steps are never grouped. */
+function groupShortSteps(items, scale) {
+  const grouped = [];
+  let run = [];
+  const flush = () => {
+    grouped.push(...(run.length >= GROUP_MIN_STEPS ? [makeStepGroup(run)] : run));
+    run = [];
+  };
+  items.forEach((item) => {
+    const last = run[run.length - 1];
+    if (last !== undefined && (!isShortStep(item, scale) || item.start - last.end >= GAP_MIN_MS)) {
+      flush();
+    }
+    if (isShortStep(item, scale)) {
+      run.push(item);
+    } else {
+      grouped.push(item);
+    }
+  });
+  flush();
+  return grouped;
+}
+
+/** Returns the step box with that id, or the group a "group-<first>-<last>" id names, or null if none exists any more. */
+function findStepBox(items, id) {
+  const direct = items.find((item) => item.id === id);
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (!String(id).startsWith(GROUP_ID_PREFIX)) {
+    return null;
+  }
+  const [from, to] = id.slice(GROUP_ID_PREFIX.length).split(GROUP_ID_SEPARATOR).map(Number);
+  const members = items.filter((item) => !item.mark && item.id.startsWith(STEP_ID_PREFIX) && stepIndexOf(item) >= from && stepIndexOf(item) <= to);
+  return members.length >= GROUP_MIN_STEPS ? makeStepGroup(members) : null;
+}
+
+/**
+ * Returns what a box shows, in priority order: the state icon, the title, the duration with its clock and the description.
+ * A part appears only if all the ones before it fit; the title is cut with an ellipsis and ends the caption.
+ */
+function captionParts(width, parts) {
+  const result = { icon: "", title: "", clock: "", description: "" };
+  let capacity = Math.floor((width - 2 * ROUND_TEXT_X) / ROUND_CHAR_WIDTH);
+  const fitPart = (text) => {
+    const cut = fitText(text, capacity * ROUND_CHAR_WIDTH);
+    return text.length <= capacity || cut.length >= CAPTION_MIN_CUT ? cut : "";
+  };
+  if (parts.icon !== "") {
+    if (parts.icon.length > capacity) {
+      return result;
+    }
+    result.icon = parts.icon;
+    capacity -= parts.icon.length + CAPTION_SEPARATOR_WIDTH;
+  }
+  result.title = fitPart(parts.title);
+  if (result.title !== parts.title || parts.title === "") {
+    return result;
+  }
+  capacity -= parts.title.length + CAPTION_SEPARATOR_WIDTH;
+  if (parts.clock.length > capacity) {
+    return result;
+  }
+  result.clock = parts.clock;
+  capacity -= parts.clock.length + CAPTION_SEPARATOR_WIDTH;
+  result.description = capacity > 0 ? fitPart(parts.description) : "";
+  return result;
+}
+
+/** Joins the visible parts of a caption with spaces. */
+function captionText(parts) {
+  return [parts.icon, parts.title, parts.clock, parts.description].filter((part) => part !== "").join(" ");
+}
+
+/** Draws the clipped text frame of a code-row box: its caption inside the box, all text with textContent. */
+function buildBoxCaption(x, top, width, parts) {
+  const text = svg("svg", { x, y: top, width, height: STEP_BOX_HEIGHT });
+  const caption = svg("text", { "class": "step-caption", x: STEP_TEXT_X, y: STEP_TEXT_Y });
+  caption.textContent = captionText(captionParts(width, parts));
+  text.appendChild(caption);
+  return text;
+}
+
+/** Draws the box of a step or a group of short steps: a frame, a caption by priority and a tooltip, all text with textContent. */
 function buildStepBox(item, y, scale) {
   const failed = item.result === STEP_RESULT_FAILED;
-  const status = failed ? TEXT_ROUND_FAILED : TEXT_ROUND_OK;
-  const name = stepLabel(item.name);
+  const status = item.running ? TEXT_ROUND_RUNNING : (failed ? TEXT_ROUND_FAILED : TEXT_ROUND_OK);
+  const name = item.group ? fill(TEXT_GROUP_NAME, { count: item.count }) : stepLabel(item.name);
   const duration = formatDuration((item.end - item.start) / SECOND_MS);
   const top = y + STEP_PADDING;
-  const group = svg("g", { "class": "step-box " + (failed ? "step-error" : "step-ok") });
+  const kind = (item.group ? " step-group" : "") + (item.running ? " step-running" : "");
+  const group = svg("g", { "class": "step-box " + (failed ? "step-error" : "step-ok") + kind });
   if (item.mark) {
     const mark = svg("rect", { "class": "step-mark", x: LABEL_WIDTH + (item.start - scale.start) * scale.perMs, y: top, width: STEP_MARK_WIDTH, height: STEP_BOX_HEIGHT });
     group.appendChild(mark);
     group.appendChild(svg("title", {})).textContent = fill(TEXT_STEP_TOOLTIP, { name, step: item.name, status, duration: TEXT_NO_VALUE });
   } else {
-    const { x, width } = codeRowRect(item.start, item.end, scale);
+    const { x, width } = boxRect(item.start, item.end, scale);
     group.appendChild(svg("rect", { "class": "step-frame", x, y: top, width, height: STEP_BOX_HEIGHT, rx: ROUND_RADIUS }));
-    const text = svg("svg", { x, y: top, width, height: STEP_BOX_HEIGHT });
-    const caption = svg("text", { "class": "step-caption", x: STEP_TEXT_X, y: STEP_TEXT_Y });
-    caption.textContent = fill(TEXT_STEP_CAPTION, { status, name, duration });
-    text.appendChild(caption);
-    group.appendChild(text);
-    group.appendChild(svg("title", {})).textContent = fill(TEXT_STEP_TOOLTIP, { name, step: item.name, status, duration });
+    group.appendChild(buildBoxCaption(x, top, width, {
+      icon: item.running ? STATUS_ICON_RUNNING : status, title: name, clock: fill(TEXT_ROUND_DURATION, { clock: TEXT_CLOCK, duration }), description: ""
+    }));
+    group.appendChild(svg("title", {})).textContent = item.group
+      ? fill(TEXT_GROUP_TOOLTIP, { name, status, duration })
+      : fill(TEXT_STEP_TOOLTIP, { name, step: item.name, status, duration });
   }
   group.dataset.stepId = item.id;
   makeClickable(group, fill(TEXT_ARIA_STEP, { name, status, duration }), () => selectStep(item.id));
@@ -775,15 +889,13 @@ function buildStepBox(item, y, scale) {
 
 /** Draws a stretch of the run that has neither an agent nor a step: "Python (otro)", dashed while it is the live end of the run. */
 function buildGapBox(gap, y, scale, running) {
-  const { x, width } = codeRowRect(gap.start, gap.end, scale);
+  const { x, width } = boxRect(gap.start, gap.end, scale);
   const duration = formatDuration((gap.end - gap.start) / SECOND_MS);
   const group = svg("g", { "class": "step-other" + (running ? " step-running" : "") });
   group.appendChild(svg("rect", { "class": "step-frame", x, y: y + STEP_PADDING, width, height: STEP_BOX_HEIGHT, rx: ROUND_RADIUS }));
-  const text = svg("svg", { x, y: y + STEP_PADDING, width, height: STEP_BOX_HEIGHT });
-  const caption = svg("text", { "class": "step-caption", x: STEP_TEXT_X, y: STEP_TEXT_Y });
-  caption.textContent = TEXT_CODE_OTHER + " " + duration + (running ? " · " + TEXT_GAP_RUNNING : "");
-  text.appendChild(caption);
-  group.appendChild(text);
+  group.appendChild(buildBoxCaption(x, y + STEP_PADDING, width, {
+    icon: "", title: TEXT_CODE_OTHER, clock: fill(TEXT_ROUND_DURATION, { clock: TEXT_CLOCK, duration }), description: running ? TEXT_GAP_RUNNING : ""
+  }));
   group.appendChild(svg("title", {})).textContent = fill(TEXT_GAP_TOOLTIP, { duration });
   return group;
 }
@@ -797,7 +909,7 @@ function buildCodeRow(entry, y, scale, span) {
   const subtitle = svg("text", { "class": "row-model", x: CHART_PADDING, y: y + HEADER_MODEL_Y });
   subtitle.textContent = TEXT_CODE_SUBTITLE;
   row.appendChild(subtitle);
-  const boxes = stepBoxes(entry);
+  const boxes = groupShortSteps(stepBoxes(entry), scale);
   const running = Boolean(state.jobSummary) && state.jobSummary.status === STATUS_RUNNING;
   if (span !== null) {
     const covered = agentIntervals(entry).concat(boxes.filter((item) => !item.mark));
@@ -866,9 +978,7 @@ function buildRowHeader(type, lane, y) {
 
 /** Draws the box of one round of an agent, in the agent color: state and phase with the duration on the first line, what it does on the second, and a mark per tool call. */
 function buildRoundBox(round, lane, y, scale, entry) {
-  const x0 = LABEL_WIDTH + (round.start - scale.start) * scale.perMs;
-  const width = Math.max((round.end - round.start) * scale.perMs, ROUND_MIN_WIDTH);
-  const x = Math.min(x0, CHART_WIDTH - CHART_PADDING - width);
+  const { x, width } = boxRect(round.start, round.end, scale);
   const top = y + ROUND_PADDING;
   const stateClass = round.running ? "round-running" : (round.failed ? "round-error" : "round-ok");
   const status = round.running ? TEXT_ROUND_RUNNING : (round.failed ? TEXT_ROUND_FAILED : TEXT_ROUND_OK);
@@ -876,18 +986,20 @@ function buildRoundBox(round, lane, y, scale, entry) {
   const revision = round.number > 1 ? fill(TEXT_ROUND_REVISION_PART, { revision: fill(TEXT_ROUND_REVISION, { k: round.number - 1 }) }) : "";
   const duration = formatDuration((round.end - round.start) / SECOND_MS);
   const clock = fill(TEXT_ROUND_DURATION, { clock: TEXT_CLOCK, duration });
-  const textWidth = width - 2 * ROUND_TEXT_X;
+  const parts = captionParts(width, {
+    icon: round.running ? STATUS_ICON_RUNNING : status, title: fill(TEXT_ROUND_TITLE, { phase, revision }), clock, description: ""
+  });
   const group = svg("g", { "class": "round-box " + agentColorClass(lane.agent_type) + " " + stateClass });
   group.appendChild(svg("rect", { "class": "round-frame", x, y: top, width, height: ROUND_HEIGHT, rx: ROUND_RADIUS }));
   const text = svg("svg", { x, y: top, width, height: ROUND_HEIGHT });
   const title = svg("text", { "class": "round-title", x: ROUND_TEXT_X, y: ROUND_LINE_TITLE });
-  title.textContent = fitText(fill(TEXT_ROUND_TITLE, { status, phase, revision }), textWidth - (clock.length + 1) * ROUND_CHAR_WIDTH);
+  title.textContent = captionText({ icon: parts.icon, title: parts.title, clock: "", description: "" });
   text.appendChild(title);
   const time = svg("text", { "class": "round-clock", x: width - ROUND_TEXT_X, y: ROUND_LINE_TITLE, "text-anchor": "end" });
-  time.textContent = clock;
+  time.textContent = parts.clock;
   text.appendChild(time);
   const phrase = svg("text", { "class": "round-phrase", x: ROUND_TEXT_X, y: ROUND_LINE_PHRASE });
-  phrase.textContent = fitText(label(AGENT_ROW_PHRASES, lane.agent_type), textWidth);
+  phrase.textContent = parts.clock === "" ? "" : fitText(label(AGENT_ROW_PHRASES, lane.agent_type), width - 2 * ROUND_TEXT_X);
   text.appendChild(phrase);
   group.appendChild(text);
   callsOf(entry, lane).filter((call) => {
@@ -1067,27 +1179,52 @@ function selectedLane(entry) {
 
 /** Returns the step the user chose in the code row, or null. */
 function selectedStep(entry) {
-  return state.stepId === null ? null : stepBoxes(entry).find((item) => item.id === state.stepId) || null;
+  return state.stepId === null ? null : findStepBox(stepBoxes(entry), state.stepId);
 }
 
-/** Draws the detail of a step: its result, duration, own detail and the gates of the same name inside its stretch. */
-function buildStepDetail(entry, step) {
-  const section = el("div", "");
-  const failed = step.result === STEP_RESULT_FAILED;
-  section.appendChild(el("h3", "", fill(TEXT_STEP_DETAIL_TITLE, { name: stepLabel(step.name) })));
-  section.appendChild(el("p", "", fill(TEXT_STEP_DETAIL_LINE, {
-    status: failed ? TEXT_ROUND_FAILED : TEXT_ROUND_OK,
-    duration: step.mark ? TEXT_NO_VALUE : formatDuration((step.end - step.start) / SECOND_MS)
-  })));
-  if (step.note) {
-    section.appendChild(el("p", "meta", fill(TEXT_STEP_DETAIL_NOTE, { detail: String(step.note) })));
-  }
-  const gates = entry.events.filter((event) => {
+/** Returns the gates of the same name as a step that fall inside its stretch. */
+function gatesOfStep(entry, step) {
+  return entry.events.filter((event) => {
     const at = Date.parse(event.at);
     const inside = step.mark || (at >= step.start - STEP_TOLERANCE_MS && at <= step.end + STEP_TOLERANCE_MS);
     return event.kind === KIND_GATE && event.detail && event.detail.gate === step.name && inside;
   });
-  section.appendChild(buildGateList(gates));
+}
+
+/** Returns the result icon and the duration text of a step, a mark having no duration. */
+function stepOutcome(step) {
+  return {
+    status: step.result === STEP_RESULT_FAILED ? TEXT_ROUND_FAILED : TEXT_ROUND_OK,
+    duration: step.mark ? TEXT_NO_VALUE : formatDuration((step.end - step.start) / SECOND_MS)
+  };
+}
+
+/** Draws the detail of a group: a line per step with its result and duration, then the gates of all of them. */
+function buildGroupDetail(entry, group) {
+  const section = el("div", "");
+  section.appendChild(el("h3", "", fill(TEXT_STEP_DETAIL_TITLE, { name: fill(TEXT_GROUP_NAME, { count: group.count }) })));
+  section.appendChild(el("p", "", fill(TEXT_STEP_DETAIL_LINE, stepOutcome(group))));
+  const list = el("ul", "group-step-list");
+  group.steps.forEach((step) => {
+    list.appendChild(el("li", "", fill(TEXT_GROUP_STEP_LINE, Object.assign({ name: stepLabel(step.name) }, stepOutcome(step)))));
+  });
+  section.appendChild(list);
+  section.appendChild(buildGateList(group.steps.flatMap((step) => gatesOfStep(entry, step))));
+  return section;
+}
+
+/** Draws the detail of a step: its result, duration, own detail and the gates of the same name inside its stretch; a group lists its steps. */
+function buildStepDetail(entry, step) {
+  if (step.group) {
+    return buildGroupDetail(entry, step);
+  }
+  const section = el("div", "");
+  section.appendChild(el("h3", "", fill(TEXT_STEP_DETAIL_TITLE, { name: stepLabel(step.name) })));
+  section.appendChild(el("p", "", fill(TEXT_STEP_DETAIL_LINE, stepOutcome(step))));
+  if (step.note) {
+    section.appendChild(el("p", "meta", fill(TEXT_STEP_DETAIL_NOTE, { detail: String(step.note) })));
+  }
+  section.appendChild(buildGateList(gatesOfStep(entry, step)));
   return section;
 }
 

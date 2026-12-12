@@ -1161,7 +1161,8 @@ def test_paint_detail_shows_the_chosen_step_with_its_gates():
     assert "state.stepId" in function_body(read_traces(), "selectedStep")
     assert "buildStepDetail(" in body
     detail = function_body(read_traces(), "buildStepDetail")
-    assert "KIND_GATE" in detail
+    assert "KIND_GATE" in function_body(read_traces(), "gatesOfStep")
+    assert "gatesOfStep(" in detail
     assert "buildGateList(" in detail
 
 
@@ -1486,8 +1487,12 @@ def test_agent_color_class_names_the_class_of_each_agent_type(agent):
 
 
 BOX_CONSTANTS = ("LABEL_WIDTH", "CHART_WIDTH", "CHART_PADDING")
-CAPTION_CONSTANTS = ("ROUND_CHAR_WIDTH", "ELLIPSIS", "ROUND_TEXT_X")
-GROUP_CONSTANTS = ("STEP_ID_PREFIX", "GROUP_ID_PREFIX", "STEP_GROUP_MIN_WIDTH", "STEP_RESULT_FAILED", "STEP_RESULT_OK")
+CAPTION_CONSTANTS = ("ROUND_CHAR_WIDTH", "ELLIPSIS", "ROUND_TEXT_X", "CAPTION_SEPARATOR_WIDTH", "CAPTION_MIN_CUT")
+GROUP_CONSTANTS = (
+    "STEP_ID_PREFIX", "GROUP_ID_PREFIX", "GROUP_ID_SEPARATOR", "GROUP_MIN_STEPS", "GAP_MIN_MS", "STEP_GROUP_MIN_WIDTH",
+    "STEP_RESULT_FAILED", "STEP_RESULT_OK",
+)
+GROUP_FUNCTIONS = ("stepIndexOf", "makeStepGroup", "isShortStep")
 PX_PER_MS = 0.05
 SHORT_MS = 20
 LONG_MS = 20000
@@ -1592,7 +1597,7 @@ def short_box(index: int, start: int, ms: int = SHORT_MS, result: str = "ok", ru
 
 def group_steps(items: list[dict]) -> list[dict]:
     scale = json.dumps({"start": 0, "perMs": PX_PER_MS})
-    return run_pure(f"groupShortSteps({json.dumps(items)}, {scale})", GROUP_CONSTANTS, ("groupShortSteps", "makeStepGroup"))
+    return run_pure(f"groupShortSteps({json.dumps(items)}, {scale})", GROUP_CONSTANTS, ("groupShortSteps",) + GROUP_FUNCTIONS)
 
 
 @needs_node
@@ -1645,7 +1650,7 @@ def test_marks_are_not_grouped():
 
 
 def find_step(items: list[dict], step_id: str):
-    return run_pure(f"findStepBox({json.dumps(items)}, {json.dumps(step_id)})", GROUP_CONSTANTS, ("findStepBox", "makeStepGroup"))
+    return run_pure(f"findStepBox({json.dumps(items)}, {json.dumps(step_id)})", GROUP_CONSTANTS, ("findStepBox",) + GROUP_FUNCTIONS)
 
 
 @needs_node
@@ -1681,8 +1686,9 @@ def test_the_code_row_groups_short_steps_and_the_detail_of_a_group_lists_its_ste
 
     assert "groupShortSteps(" in function_body(text, "buildCodeRow")
     assert "findStepBox(" in function_body(text, "selectedStep")
-    detail = function_body(text, "buildStepDetail")
-    assert "step.steps" in detail
+    detail = function_body(text, "buildGroupDetail")
+    assert "buildGroupDetail(" in function_body(text, "buildStepDetail")
+    assert "group.steps" in detail
     assert "TEXT_GROUP_STEP_LINE" in detail
     assert re.search(r'^const TEXT_GROUP_NAME = "Compuertas \(\{count\}\)";$', text, re.MULTILINE)
 
@@ -1691,5 +1697,6 @@ def test_gap_boxes_start_at_their_real_start_and_the_gap_does_not_cover_the_prev
     text = read_traces()
 
     assert "boxRect(gap.start, gap.end, scale)" in function_body(text, "buildGapBox")
-    assert "captionParts(" in function_body(text, "buildGapBox")
-    assert "captionParts(" in function_body(text, "buildStepBox")
+    assert "captionParts(" in function_body(text, "buildBoxCaption")
+    assert "buildBoxCaption(" in function_body(text, "buildGapBox")
+    assert "buildBoxCaption(" in function_body(text, "buildStepBox")
