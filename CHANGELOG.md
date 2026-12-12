@@ -4,6 +4,9 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Cambiado
+- Implementer (`acotar-prompt-implementer-3`): `agents/implementer.md` baja de 121 a 94 líneas; el `k` de `revisión <k>:` es el del encargo (hecho «Ronda de corrección») y vale también para las devoluciones de las compuertas, toda devolución exige al menos un commit nuevo, corre la suite antes del 🔴 e informa cada «falla previa», ya no pide cobertura sobre el diff, mutación ni carga (las mide el coordinador) y los obstáculos terminan la corrida como no aceptada. Pruebas en `tests/test_plugin_docs.py`.
+
 ## [0.18.0] - 2026-12-12
 
 ## [0.17.0] - 2026-12-12
