@@ -313,12 +313,12 @@ def test_reference_coverage_is_measured_once_at_the_base_before_the_first_implem
     assert fact(cycle.prompt(2), briefs.FACT_COVERAGE_REFERENCE) == expected
 
 
-def test_no_reference_is_measured_without_the_test_reviewer(tmp_path):
+def test_the_base_is_measured_even_without_the_test_reviewer(tmp_path):
     cycle = Cycle(tmp_path, ["Informe", APPROVED])
 
     cycle.run()
 
-    assert [call[2] for call in cycle.measures.suite_calls] == [BASE_SHA]
+    assert [call[1:3] for call in cycle.measures.suite_calls] == [(BASE_SHA, None), (HEAD_SHA, BASE_SHA)]
 
 
 def test_a_reference_that_could_not_be_measured_is_no_reference(tmp_path):
@@ -623,7 +623,7 @@ def test_a_failed_gate_ends_the_run_without_reviewers_or_suite(tmp_path, setup, 
     assert any(expected in reason for reason in outcome.detail)
     assert cycle.agents() == [IMPLEMENTER]
     assert cycle.board.named("review_start") == []
-    assert cycle.measures.suite_calls == []
+    assert cycle.measures.suite_calls == [(cycle.root, BASE_SHA, None, MEASURE_TIMEOUT)]
     assert outcome.returns == 0
 
 
@@ -912,7 +912,7 @@ def test_direct_work_with_only_docs_needs_no_tdd_no_measures_and_one_reviewer(tm
 
     assert outcome.result == board.RESULT_APPROVED
     assert tdd_calls == [{"scope": DIRECT_SCOPE, "tdd_required": False, "round_k": 0}]
-    assert cycle.measures.suite_calls == []
+    assert cycle.measures.suite_calls == [(cycle.root, BASE_SHA, None, MEASURE_TIMEOUT)]
     assert cycle.measures.red_green_calls == []
     assert cycle.board.named("stage_set") == []
     assert cycle.agents() == [IMPLEMENTER, REVIEWER_AGENT]
@@ -930,7 +930,9 @@ def test_direct_work_with_code_requires_tdd_and_measures_the_suite_only(tmp_path
 
     assert outcome.result == board.RESULT_APPROVED
     assert tdd_calls == [{"scope": DIRECT_SCOPE, "tdd_required": True, "round_k": 0}]
-    assert cycle.measures.suite_calls == [(cycle.root, HEAD_SHA, BASE_SHA, MEASURE_TIMEOUT)]
+    assert cycle.measures.suite_calls == [
+        (cycle.root, BASE_SHA, None, MEASURE_TIMEOUT), (cycle.root, HEAD_SHA, BASE_SHA, MEASURE_TIMEOUT),
+    ]
     assert cycle.measures.red_green_calls == []
 
 
@@ -943,7 +945,7 @@ def test_a_complete_plan_without_tdd_does_not_measure_the_suite(tmp_path, monkey
 
     assert outcome.result == board.RESULT_APPROVED
     assert tdd_calls[0]["tdd_required"] is False
-    assert cycle.measures.suite_calls == []
+    assert cycle.measures.suite_calls == [(cycle.root, BASE_SHA, None, MEASURE_TIMEOUT)]
 
 
 def test_the_test_reviewer_receives_the_suite_and_the_red_green_evidence(tmp_path):
@@ -1141,3 +1143,131 @@ def test_unusable_gives_the_error_of_the_run():
 
 def test_unusable_says_there_is_no_session_to_resume():
     assert review_cycle.unusable(make_launch(agent_run(with_session=False))) == review_cycle.NO_SESSION_DETAIL
+
+
+# ---------------------------------------------------------------- previous failures of the base
+
+
+def red_suite(*failures):
+    return evidence.SuiteReport(evidence.STATUS_RED, None, None, None, failures=tuple(failures))
+
+
+def base_calls(cycle):
+    return [call for call in cycle.measures.suite_calls if call[2] is None]
+
+
+def test_the_base_is_measured_once_before_the_first_implementer_in_the_direct_path(tmp_path):
+    seen = []
+    cycle = Cycle(
+        tmp_path, ["Informe", APPROVED], path="directo",
+        hooks=[lambda c: seen.append(list(c.measures.suite_calls))],
+    )
+
+    cycle.run()
+
+    assert seen == [[(cycle.root, BASE_SHA, None, MEASURE_TIMEOUT)]]
+    assert len(base_calls(cycle)) == 1
+
+
+def test_the_base_is_measured_once_even_after_a_return_and_gives_the_reference(tmp_path):
+    cycle = Cycle(
+        tmp_path, ["Informe 1", "Informe 2", APPROVED, TEST_APPROVED], with_test_reviewer=True,
+        hooks=[lambda c: None, clean_and_fix],
+    )
+    cycle.git.dirty = ["src/a.py"]
+
+    outcome = cycle.run()
+
+    assert outcome.returns == 1
+    assert len(base_calls(cycle)) == 1
+    assert fact(cycle.prompt(3), briefs.FACT_COVERAGE_REFERENCE) == briefs.COVERAGE_FORMAT.format(value=96.5)
+
+
+def test_a_failure_that_was_already_in_the_base_does_not_send_the_work_back(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED])
+    cycle.measures.reference = red_suite("tests.t::test_a")
+    cycle.measures.suite = red_suite("tests.t::test_a")
+
+    outcome = cycle.run()
+
+    assert outcome.result == board.RESULT_APPROVED
+    assert outcome.returns == 0
+    assert len(cycle.board.named("review_start")) == 1
+    assert cycle.trace.gates[4]["name"] == gates.GATE_SUITE
+    assert cycle.trace.gates[4]["passed"] is True
+
+
+def test_a_new_failure_sends_the_work_back_and_names_only_the_new_one(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe 1", "Informe 2", APPROVED])
+    cycle.measures.reference = red_suite("tests.t::test_a")
+    cycle.measures.suites = [red_suite("tests.t::test_a", "tests.t::test_b"), red_suite("tests.t::test_a")]
+
+    outcome = cycle.run()
+
+    assert outcome.returns == 1
+    assert [call["iteration"] for call in cycle.board.named("review_start")] == [1]
+    assert gates.SUITE_NEW_FAILURES_MESSAGE.format(tests="tests.t::test_b") in cycle.prompt(1)
+
+
+def test_the_previous_failures_reach_the_implementer_brief_and_the_outcome(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED])
+    cycle.measures.reference = red_suite("tests.t::test_a")
+    cycle.measures.suite = red_suite("tests.t::test_a")
+
+    outcome = cycle.run()
+
+    assert outcome.previous_failures == ("tests.t::test_a",)
+    assert fact(cycle.prompt(0), briefs.PREVIOUS_FAILURES_FACT) == "1"
+    assert "tests.t::test_a" in cycle.prompt(0)
+
+
+def test_the_previous_failures_reach_the_test_reviewer_brief(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED, TEST_APPROVED], with_test_reviewer=True)
+    cycle.measures.reference = red_suite("tests.t::test_a")
+    cycle.measures.suite = red_suite("tests.t::test_a")
+
+    cycle.run()
+
+    assert fact(cycle.prompt(2), briefs.PREVIOUS_FAILURES_FACT) == "1"
+
+
+REFERENCES_WITHOUT_FAILURES = {
+    "green": lambda: evidence.SuiteReport(evidence.STATUS_GREEN, None, None, None, failures=()),
+    "not measured": lambda: evidence.SuiteReport(evidence.STATUS_NOT_MEASURED, "sin herramientas", None, None),
+    "red without a list": lambda: evidence.SuiteReport(evidence.STATUS_RED, None, None, None),
+}
+
+
+@pytest.mark.parametrize(
+    "make_reference", REFERENCES_WITHOUT_FAILURES.values(), ids=REFERENCES_WITHOUT_FAILURES.keys(),
+)
+def test_a_base_without_failures_to_report_leaves_the_previous_failures_empty(tmp_path, make_reference):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED])
+    cycle.measures.reference = make_reference()
+
+    outcome = cycle.run()
+
+    assert outcome.previous_failures == ()
+    assert briefs.PREVIOUS_FAILURES_FACT not in cycle.prompt(0)
+
+
+def test_a_red_base_without_a_list_keeps_the_old_red_suite_behavior(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe 1", "Informe 2", APPROVED])
+    cycle.measures.reference = evidence.SuiteReport(evidence.STATUS_RED, None, None, None)
+    cycle.measures.suites = [red_suite("tests.t::test_a"), cycle.measures.suite]
+
+    outcome = cycle.run()
+
+    assert outcome.returns == 1
+    assert gates.SUITE_RED_MESSAGE in cycle.prompt(1)
+
+
+def test_check_implementation_compares_with_the_base_report_it_is_given(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe"])
+    cycle.measures.suite = red_suite("tests.t::test_a")
+
+    check = review_cycle.check_implementation(
+        cycle.setup, cycle.tools, 0, snapshot(), 1, base_suite=red_suite("tests.t::test_a"),
+    )
+
+    assert check.outcome == gates.OUTCOME_FRICTION
