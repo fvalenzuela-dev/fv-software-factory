@@ -212,6 +212,15 @@ def test_api_timeline_lanes_carry_the_model_key(seeded_server):
     assert all("model" in lane for lane in payload["timeline"])
 
 
+def test_api_timeline_agent_lanes_carry_the_context_keys(seeded_server):
+    _, _, payload = get_json(seeded_server, "/api/jobs/%s/timeline" % JOB)
+
+    lanes = [lane for lane in payload["timeline"] if lane["lane_kind"] == "agent"]
+    assert lanes != []
+    for lane in lanes:
+        assert {"context_tokens", "context_window", "context_percent"} <= set(lane)
+
+
 def test_static_whitelist_is_still_only_the_two_scripts():
     assert trace_server.WEB_FILES == frozenset(("traces.js", "stats.js"))
 

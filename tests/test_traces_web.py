@@ -777,3 +777,13 @@ def test_a_single_run_is_selected_automatically_after_the_hash_is_applied():
     assert auto is not None and auto.start() > applied
     assert "selectJob(state.jobs[0])" in body[auto.start():]
     assert body.index("selectJob(state.jobs[0])") < body.index("state.jobSummary = current")
+
+
+def test_tooltip_shows_the_context_with_and_without_percent_in_spanish():
+    text = read_traces()
+    tooltip = function_body(text, "laneTooltip")
+
+    assert "context_tokens" in tooltip
+    assert "context_percent" in tooltip
+    assert "Contexto: {tokens} tokens ({percent} %)" in text
+    assert "Contexto: {tokens} tokens" in text

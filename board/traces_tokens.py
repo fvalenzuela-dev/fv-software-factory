@@ -7,8 +7,8 @@ kept apart:
 * **Consumption** (``input_tokens``, ``output_tokens``, cache reads and writes): summed
   over the turns read, counting each ``message.id`` once because one response is split
   into several entries.
-* **Occupation** (``context_tokens``): input + cache + output of the last valid turn,
-  the size of the context window when the agent last answered.
+* **Occupation** (``context_tokens``): input + cache reads + cache writes of the last valid turn
+  (the answer is not part of it), the size of the context window when the agent last answered.
 
 The reading is incremental: ``read_usage`` starts at a byte offset and returns the new
 offset, so a long main transcript is only read once.
@@ -166,7 +166,9 @@ def read_usage(path: str, offset: int = 0, include_sidechain: bool = False) -> U
                 USAGE_CACHE_CREATION: _count(raw_usage.get(USAGE_CACHE_CREATION)),
             }
             usages[_text(message.get("id")) or index] = turn
-            summary.context_tokens = sum(turn.values())
+            summary.context_tokens = (
+                turn[USAGE_INPUT] + turn[USAGE_CACHE_READ] + turn[USAGE_CACHE_CREATION]
+            )
     summary.input_tokens = sum(item[USAGE_INPUT] for item in usages.values())
     summary.output_tokens = sum(item[USAGE_OUTPUT] for item in usages.values())
     summary.cache_read_tokens = sum(item[USAGE_CACHE_READ] for item in usages.values())
