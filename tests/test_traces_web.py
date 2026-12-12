@@ -777,3 +777,20 @@ def test_a_single_run_is_selected_automatically_after_the_hash_is_applied():
     assert auto is not None and auto.start() > applied
     assert "selectJob(state.jobs[0])" in body[auto.start():]
     assert body.index("selectJob(state.jobs[0])") < body.index("state.jobSummary = current")
+
+
+def test_a_selected_run_without_cached_data_shows_the_loading_text_not_the_pick_prompt():
+    text = read_traces()
+    body = function_body(text, "paintSelection")
+    loading = re.search(r'const TEXT_LOADING_JOB = "Cargando la corrida…";', text)
+    guard = re.search(r"state\.jobId === null \? TEXT_PICK_JOB : TEXT_LOADING_JOB", body)
+
+    assert loading is not None
+    assert guard is not None
+    assert body.count("TEXT_PICK_JOB") == 1
+
+
+def test_the_pick_prompt_is_still_shown_at_init_when_no_run_is_chosen():
+    body = function_body(read_traces(), "init")
+
+    assert 'el("p", "empty", TEXT_PICK_JOB)' in body
