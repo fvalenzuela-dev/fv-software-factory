@@ -1319,14 +1319,14 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
     text = read_traces()
     names = (
         "ROW_BOX_HEIGHT", "ROUND_HEIGHT", "ROUND_PADDING", "ROUND_LINE_TITLE", "ROUND_LINE_PHRASE",
-        "ROUND_LINE_DURATION", "ROUND_MARKS_Y", "BAR_HEIGHT", "HEADER_NAME_Y", "HEADER_MODEL_Y",
+        "ROUND_MARKS_Y", "BAR_HEIGHT", "HEADER_NAME_Y", "HEADER_MODEL_Y",
         "HEADER_CONTEXT_Y", "HEADER_BAR_Y", "CONTEXT_BAR_HEIGHT", "CODE_ROW_HEIGHT",
     )
     c = number_constants(text, names)
 
     assert (c["ROW_BOX_HEIGHT"], c["ROUND_HEIGHT"]) == (62, 56)
     assert c["ROUND_PADDING"] + c["ROUND_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
-    assert c["ROUND_LINE_TITLE"] < c["ROUND_LINE_PHRASE"] < c["ROUND_LINE_DURATION"] < c["ROUND_HEIGHT"]
+    assert c["ROUND_LINE_TITLE"] < c["ROUND_LINE_PHRASE"] < c["ROUND_HEIGHT"]
     assert c["ROUND_MARKS_Y"] - 2 + c["BAR_HEIGHT"] + 4 <= c["ROUND_HEIGHT"]
     assert c["HEADER_NAME_Y"] < c["HEADER_MODEL_Y"] < c["HEADER_CONTEXT_Y"] < c["HEADER_BAR_Y"]
     assert c["HEADER_BAR_Y"] + c["CONTEXT_BAR_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
