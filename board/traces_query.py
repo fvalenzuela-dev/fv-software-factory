@@ -40,6 +40,8 @@ KIND_CLOSE = board.TRACE_KIND_CLOSE
 KIND_JOB_START = board.TRACE_KIND_JOB_START
 KIND_PLAN_PATH = board.TRACE_KIND_PLAN_PATH
 KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
+KIND_AGENT_START = board.TRACE_KIND_AGENT_START
+SESSION_AGENT_KINDS = (KIND_AGENT_START, KIND_AGENT_RUN)
 KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
 KIND_RUN_END = board.TRACE_KIND_RUN_END
 KIND_PHASE = board.TRACE_KIND_PHASE
@@ -396,9 +398,11 @@ def consumed_tokens(tokens: Dict[str, Optional[int]]) -> int:
 
 
 def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
-    """Map each coordinator session to ``(agent, stage, iteration, model)`` from the ``agent_run`` events.
+    """Map each coordinator session to ``(agent, stage, iteration, model)`` from the launch events.
 
-    The last event of a session wins (a resumed session has several). An event whose
+    ``agent_start`` (before the agent runs) and ``agent_run`` (when it ends) both count, so a
+    running agent already has its row. The last event of a session wins (a resumed session has
+    several), but an ``agent_start`` without a model keeps the one an earlier event brought. An event whose
     ``detail.agent`` or ``detail.session_id`` is not a text is ignored; a ``detail.model`` that
     is not a text becomes ``None``.
 
@@ -410,12 +414,14 @@ def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
     """
     sessions: Dict[str, SessionAgent] = {}
     for event in events:
-        if event["kind"] != KIND_AGENT_RUN:
+        if event["kind"] not in SESSION_AGENT_KINDS:
             continue
         agent = _text(event["detail"].get("agent"))
         session_id = _text(event["detail"].get("session_id"))
         if agent is not None and session_id is not None:
             model = _text(event["detail"].get("model"))
+            if event["kind"] == KIND_AGENT_START and model is None and session_id in sessions:
+                model = sessions[session_id][3]
             sessions[session_id] = (bare_agent_type(agent), event["stage"], event["iteration"], model)
     return sessions
 

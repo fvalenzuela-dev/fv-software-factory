@@ -23,6 +23,7 @@ import traces_store
 KIND_PHASE = board.TRACE_KIND_PHASE
 KIND_GATE = board.TRACE_KIND_GATE
 KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
+KIND_AGENT_START = board.TRACE_KIND_AGENT_START
 KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
 KIND_STEP = board.TRACE_KIND_STEP
 KIND_BOARD_ERROR = "board_error"
@@ -234,6 +235,26 @@ class RunTrace:
             "result": result,
         }
         self._record(KIND_STEP, detail, None, None, actor=board.TRACE_ACTOR_LAUNCHER)
+
+    def agent_start(
+        self,
+        agent: str,
+        session_id: str,
+        stage: Optional[int] = None,
+        iteration: Optional[int] = None,
+    ) -> None:
+        """Record that an agent is about to run, so the viewer shows it in its row while it works.
+
+        Args:
+            agent: Agent name with the plugin prefix.
+            session_id: Session id the agent runs under (new or resumed).
+            stage: Stage number, if any.
+            iteration: Round number, if any.
+        """
+        detail = {"agent": agent, "session_id": session_id}
+        self._record(
+            KIND_AGENT_START, detail, stage, iteration, session_id, traces_store.main_agent_id(session_id)
+        )
 
     def agent(
         self,

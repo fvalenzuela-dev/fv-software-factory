@@ -34,6 +34,7 @@ AGENT_TIMEOUT = 600
 TOTAL_TIMEOUT = 3600
 NAME = "reviewer"
 FULL_NAME = "fabrica:reviewer"
+NEW_SESSION_ID = "123e4567-e89b-42d3-a456-426614174000"
 
 
 class Setup:
@@ -66,12 +67,14 @@ def test_agent_id_prefixes_the_plugin_name():
 
 
 def test_launch_happy_path_runs_claude_with_the_allowance_and_registers_everything():
-    setup = ok_setup(elapsed_s=12.5)
+    setup = Setup(process_outcome(claude_output()), elapsed_s=12.5, new_session_id=lambda: NEW_SESSION_ID)
     setup.clock.now = 100.0
 
     result = setup.launcher.launch(NAME, PROMPT, stage=1, iteration=2)
 
-    expected_args = claude_command.claude_args(FULL_NAME, PLUGIN_DIR, BUDGET, AGENT_TIMEOUT, None, None)
+    expected_args = claude_command.claude_args(
+        FULL_NAME, PLUGIN_DIR, BUDGET, AGENT_TIMEOUT, None, None, NEW_SESSION_ID
+    )
     call = setup.runner.calls[0]
     assert call["args"] == expected_args
     assert call["stdin"] == PROMPT
@@ -323,8 +326,6 @@ def test_the_launcher_has_no_prefix_format_of_its_own():
 def test_agent_id_delegates_to_the_single_prefix_of_the_plugin():
     assert launcher.agent_id(NAME) == claude_command.plugin_agent(NAME)
 
-
-NEW_SESSION_ID = "123e4567-e89b-42d3-a456-426614174000"
 
 
 def test_new_session_records_agent_start_before_the_runner_and_passes_session_id():
