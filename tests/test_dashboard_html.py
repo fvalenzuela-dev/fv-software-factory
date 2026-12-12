@@ -117,14 +117,17 @@ def test_traces_end_notice_is_a_hidden_status_element_separate_from_the_traces_n
 
 
 def test_traces_end_notice_has_the_same_notice_style_as_the_others():
-    assert "#traces-end" in read_dashboard().split("#traces-notice, #traces-end", 1)[-1].split("{", 1)[0]
+    selector = re.search(r"^(#traces-notice[^{\n]*)\{", read_dashboard(), re.MULTILINE)
+
+    assert selector is not None
+    assert "#traces-end" in selector.group(1)
 
 
 TAB_ELEMENT = re.compile(r"<[^>]*role=\"tab\"[^>]*>")
 TRACES_TAB = re.compile(r"<[^>]*id=\"tab-traces\"[^>]*>")
 TRACES_PANEL = re.compile(r"<[^>]*id=\"panel-traces\"[^>]*>")
 REMOVED_BOARD_WORDS = ("tab-board", "panel-board", "board.json", "BOARD_URL", "renderBoard", "id=\"columns\"", "id=\"detail\"")
-PAGE_HELPER_NAMES = ("fill", "el", "label")
+PAGE_DECLARATIONS = ("PERCENT", "TEXT_STATUS_ONLINE", "fill", "el", "label")
 
 
 def test_has_no_board_tab_panel_or_board_json_reader():
@@ -161,12 +164,12 @@ def test_header_has_no_board_connection_status():
     assert 'id="status"' not in read_dashboard()
 
 
-def test_inline_script_keeps_only_the_helpers_the_other_scripts_reuse():
+def test_inline_script_keeps_only_what_the_other_scripts_reuse():
     text = read_dashboard()
 
     declared = re.findall(r"^(?:function|const|let) (\w+)", text.partition("<script>")[2].partition("</script>")[0], re.MULTILINE)
 
-    assert declared == list(PAGE_HELPER_NAMES)
+    assert declared == list(PAGE_DECLARATIONS)
 
 
 def test_declares_the_bars_of_every_agent_type_including_explorer_and_code():

@@ -86,9 +86,11 @@ def _tool_stats(conn: sqlite3.Connection, job_id: str) -> Tuple[List[Row], Optio
 
 
 def _agent_type_stats(timeline: Sequence[Row]) -> List[Row]:
-    """Aggregate agents, derived seconds and consumed tokens per agent type."""
+    """Aggregate agents, derived seconds and consumed tokens per agent type (the code lane is no agent)."""
     totals: Dict[str, Row] = {}
     for lane in timeline:
+        if lane["lane_kind"] == traces_query.LANE_CODE:
+            continue
         entry = totals.setdefault(
             lane["agent_type"],
             {"agent_type": lane["agent_type"], "agents": 0, "seconds": 0, "tokens": 0},
@@ -187,7 +189,7 @@ def job_stats(conn: sqlite3.Connection, job_id: str, now: Optional[str] = None) 
 
 
 def _unique_agent_lanes(timelines: Sequence[Sequence[Row]]) -> List[Row]:
-    """Return the agent lanes of all jobs, each ``agent_id`` once (first job wins).
+    """Return the agent lanes of all jobs, each ``agent_id`` once (first job wins; no code lanes).
 
     The main agent of a session shows up in every job the session touched; counting it per
     job would repeat its tokens and duration.
@@ -196,7 +198,7 @@ def _unique_agent_lanes(timelines: Sequence[Sequence[Row]]) -> List[Row]:
     lanes = []
     for timeline in timelines:
         for lane in timeline:
-            if lane["agent_id"] not in seen:
+            if lane["lane_kind"] != traces_query.LANE_CODE and lane["agent_id"] not in seen:
                 seen.add(lane["agent_id"])
                 lanes.append(lane)
     return lanes

@@ -373,7 +373,3 @@ def test_overall_block_shows_the_accumulated_cost_figures():
     body = function_body(read_stats(), "paintOverall")
 
     assert "cost_usd" in body and "avg_job_cost_usd" in body
-
-
-def test_declares_its_own_percent_factor_instead_of_reading_the_page_script():
-    assert re.search(r"^const PERCENT = 100;", read_stats(), re.MULTILINE) is not None
