@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import board
@@ -558,7 +558,7 @@ def test_batch_and_group_wording_is_gone_from_the_cascade():
     assert "TEXT_GROUP_SESSION" not in text
 
 
-def test_the_code_lane_comes_first_among_the_extra_lanes():
+def test_the_code_lane_is_not_an_extra_lane():
     text = read_traces()
     body = function_body(text, "extraLanes")
 
@@ -1068,3 +1068,282 @@ def test_an_agent_run_without_a_measured_duration_falls_back_to_the_single_round
     assert rounds == [{
         "number": 1, "start": epoch(BASE_TIME), "end": epoch(BASE_TIME) + 120 * SECOND_MS, "running": False, "failed": False,
     }]
+
+
+COORDINATOR_STEP_NAMES = (
+    "create_branch", "suite_base", "untouched", "tdd", "paths", "size", "suite_head", "red_green",
+    "repo_untouched", "combine", "version_commit", "summary", "summary_commit", "push", "pull_request",
+)
+
+
+def test_step_labels_cover_every_coordinator_and_launcher_step():
+    import launch_steps
+    import review_cycle
+    import review_round
+    import run_flow
+    import closing
+
+    text = read_traces()
+    table = re.search(r"const STEP_LABELS = \{(.*?)\};", text, re.S)
+    assert table is not None
+    keys = set(re.findall(r"^\s*(\w+):", table.group(1), re.M))
+    assert set(COORDINATOR_STEP_NAMES) | set(launch_steps.STEP_NAMES) <= keys
+    assert run_flow.STEP_CREATE_BRANCH in keys
+    assert {review_cycle.STEP_SUITE_BASE, review_cycle.STEP_SUITE_HEAD, review_cycle.STEP_RED_GREEN} <= keys
+    assert {review_round.STEP_REPO_UNTOUCHED, review_round.STEP_COMBINE} <= keys
+    assert {closing.TRACE_STEP_PUSH, closing.TRACE_STEP_PULL_REQUEST, closing.TRACE_STEP_SUMMARY} <= keys
+
+
+def test_the_cascade_draws_the_code_row_before_the_agent_rows_without_a_condition():
+    body = function_body(read_traces(), "renderCascade")
+
+    assert "buildCodeRow(" in body
+    assert body.index("buildCodeRow(") < body.index("AGENT_ROW_ORDER.forEach")
+    assert "CODE_ROW_HEIGHT" in body.split("gridHeight =")[1].split(";")[0]
+
+
+def test_the_code_row_draws_each_step_with_scale_result_duration_and_click():
+    text = read_traces()
+    row = function_body(text, "buildCodeRow")
+    box = function_body(text, "buildStepBox")
+
+    assert "stepBoxes(" in row
+    assert "buildStepBox(" in row
+    assert "scale" in box
+    assert "TEXT_ROUND_OK" in box and "TEXT_ROUND_FAILED" in box
+    assert "formatDuration(" in box
+    assert "makeClickable(" in box
+    assert "textContent" in box
+    assert "step-mark" in box
+
+
+def test_step_boxes_turn_steps_without_valid_times_and_old_gates_into_marks():
+    body = function_body(read_traces(), "stepBoxes")
+
+    assert body != ""
+    assert "Number.isFinite" in body
+    assert "KIND_GATE" in body
+    assert "mark" in body
+
+
+def test_gaps_without_agents_or_steps_are_python_other_and_the_last_one_runs():
+    text = read_traces()
+    row = function_body(text, "buildCodeRow")
+    gap = function_body(text, "buildGapBox")
+
+    assert function_body(text, "uncoveredGaps") != ""
+    assert "roundsOf(" in function_body(text, "agentIntervals")
+    assert "agentIntervals(" in row and "uncoveredGaps(" in row
+    assert "STATUS_RUNNING" in row
+    assert "step-other" in gap
+    assert "TEXT_CODE_OTHER" in gap
+    assert "step-running" in gap
+    assert re.search(r'const TEXT_CODE_OTHER = "Python \(otro\)"', text)
+
+
+def test_time_split_is_total_minus_agents_and_the_summary_shows_both():
+    text = read_traces()
+    split = function_body(text, "timeSplitOf")
+    summary = function_body(text, "renderSummary")
+
+    assert split != ""
+    assert "duration_seconds" in split
+    assert "Math.max(" in split
+    assert "timeSplitOf(" in summary
+    assert "TEXT_TIME_SPLIT" in summary
+    assert "formatDuration(" in summary
+
+
+def test_paint_detail_shows_the_chosen_step_with_its_gates():
+    body = function_body(read_traces(), "paintDetail")
+
+    assert "selectedStep(" in body
+    assert "state.stepId" in function_body(read_traces(), "selectedStep")
+    assert "buildStepDetail(" in body
+    detail = function_body(read_traces(), "buildStepDetail")
+    assert "KIND_GATE" in detail
+    assert "buildGateList(" in detail
+
+
+def test_dashboard_styles_the_code_row_with_theme_variables():
+    text = read_source(DASHBOARD_PATH)
+
+    for name in (".step-box", ".step-other", ".step-running", ".step-error", ".step-mark"):
+        assert name in text
+    rules = [line for line in text.splitlines() if line.startswith((".step-", ".cascade .step-"))]
+    used = set(re.findall(r"var\(--([\w-]+)\)", "\n".join(rules)))
+    assert used
+    assert all(text.count("--" + name + ":") >= 2 for name in used)
+
+
+def test_choosing_another_run_or_a_hash_clears_the_selected_step():
+    text = read_traces()
+
+    assert "state.stepId = null" in function_body(text, "selectJob")
+    assert "state.stepId = null" in function_body(text, "applyHash")
+
+
+CODE_ROW_CONSTANTS = (
+    "LANE_CODE", "KIND_GATE", "KIND_AGENT_RUN", "MAIN_AGENT_PREFIX", "SECOND_MS", "STEP_ID_PREFIX", "GATE_ID_PREFIX",
+    "COORDINATOR_ACTOR", "STEP_RESULT_OK", "STEP_RESULT_FAILED", "TEXT_NO_VALUE", "GAP_MIN_MS", "PERCENT_SCALE",
+    "PERCENT_DECIMALS", "STATUS_RUNNING", "AGENT_ROW_ORDER",
+)
+CODE_ROW_FUNCTIONS = (
+    "laneSpan", "roundsOf", "codeLaneOf", "stepBoxes", "mergeIntervals", "uncoveredGaps", "runSpan", "agentIntervals",
+    "timeSplitOf", "extraLanes",
+)
+RUN_START = "2026-01-01T00:00:00Z"
+RUN_END = "2026-01-01T00:01:40Z"
+RUN_TOTAL_SECONDS = 100
+
+
+def run_code_row(expression: str):
+    """Evaluate a JavaScript expression with the pure code-row functions of ``traces.js`` loaded; return its JSON."""
+    text = read_traces()
+    constants = [re.search(rf"^const {name} = .*?;$", text, re.MULTILINE).group(0) for name in CODE_ROW_CONSTANTS]
+    functions = [function_body(text, name) for name in CODE_ROW_FUNCTIONS]
+    script = "\n".join(constants + functions + [f"console.log(JSON.stringify({expression}));"])
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(done.stdout)
+
+
+def at(second: int) -> str:
+    """Return the ISO time ``second`` seconds after the run start."""
+    return datetime.fromtimestamp(epoch(RUN_START) / SECOND_MS + second, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def agent_lane(start: int, seconds: int) -> dict:
+    """Build an explorer lane without agent_run events that starts ``start`` seconds into the run."""
+    return {"agent_id": f"main:a{start}", "agent_type": "explorer", "started_at": at(start), "duration_seconds": seconds}
+
+
+def summary(status: str = "approved", total=RUN_TOTAL_SECONDS) -> dict:
+    return {"started_at": RUN_START, "ended_at": RUN_END, "status": status, "duration_seconds": total}
+
+
+def gaps(intervals: list[tuple[int, int]], start: int = 0, end: int = 10) -> list[list[int]]:
+    """Return the gaps of ``[start, end]`` seconds not covered by the intervals, in seconds."""
+    ms = [{"start": a * SECOND_MS, "end": b * SECOND_MS} for a, b in intervals]
+    found = run_code_row(f"uncoveredGaps({start * SECOND_MS}, {end * SECOND_MS}, {json.dumps(ms)})")
+    return [[item["start"] // SECOND_MS, item["end"] // SECOND_MS] for item in found]
+
+
+@needs_node
+def test_uncovered_gaps_returns_the_whole_span_when_nothing_covers_it():
+    assert gaps([]) == [[0, 10]]
+
+
+@needs_node
+def test_uncovered_gaps_merges_overlapping_intervals_and_keeps_the_gaps_between_them():
+    assert gaps([(1, 3), (2, 5), (7, 8)]) == [[0, 1], [5, 7], [8, 10]]
+
+
+@needs_node
+def test_uncovered_gaps_ignores_a_gap_shorter_than_the_minimum_and_keeps_one_of_exactly_the_minimum():
+    half = run_code_row("uncoveredGaps(0, 10000, [{start: 500, end: 9500}])")
+
+    assert half == [{"start": 0, "end": 500}, {"start": 9500, "end": 10000}]
+    assert run_code_row("uncoveredGaps(0, 10000, [{start: 499, end: 9501}])") == []
+
+
+@needs_node
+def test_uncovered_gaps_clips_intervals_that_leave_the_span():
+    assert gaps([(-5, 2), (9, 20)]) == [[2, 9]]
+
+
+@needs_node
+def test_run_span_is_until_now_while_running_and_until_the_end_otherwise():
+    done = run_code_row(f"runSpan({json.dumps(summary())})")
+    live = run_code_row(f"runSpan({json.dumps(summary('running'))})")
+
+    assert done == {"start": epoch(RUN_START), "end": epoch(RUN_END)}
+    assert live["end"] > epoch(RUN_END)
+    assert run_code_row("runSpan(null)") is None
+    assert run_code_row('runSpan({started_at: "bad", status: "approved"})') is None
+
+
+def split(lanes: list[dict], run: dict):
+    entry = {"timeline": lanes, "events": []}
+    return run_code_row(f"timeSplitOf({json.dumps(run)}, {json.dumps(entry)})")
+
+
+@needs_node
+def test_time_split_is_total_minus_the_union_of_agent_rounds_with_percentages_that_add_up():
+    result = split([agent_lane(0, 30), agent_lane(20, 30)], summary())
+
+    assert result == {"python": 50, "agents": 50, "pythonPercent": "50.0", "agentsPercent": "50.0"}
+
+
+@needs_node
+def test_time_split_clips_rounds_to_the_run_and_never_goes_negative():
+    result = split([agent_lane(90, 60)], summary())
+
+    assert result["agents"] == 10
+    assert result["python"] == 90
+    assert result["pythonPercent"] == "90.0"
+    assert split([agent_lane(0, 500)], summary())["python"] == 0
+
+
+@needs_node
+def test_time_split_with_a_zero_total_gives_zero_percentages_and_without_data_gives_nothing():
+    zero = split([], summary(total=0))
+
+    assert zero == {"python": 0, "agents": 0, "pythonPercent": "0.0", "agentsPercent": "0.0"}
+    assert split([], {"started_at": "bad", "status": "approved", "duration_seconds": 5}) is None
+    assert split([], {**summary(), "duration_seconds": None}) is None
+
+
+def boxes(steps=None, events=None) -> list[dict]:
+    lane_code = {"lane_kind": "code", "steps": steps} if steps is not None else {"lane_kind": "code"}
+    entry = {"timeline": [lane_code], "events": events or []}
+    return run_code_row(f"stepBoxes({json.dumps(entry)})")
+
+
+def step(name: str, start, end, result: str = "ok") -> dict:
+    return {"step": name, "started_at": start, "ended_at": end, "duration_seconds": 1, "result": result, "detail": None}
+
+
+@needs_node
+def test_a_step_with_valid_times_is_a_box_and_one_without_them_is_a_mark_at_its_known_end():
+    found = boxes([step("push", at(1), at(3)), step("tdd", None, at(5)), step("size", "bad", "worse")])
+
+    assert [(item["id"], item["mark"]) for item in found] == [("step-0", False), ("step-1", True)]
+    assert found[0]["end"] - found[0]["start"] == 2 * SECOND_MS
+    assert found[1]["start"] == found[1]["end"] == epoch(at(5))
+
+
+@needs_node
+def test_a_step_that_ends_before_it_starts_is_a_mark():
+    found = boxes([step("push", at(5), at(3))])
+
+    assert found[0]["mark"] is True
+
+
+@needs_node
+def test_old_data_without_steps_turns_the_coordinator_gates_into_marks_and_nothing_else():
+    gate = {"kind": "gate", "actor": "orchestrator", "at": at(4), "detail": {"gate": "tdd", "passed": False, "checked": "x"}}
+    other = {"kind": "gate", "actor": "reviewer:r", "at": at(5), "detail": {"gate": "tdd", "passed": True}}
+    phase = {"kind": "phase", "actor": "orchestrator", "at": at(6), "detail": {}}
+
+    found = boxes(events=[gate, other, phase])
+    with_steps = boxes([step("push", at(1), at(2))], events=[gate])
+
+    assert [(item["id"], item["name"], item["result"], item["mark"]) for item in found] == [("gate-0", "tdd", "failed", True)]
+    assert [item["id"] for item in with_steps] == ["step-0"]
+
+
+@needs_node
+def test_extra_lanes_leave_out_the_five_agent_rows_and_the_code_lane():
+    placed = [{"lane": {"agent_type": agent, "lane_kind": "agent"}} for agent in ("explorer", "reviewer")]
+    placed += [{"lane": {"agent_type": "code", "lane_kind": "code"}}, {"lane": {"agent_type": "orchestrator", "lane_kind": "orchestrator"}}]
+
+    found = run_code_row(f"extraLanes({json.dumps(placed)})")
+
+    assert [item["lane"]["agent_type"] for item in found] == ["orchestrator"]
+
+
+@needs_node
+def test_time_split_never_reports_more_agent_time_than_the_total_of_the_run():
+    result = split([agent_lane(0, 80)], summary(total=40))
+
+    assert result == {"python": 0, "agents": 40, "pythonPercent": "0.0", "agentsPercent": "100.0"}

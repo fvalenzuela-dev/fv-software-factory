@@ -117,6 +117,19 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 .round-box .round-duration { font-size: 11px; }
 .round-error .round-frame { stroke: var(--trace-tool-error); stroke-width: 2; }
 .round-running .round-frame { stroke: var(--accent); stroke-dasharray: 5 3; }
+.agent-name-code { fill: var(--trace-code); }
+.code-row { cursor: default; }
+.step-box .step-frame { stroke-width: 1.5; }
+.step-ok .step-frame { fill: var(--ok-bg); stroke: var(--ok-fg); }
+.step-error .step-frame { fill: var(--bad-bg); stroke: var(--bad-fg); }
+.step-ok .step-caption { fill: var(--ok-fg); }
+.step-error .step-caption { fill: var(--bad-fg); }
+.step-other .step-frame { fill: var(--idle-bg); stroke: var(--border); stroke-width: 1; }
+.step-other .step-caption { fill: var(--idle-fg); }
+.step-running .step-frame { stroke: var(--accent); stroke-dasharray: 5 3; }
+.step-mark { fill: var(--accent); }
+.step-error .step-mark { fill: var(--bad-fg); }
+.step-box .step-caption, .step-other .step-caption { font-size: 11px; }
 .bar-orchestrator { fill: var(--trace-orchestrator); }
 .bar-explorer { fill: var(--trace-explorer); }
 .bar-code { fill: var(--trace-code); }

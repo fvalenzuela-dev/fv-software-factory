@@ -83,6 +83,22 @@ const ROUND_LINE_DURATION = 50;
 const ROUND_MARKS_Y = 62;
 const ACCENT_HEIGHT = 4;
 const ROUND_RADIUS = 4;
+const CODE_ROW_HEIGHT = 44;
+const STEP_PADDING = 6;
+const STEP_BOX_HEIGHT = 32;
+const STEP_MIN_WIDTH = 24;
+const STEP_MARK_WIDTH = 3;
+const STEP_TEXT_X = 6;
+const STEP_TEXT_Y = 20;
+const STEP_TOLERANCE_MS = 1000;
+const GAP_MIN_MS = 500;
+const PERCENT_SCALE = 100;
+const PERCENT_DECIMALS = 1;
+const STEP_ID_PREFIX = "step-";
+const GATE_ID_PREFIX = "gate-";
+const COORDINATOR_ACTOR = "orchestrator";
+const STEP_RESULT_OK = "ok";
+const STEP_RESULT_FAILED = "failed";
 const HEADER_NAME_Y = 22;
 const HEADER_MODEL_Y = 40;
 const HEADER_CONTEXT_Y = 58;
@@ -202,6 +218,41 @@ const TEXT_PREPARING = "Preparando la corrida…";
 const TEXT_NO_JOBS = "Todavía no hay trabajos con trazas.";
 const TEXT_PICK_JOB = "Elija una corrida de las tarjetas para ver su cascada.";
 const TEXT_PICK_BLOCK = "Pulse una fase o un agente de la cascada para ver su detalle.";
+const TEXT_CODE_TITLE = "Código (Python)";
+const TEXT_CODE_OTHER = "Python (otro)";
+const TEXT_CODE_SUBTITLE = "pasos del coordinador";
+const TEXT_STEP_CAPTION = "{status} {name} {duration}";
+const TEXT_STEP_TOOLTIP = "{name} ({step}): {status}, {duration}";
+const TEXT_GAP_TOOLTIP = "Python (otro): {duration}";
+const TEXT_GAP_RUNNING = "en curso";
+const TEXT_ARIA_STEP = "{name}, {status}, {duration}. Pulse para ver su detalle.";
+const TEXT_STEP_DETAIL_TITLE = "Paso {name}";
+const TEXT_STEP_DETAIL_LINE = "Resultado: {status}. Duración: {duration}.";
+const TEXT_STEP_DETAIL_NOTE = "Detalle: {detail}";
+const TEXT_TIME_SPLIT = "Python: {python} ({pythonPercent} %) · Agentes: {agents} ({agentsPercent} %)";
+const STEP_LABELS = {
+  snapshot: "preparar contenedor",
+  docker_run: "preparar contenedor",
+  firewall: "preparar contenedor",
+  clone: "preparar contenedor",
+  mkdir: "preparar contenedor",
+  viewer: "preparar contenedor",
+  create_branch: "rama",
+  suite_base: "suite base",
+  untouched: "compuertas",
+  tdd: "compuertas",
+  paths: "compuertas",
+  size: "compuertas",
+  repo_untouched: "compuertas",
+  suite_head: "suite HEAD",
+  red_green: "evidencia",
+  combine: "combinar",
+  version_commit: "versión",
+  summary: "resumen",
+  summary_commit: "resumen",
+  push: "push",
+  pull_request: "PR"
+};
 const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes · {cost}";
 const TEXT_JOB_TITLE = "Cascada de {title}";
 const TEXT_GROUP_PHASES = "Fases";
@@ -282,6 +333,7 @@ const state = {
   jobSummary: null,
   phaseId: null,
   agentId: null,
+  stepId: null,
   endSeen: false,
   runningSeen: false,
   hashApplied: false,
@@ -715,10 +767,189 @@ function roundsOf(entry, lane) {
   return rounds;
 }
 
-/** Returns the lanes that are not one of the five fixed agent rows, the code lane first. */
+/** Returns the label of a coordinator step, or its own name when it is not in the table. */
+function stepLabel(name) {
+  return Object.prototype.hasOwnProperty.call(STEP_LABELS, name) ? STEP_LABELS[name] : String(name);
+}
+
+/** Returns the lane of the coordinator code of a run, or null. */
+function codeLaneOf(entry) {
+  return entry.timeline.find((lane) => lane.lane_kind === LANE_CODE) || null;
+}
+
+/**
+ * Returns what the code row draws: a box per step with valid start and end, and a mark for a step without them
+ * and, in old data without steps, for each gate of the coordinator.
+ */
+function stepBoxes(entry) {
+  const lane = codeLaneOf(entry);
+  const steps = lane !== null && Array.isArray(lane.steps) ? lane.steps : [];
+  const boxes = [];
+  steps.forEach((step, index) => {
+    const start = Date.parse(step.started_at);
+    const end = Date.parse(step.ended_at);
+    const base = { id: STEP_ID_PREFIX + index, name: String(step.step), result: step.result, note: step.detail, duration: step.duration_seconds };
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+      boxes.push(Object.assign(base, { mark: false, start, end }));
+    } else if (Number.isFinite(end) || Number.isFinite(start)) {
+      const at = Number.isFinite(end) ? end : start;
+      boxes.push(Object.assign(base, { mark: true, start: at, end: at }));
+    }
+  });
+  if (steps.length === 0) {
+    entry.events.filter((event) => event.kind === KIND_GATE && event.actor === COORDINATOR_ACTOR).forEach((event, index) => {
+      const at = Date.parse(event.at);
+      const detail = event.detail || {};
+      if (Number.isFinite(at)) {
+        boxes.push({
+          id: GATE_ID_PREFIX + index, name: String(detail.gate || TEXT_NO_VALUE), mark: true, start: at, end: at,
+          result: detail.passed === false ? STEP_RESULT_FAILED : STEP_RESULT_OK, note: detail.checked, duration: null
+        });
+      }
+    });
+  }
+  return boxes;
+}
+
+/** Merges overlapping intervals {start, end} into a sorted list of disjoint ones. */
+function mergeIntervals(intervals) {
+  const merged = [];
+  intervals.slice().sort((a, b) => a.start - b.start).forEach((item) => {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && item.start <= last.end) {
+      last.end = Math.max(last.end, item.end);
+    } else {
+      merged.push({ start: item.start, end: item.end });
+    }
+  });
+  return merged;
+}
+
+/** Returns the stretches of [spanStart, spanEnd] that no interval covers (gaps shorter than GAP_MIN_MS are noise). */
+function uncoveredGaps(spanStart, spanEnd, intervals) {
+  const gaps = [];
+  let cursor = spanStart;
+  mergeIntervals(intervals).forEach((item) => {
+    if (item.start - cursor >= GAP_MIN_MS) {
+      gaps.push({ start: cursor, end: Math.min(item.start, spanEnd) });
+    }
+    cursor = Math.max(cursor, item.end);
+  });
+  if (spanEnd - cursor >= GAP_MIN_MS) {
+    gaps.push({ start: cursor, end: spanEnd });
+  }
+  return gaps.filter((gap) => gap.end > gap.start);
+}
+
+/** Returns the stretch of the run {start, end} in ms (until now while it runs), or null without a valid start. */
+function runSpan(summary) {
+  if (!summary) {
+    return null;
+  }
+  const start = Date.parse(summary.started_at);
+  const parsedEnd = Date.parse(summary.ended_at);
+  const running = summary.status === STATUS_RUNNING;
+  const end = !running && Number.isFinite(parsedEnd) ? parsedEnd : Date.now();
+  return Number.isFinite(start) ? { start, end: Math.max(start, end) } : null;
+}
+
+/** Returns the rounds of every agent lane as {start, end} intervals with valid times. */
+function agentIntervals(entry) {
+  const lanes = entry.timeline.filter((lane) => AGENT_ROW_ORDER.includes(lane.agent_type) && Number.isFinite(laneSpan(lane).start));
+  return lanes.flatMap((lane) => roundsOf(entry, lane)).filter((round) => Number.isFinite(round.start) && Number.isFinite(round.end));
+}
+
+/** Returns the seconds and percentages of Python and of the agents: agents are their rounds clipped to the run, Python is the rest. */
+function timeSplitOf(summary, entry) {
+  const span = runSpan(summary);
+  if (span === null || typeof summary.duration_seconds !== "number") {
+    return null;
+  }
+  const total = summary.duration_seconds;
+  const clipped = agentIntervals(entry)
+    .map((round) => ({ start: Math.max(round.start, span.start), end: Math.min(round.end, span.end) }))
+    .filter((round) => round.end > round.start);
+  const covered = mergeIntervals(clipped).reduce((sum, item) => sum + (item.end - item.start) / SECOND_MS, 0);
+  const agents = Math.min(covered, total);
+  const python = Math.max(total - agents, 0);
+  const percent = (seconds) => (total > 0 ? (seconds / total * PERCENT_SCALE).toFixed(PERCENT_DECIMALS) : (0).toFixed(PERCENT_DECIMALS));
+  return { python, agents, pythonPercent: percent(python), agentsPercent: percent(agents) };
+}
+
+/** Returns the horizontal position and width of an interval of the code row. */
+function codeRowRect(start, end, scale) {
+  const x0 = LABEL_WIDTH + (start - scale.start) * scale.perMs;
+  const width = Math.max((end - start) * scale.perMs, STEP_MIN_WIDTH);
+  return { x: Math.min(x0, CHART_WIDTH - CHART_PADDING - width), width };
+}
+
+/** Draws the box of a step (or a stretch of other Python): a frame, a caption and a tooltip, all text with textContent. */
+function buildStepBox(item, y, scale) {
+  const failed = item.result === STEP_RESULT_FAILED;
+  const status = failed ? TEXT_ROUND_FAILED : TEXT_ROUND_OK;
+  const name = stepLabel(item.name);
+  const duration = formatDuration((item.end - item.start) / SECOND_MS);
+  const top = y + STEP_PADDING;
+  const group = svg("g", { "class": "step-box " + (failed ? "step-error" : "step-ok") });
+  if (item.mark) {
+    const mark = svg("rect", { "class": "step-mark", x: LABEL_WIDTH + (item.start - scale.start) * scale.perMs, y: top, width: STEP_MARK_WIDTH, height: STEP_BOX_HEIGHT });
+    group.appendChild(mark);
+    group.appendChild(svg("title", {})).textContent = fill(TEXT_STEP_TOOLTIP, { name, step: item.name, status, duration: TEXT_NO_VALUE });
+  } else {
+    const { x, width } = codeRowRect(item.start, item.end, scale);
+    group.appendChild(svg("rect", { "class": "step-frame", x, y: top, width, height: STEP_BOX_HEIGHT, rx: ROUND_RADIUS }));
+    const text = svg("svg", { x, y: top, width, height: STEP_BOX_HEIGHT });
+    const caption = svg("text", { "class": "step-caption", x: STEP_TEXT_X, y: STEP_TEXT_Y });
+    caption.textContent = fill(TEXT_STEP_CAPTION, { status, name, duration });
+    text.appendChild(caption);
+    group.appendChild(text);
+    group.appendChild(svg("title", {})).textContent = fill(TEXT_STEP_TOOLTIP, { name, step: item.name, status, duration });
+  }
+  group.dataset.stepId = item.id;
+  makeClickable(group, fill(TEXT_ARIA_STEP, { name, status, duration }), () => selectStep(item.id));
+  return group;
+}
+
+/** Draws a stretch of the run that has neither an agent nor a step: "Python (otro)", dashed while it is the live end of the run. */
+function buildGapBox(gap, y, scale, running) {
+  const { x, width } = codeRowRect(gap.start, gap.end, scale);
+  const duration = formatDuration((gap.end - gap.start) / SECOND_MS);
+  const group = svg("g", { "class": "step-other" + (running ? " step-running" : "") });
+  group.appendChild(svg("rect", { "class": "step-frame", x, y: y + STEP_PADDING, width, height: STEP_BOX_HEIGHT, rx: ROUND_RADIUS }));
+  const text = svg("svg", { x, y: y + STEP_PADDING, width, height: STEP_BOX_HEIGHT });
+  const caption = svg("text", { "class": "step-caption", x: STEP_TEXT_X, y: STEP_TEXT_Y });
+  caption.textContent = TEXT_CODE_OTHER + " " + duration + (running ? " · " + TEXT_GAP_RUNNING : "");
+  text.appendChild(caption);
+  group.appendChild(text);
+  group.appendChild(svg("title", {})).textContent = fill(TEXT_GAP_TOOLTIP, { duration });
+  return group;
+}
+
+/** Draws the fixed "Código (Python)" row: its header, a box per step and the gaps of the run no agent or step covers. */
+function buildCodeRow(entry, y, scale, span) {
+  const row = svg("g", { "class": "code-row" });
+  const title = svg("text", { "class": "agent-name agent-name-code", x: CHART_PADDING, y: y + HEADER_NAME_Y });
+  title.textContent = TEXT_CODE_TITLE;
+  row.appendChild(title);
+  const subtitle = svg("text", { "class": "row-model", x: CHART_PADDING, y: y + HEADER_MODEL_Y });
+  subtitle.textContent = TEXT_CODE_SUBTITLE;
+  row.appendChild(subtitle);
+  const boxes = stepBoxes(entry);
+  const running = Boolean(state.jobSummary) && state.jobSummary.status === STATUS_RUNNING;
+  if (span !== null) {
+    const covered = agentIntervals(entry).concat(boxes.filter((item) => !item.mark));
+    uncoveredGaps(span.start, span.end, covered).forEach((gap) => {
+      row.appendChild(buildGapBox(gap, y, scale, running && gap.end === span.end));
+    });
+  }
+  boxes.forEach((item) => row.appendChild(buildStepBox(item, y, scale)));
+  row.appendChild(svg("line", { "class": "row-separator", x1: 0, x2: CHART_WIDTH, y1: y + CODE_ROW_HEIGHT, y2: y + CODE_ROW_HEIGHT }));
+  return row;
+}
+
+/** Returns the lanes that are not one of the five fixed agent rows nor the code lane (it has its own row). */
 function extraLanes(placed) {
-  const extras = placed.filter((item) => !AGENT_ROW_ORDER.includes(item.lane.agent_type));
-  return extras.sort((a, b) => Number(b.lane.lane_kind === LANE_CODE) - Number(a.lane.lane_kind === LANE_CODE));
+  return placed.filter((item) => !AGENT_ROW_ORDER.includes(item.lane.agent_type) && item.lane.lane_kind !== LANE_CODE);
 }
 
 /** Draws the left column of an agent row: model logo, icon and name, model and the context bar. */
@@ -821,9 +1052,12 @@ function renderCascade(entry) {
   const running = Boolean(state.jobSummary) && state.jobSummary.status === STATUS_RUNNING;
   const blocks = phaseBlocks(events, running);
   const extras = extraLanes(placed);
-  const scale = buildScale(placed.map((item) => item.span).concat(blocks));
+  const run = runSpan(state.jobSummary);
+  const stepSpans = stepBoxes(entry).map((item) => ({ start: item.start, end: item.end }));
+  const scale = buildScale(placed.filter((item) => item.lane.lane_kind !== LANE_CODE).map((item) => item.span).concat(blocks, stepSpans, run === null ? [] : [run]));
+  const codeSpan = run === null ? null : { start: Math.min(run.start, scale.start), end: run.end };
   const phaseHeight = blocks.length > 0 ? GROUP_HEIGHT + ROW_HEIGHT : 0;
-  const gridHeight = phaseHeight + AGENT_ROW_ORDER.length * ROW_BOX_HEIGHT + extras.length * ROW_HEIGHT;
+  const gridHeight = phaseHeight + CODE_ROW_HEIGHT + AGENT_ROW_ORDER.length * ROW_BOX_HEIGHT + extras.length * ROW_HEIGHT;
   const chart = svg("svg", { "class": "cascade", viewBox: "0 0 " + CHART_WIDTH + " " + (AXIS_HEIGHT + gridHeight), role: "group" });
   chart.appendChild(buildAxis(scale, gridHeight));
   let y = AXIS_HEIGHT;
@@ -835,6 +1069,8 @@ function renderCascade(entry) {
     blocks.forEach((block) => chart.appendChild(buildPhaseBlock(block, y, scale, events)));
     y += ROW_HEIGHT;
   }
+  chart.appendChild(buildCodeRow(entry, y, scale, codeSpan));
+  y += CODE_ROW_HEIGHT;
   AGENT_ROW_ORDER.forEach((type) => {
     const items = placed.filter((item) => item.lane.agent_type === type);
     chart.appendChild(buildAgentRow(entry, type, items, y, scale));
@@ -850,7 +1086,7 @@ function renderCascade(entry) {
 }
 
 /** Draws the job heading with its status, duration, tokens and the note about shared numbers. */
-function renderSummary(summary) {
+function renderSummary(summary, entry) {
   tracesElements.summary.replaceChildren();
   if (!summary) {
     return;
@@ -863,6 +1099,13 @@ function renderSummary(summary) {
     agents: summary.agent_count,
     cost: formatUsd(summary.cost_usd)
   })));
+  const split = entry === undefined ? null : timeSplitOf(summary, entry);
+  if (split !== null) {
+    tracesElements.summary.appendChild(el("p", "meta", fill(TEXT_TIME_SPLIT, {
+      python: formatDuration(split.python), pythonPercent: split.pythonPercent,
+      agents: formatDuration(split.agents), agentsPercent: split.agentsPercent
+    })));
+  }
   tracesElements.summary.appendChild(el("p", "meta", fill(TEXT_SHARED_NOTE, { shared: TEXT_SHARED })));
 }
 
@@ -1014,12 +1257,39 @@ function selectedBlock(entry) {
   return phaseBlocks(entry.events, running).find((block) => block.id === state.phaseId) || null;
 }
 
+/** Returns the step the user chose in the code row, or null. */
+function selectedStep(entry) {
+  return state.stepId === null ? null : stepBoxes(entry).find((item) => item.id === state.stepId) || null;
+}
+
+/** Draws the detail of a step: its result, duration, own detail and the gates of the same name inside its stretch. */
+function buildStepDetail(entry, step) {
+  const section = el("div", "");
+  const failed = step.result === STEP_RESULT_FAILED;
+  section.appendChild(el("h3", "", fill(TEXT_STEP_DETAIL_TITLE, { name: stepLabel(step.name) })));
+  section.appendChild(el("p", "", fill(TEXT_STEP_DETAIL_LINE, {
+    status: failed ? TEXT_ROUND_FAILED : TEXT_ROUND_OK,
+    duration: step.mark ? TEXT_NO_VALUE : formatDuration((step.end - step.start) / SECOND_MS)
+  })));
+  if (step.note) {
+    section.appendChild(el("p", "meta", fill(TEXT_STEP_DETAIL_NOTE, { detail: String(step.note) })));
+  }
+  const gates = entry.events.filter((event) => {
+    const at = Date.parse(event.at);
+    const inside = step.mark || (at >= step.start - STEP_TOLERANCE_MS && at <= step.end + STEP_TOLERANCE_MS);
+    return event.kind === KIND_GATE && event.detail && event.detail.gate === step.name && inside;
+  });
+  section.appendChild(buildGateList(gates));
+  return section;
+}
+
 /** Draws the detail of the chosen block: its gates, verdicts, costs and tools; or of the chosen agent: its tools. */
 function paintDetail(entry) {
   const box = tracesElements.detail;
   box.replaceChildren();
   const block = selectedBlock(entry);
   const lane = selectedLane(entry);
+  const step = selectedStep(entry);
   const costs = entry.costs || [];
   if (block !== null) {
     const values = { name: label(PHASE_LABELS, block.name), status: label(PHASE_STATUS_LABELS, phaseStatus(block, entry.events)) };
@@ -1035,6 +1305,8 @@ function paintDetail(entry) {
     section.appendChild(el("h4", "", TEXT_TOOLS_BLOCK_TITLE));
     inside.forEach((item) => section.appendChild(buildToolList(laneLabel(item), callsOf(entry, item))));
     box.appendChild(section);
+  } else if (step !== null) {
+    box.appendChild(buildStepDetail(entry, step));
   } else if (lane !== null && lane.lane_kind === LANE_CODE) {
     box.appendChild(el("h3", "", laneLabel(lane)));
     box.appendChild(buildGateList(entry.events.filter((event) => event.kind === KIND_GATE)));
@@ -1053,7 +1325,7 @@ function focusedKey() {
   if (!focused || !focused.dataset) {
     return null;
   }
-  return focused.dataset.agentId || focused.dataset.phaseId || null;
+  return focused.dataset.agentId || focused.dataset.phaseId || focused.dataset.stepId || null;
 }
 
 /** Gives the focus back to the cascade element with the given id after a redraw. */
@@ -1062,7 +1334,7 @@ function restoreFocus(focusId) {
     return;
   }
   const items = Array.from(tracesElements.chart.querySelectorAll(".lane-clickable"));
-  const restored = items.find((item) => item.dataset.agentId === focusId || item.dataset.phaseId === focusId);
+  const restored = items.find((item) => item.dataset.agentId === focusId || item.dataset.phaseId === focusId || item.dataset.stepId === focusId);
   if (restored) {
     restored.focus();
   }
@@ -1075,7 +1347,7 @@ function paintRun(jobId, entry) {
   }
   const focusId = focusedKey();
   try {
-    renderSummary(state.jobSummary);
+    renderSummary(state.jobSummary, entry);
     renderCascade(entry);
     paintDetail(entry);
     setNotice("");
@@ -1212,6 +1484,7 @@ function applyHash() {
   } else if (state.phaseId !== wanted.phase) {
     state.phaseId = wanted.phase;
     state.agentId = null;
+    state.stepId = null;
     paintSelection();
   }
 }
@@ -1394,6 +1667,7 @@ function selectJob(job, phaseId) {
   paintRunEnd(job);
   state.phaseId = phaseId || null;
   state.agentId = null;
+  state.stepId = null;
   state.openTools = new Set();
   writeHash();
   paintCards(state.jobs);
@@ -1408,6 +1682,7 @@ function selectJob(job, phaseId) {
 function selectPhase(phaseId) {
   state.phaseId = phaseId;
   state.agentId = null;
+  state.stepId = null;
   writeHash();
   paintSelection();
 }
@@ -1416,7 +1691,17 @@ function selectPhase(phaseId) {
 function selectAgent(lane) {
   state.agentId = lane.agent_id;
   state.phaseId = null;
+  state.stepId = null;
   state.openTools = new Set();
+  writeHash();
+  paintSelection();
+}
+
+/** Selects a step of the code row and shows its detail. */
+function selectStep(stepId) {
+  state.stepId = stepId;
+  state.agentId = null;
+  state.phaseId = null;
   writeHash();
   paintSelection();
 }
