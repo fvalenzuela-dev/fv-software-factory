@@ -21,7 +21,16 @@ RUN npm install -g @anthropic-ai/claude-code@2.1.337 \
     && npm cache clean --force
 
 # Test runner and coverage tools (fixed versions): the coordinator measures the suite and the diff coverage with them.
-RUN pip install --no-cache-dir "pytest==8.4.2" "pytest-cov==7.1.0" "diff-cover==10.0.0"
+# uv is only used to install mutmut below.
+RUN pip install --no-cache-dir "pytest==8.4.2" "pytest-cov==7.1.0" "diff-cover==10.0.0" "uv==0.13.15"
+
+# Mutation tool for the test-reviewer (T-11), in its own Python 3.13 environment: mutmut 2.5.1 depends on pony, which
+# fails to import on Python 3.15. mutmut only coordinates; the test runner still uses the image Python. The folders are
+# world-readable so the factory user can run it, and no cache is kept. Only a uv-managed Python is used, so a
+# Python already present in the base image never replaces it and /opt/uv-python always exists.
+RUN UV_NO_CACHE=1 UV_PYTHON_PREFERENCE=only-managed UV_TOOL_BIN_DIR=/usr/local/bin UV_TOOL_DIR=/opt/uv-tools UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    uv tool install --python 3.13 "mutmut==2.5.1" \
+    && chmod -R a+rX /opt/uv-tools /opt/uv-python
 
 # Drop the setuid and setgid bits of every file so nothing can raise privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +

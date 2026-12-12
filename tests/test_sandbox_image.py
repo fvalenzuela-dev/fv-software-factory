@@ -161,7 +161,12 @@ def test_plugin_manifest_is_valid_json_with_name_and_version():
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
 
 
-PINNED_PYTHON_PACKAGES = {"pytest": "8.4.2", "pytest-cov": "7.1.0", "diff-cover": "10.0.0"}
+PINNED_PYTHON_PACKAGES = {
+    "pytest": "8.4.2",
+    "pytest-cov": "7.1.0",
+    "diff-cover": "10.0.0",
+    "uv": "0.13.15",
+}
 PIP_PACKAGE_PATTERN = r"(?<![A-Za-z0-9_-]){name}(?![A-Za-z0-9_-])(\S*)"
 PIN_OPERATOR = "=="
 
@@ -182,3 +187,64 @@ def test_no_pip_install_names_a_python_tool_without_its_fixed_version(package: s
 
     for match in pattern.finditer(pip_installs()):
         assert match.group(1).lstrip('"').startswith(PIN_OPERATOR), match.group(0)
+
+
+MUTMUT_PACKAGE = "mutmut"
+MUTMUT_SUPPORTED_MAJOR = 2
+MUTMUT_VERSION = "2.5.1"
+MUTMUT_PYTHON = "3.13"
+UV_TOOL_INSTALL = "uv tool install"
+UV_PYTHON_OPTION = f"--python {MUTMUT_PYTHON}"
+UV_TOOL_ENVIRONMENT = ("UV_TOOL_BIN_DIR=/usr/local/bin", "UV_TOOL_DIR=/opt/uv-tools")
+UV_MANAGED_PYTHON = ("UV_PYTHON_PREFERENCE=only-managed", "UV_PYTHON_INSTALL_DIR=/opt/uv-python")
+PINNED_VERSION_PATTERN = r"(?<![A-Za-z0-9_-]){name}==(\d+)\.\d+\.\d+"
+
+
+def uv_tool_installs() -> str:
+    """Return the text of every ``uv tool install`` instruction of the Dockerfile."""
+    return " ".join(line for line in instructions_named("RUN") if UV_TOOL_INSTALL in line)
+
+
+def pinned_major(package: str, text: str) -> List[int]:
+    """Return the major version of every fixed ``package==X.Y.Z`` found in ``text``."""
+    pattern = re.compile(PINNED_VERSION_PATTERN.format(name=re.escape(package)))
+    return [int(match.group(1)) for match in pattern.finditer(text)]
+
+
+def test_the_image_installs_mutmut_with_uv_tool_install_on_a_supported_python():
+    installs = uv_tool_installs()
+
+    assert f'"{MUTMUT_PACKAGE}=={MUTMUT_VERSION}"' in installs
+    assert UV_PYTHON_OPTION in installs
+
+
+def test_the_image_pins_mutmut_to_the_2_series():
+    majors = pinned_major(MUTMUT_PACKAGE, uv_tool_installs())
+
+    assert majors, "mutmut is not pinned in any uv tool install"
+    assert set(majors) == {MUTMUT_SUPPORTED_MAJOR}
+
+
+def test_the_uv_tool_install_uses_shared_readable_folders():
+    installs = uv_tool_installs()
+
+    for assignment in UV_TOOL_ENVIRONMENT:
+        assert assignment in installs
+
+
+def test_the_uv_tool_install_always_uses_a_python_managed_by_uv():
+    installs = uv_tool_installs()
+
+    for assignment in UV_MANAGED_PYTHON:
+        assert assignment in installs
+
+
+def test_no_pip_install_installs_mutmut():
+    assert not mentions(MUTMUT_PACKAGE, pip_installs())
+
+
+def test_pinned_major_reads_the_major_version_of_a_pinned_package():
+    text = 'uv tool install "mutmut==3.3.1" "pytest==8.4.2"'
+
+    assert pinned_major(MUTMUT_PACKAGE, text) == [3]
+    assert pinned_major(MUTMUT_PACKAGE, "pip install pytest==8.4.2") == []
