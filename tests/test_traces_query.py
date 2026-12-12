@@ -970,7 +970,7 @@ def test_session_agents_reads_an_agent_start_alone():
          "detail": {"agent": "fabrica:implementer", "session_id": "S"}},
     ]
 
-    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, None)}
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, None, None)}
 
 
 def test_session_agents_agent_run_after_agent_start_wins_with_its_model():
@@ -981,7 +981,7 @@ def test_session_agents_agent_run_after_agent_start_wins_with_its_model():
          "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "claude-x"}},
     ]
 
-    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 1, "claude-x")}
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 1, "claude-x", None)}
 
 
 def test_session_agents_resume_start_takes_the_new_iteration_and_keeps_the_model():
@@ -992,7 +992,7 @@ def test_session_agents_resume_start_takes_the_new_iteration_and_keeps_the_model
          "detail": {"agent": "fabrica:implementer", "session_id": "S"}},
     ]
 
-    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, "claude-x")}
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, "claude-x", None)}
 
 
 @pytest.mark.parametrize(
@@ -1014,3 +1014,70 @@ def test_running_agent_with_only_an_agent_start_is_an_agent_lane_not_the_orchest
     assert [(lane["lane_kind"], lane["agent_type"]) for lane in timeline] == [("agent", "implementer")]
     assert timeline[0]["agent_id"] == "main:s-impl"
     assert (timeline[0]["stage"], timeline[0]["iteration"]) == (1, 1)
+
+
+def launched_lane(conn, session_id, model, window, tokens=78696):
+    traces_store.upsert_session(conn, session_id, current_job_id=JOB, started_at=at(0), ended_at=at(500))
+    agent_id = traces_store.main_agent_id(session_id)
+    traces_store.upsert_agent(
+        conn, agent_id, session_id=session_id, agent_type=traces_store.ORCHESTRATOR_TYPE, started_at=at(0)
+    )
+    traces_store.set_agent_usage(
+        conn, agent_id, input_tokens=1, output_tokens=1, cache_read_tokens=1,
+        cache_creation_tokens=1, context_tokens=tokens, tool_uses=0,
+    )
+    detail = {"agent": "fabrica:implementer", "session_id": session_id, "model": model}
+    if window is not None:
+        detail["context_window"] = window
+    agent_run(conn, 400, session_id, "fabrica:implementer", stage=1, iteration=1, detail=detail)
+    return context_lane(conn, agent_id)
+
+
+def test_session_agents_reads_the_reported_window_and_keeps_it_in_a_later_start():
+    events = [
+        {"kind": "agent_run", "stage": 1, "iteration": 1,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "m", "context_window": 500000}},
+        {"kind": "agent_start", "stage": 1, "iteration": 2,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S"}},
+    ]
+
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, "m", 500000)}
+
+
+def test_lane_of_a_5x_model_without_reported_window_uses_the_corrected_table(conn):
+    lane = launched_lane(conn, "s-opus", "claude-opus-5-5", None)
+
+    assert lane["context_window"] == 1000000
+    assert lane["context_percent"] == 7.9
+
+
+def test_lane_uses_the_window_reported_by_the_agent_run(conn):
+    lane = launched_lane(conn, "s-rep", "claude-sonnet-4-5", 500000, tokens=100000)
+
+    assert lane["context_window"] == 500000
+    assert lane["context_percent"] == 20.0
+
+
+def test_lane_ignores_an_invalid_reported_window(conn):
+    lane = launched_lane(conn, "s-bad", "claude-sonnet-4-5", True, tokens=100000)
+
+    assert lane["context_window"] == 200000
+    assert lane["context_percent"] == 50.0
+
+
+def test_lane_of_an_unknown_model_without_window_has_no_percent(conn):
+    lane = launched_lane(conn, "s-unk", "modelo-raro", None)
+
+    assert lane["context_window"] is None
+    assert lane["context_percent"] is None
+
+
+def test_session_agents_a_later_start_with_a_window_replaces_the_previous_one():
+    events = [
+        {"kind": "agent_run", "stage": 1, "iteration": 1,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "m", "context_window": 500000}},
+        {"kind": "agent_start", "stage": 1, "iteration": 2,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "n", "context_window": 700000}},
+    ]
+
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, "n", 700000)}

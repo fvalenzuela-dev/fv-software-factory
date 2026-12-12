@@ -285,6 +285,7 @@ class RunTrace:
             "agent": run.agent,
             "session_id": session_id,
             "model": run.model,
+            "context_window": run.context_window,
             "error": run.error,
             "is_error": None if run.result is None else run.result.is_error,
             "subtype": None if run.result is None else run.result.subtype,

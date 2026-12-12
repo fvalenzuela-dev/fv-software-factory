@@ -247,3 +247,17 @@ def test_run_agent_session_id_reaches_the_command():
     args = runner.calls[0]["args"]
     assert args[args.index("--session-id") + 1] == session_id
     assert "--resume" not in args
+
+
+def test_run_agent_exposes_the_context_window_of_the_main_model():
+    output = {**GOOD_OUTPUT, "modelUsage": {MODEL: {"costUSD": 0.07, "contextWindow": 1000000}}}
+
+    run = launch(FakeRunner(outcome(json.dumps(output))))
+
+    assert run.context_window == 1000000
+
+
+def test_run_agent_without_result_has_no_context_window():
+    run = launch(FakeRunner(outcome("not json")))
+
+    assert run.context_window is None

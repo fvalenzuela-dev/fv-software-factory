@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 import pytest
 
 import claude_command
+import traces_context
 
 AGENT = "harness:implementer"
 PLUGIN_DIR = "/factory"
@@ -427,3 +428,53 @@ def test_invalid_session_id_raises(session_id):
 def test_session_id_together_with_resume_raises():
     with pytest.raises(ValueError, match="session_id"):
         build(session_id=VALID_SESSION_ID, resume="abc")
+
+
+def test_parse_result_reads_the_context_window_of_each_model():
+    result = claude_command.parse_result(
+        output_with_model_usage({MODEL_A: model_entry(contextWindow=1000000, costUSD=0.9)})
+    )
+
+    assert result.model_usage[0].context_window == 1000000
+    assert result.context_window == 1000000
+
+
+@pytest.mark.parametrize("value", ["1000000", True, -5, 0, 10**12, 1.5, None])
+def test_parse_result_ignores_an_invalid_context_window(value):
+    result = claude_command.parse_result(
+        output_with_model_usage({MODEL_A: model_entry(contextWindow=value)})
+    )
+
+    assert result.model_usage[0].context_window is None
+    assert result.context_window is None
+
+
+def test_parse_result_without_context_window_has_none():
+    result = claude_command.parse_result(output_with_model_usage({MODEL_A: model_entry()}))
+
+    assert result.context_window is None
+
+
+def test_parse_result_context_window_is_the_one_of_the_most_expensive_model():
+    usage = {
+        MODEL_A: model_entry(costUSD=0.4, contextWindow=1000000),
+        MODEL_B: model_entry(costUSD=0.01, contextWindow=200000),
+    }
+
+    result = claude_command.parse_result(output_with_model_usage(usage))
+
+    assert result.context_window == 1000000
+
+
+def test_parse_result_without_model_usage_has_no_context_window():
+    assert claude_command.parse_result(output_without("modelUsage")).context_window is None
+
+
+def test_parse_result_accepts_the_context_window_cap_and_rejects_one_above():
+    cap = traces_context.MAX_CONTEXT_WINDOW
+
+    at_cap = claude_command.parse_result(output_with_model_usage({MODEL_A: model_entry(contextWindow=cap)}))
+    above = claude_command.parse_result(output_with_model_usage({MODEL_A: model_entry(contextWindow=cap + 1)}))
+
+    assert at_cap.context_window == cap
+    assert above.context_window is None
