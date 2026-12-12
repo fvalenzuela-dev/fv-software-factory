@@ -357,3 +357,9 @@ def test_coordinator_events_do_not_change_the_timeline_or_the_stats(root):
 def test_event_kinds_reuse_the_constants_of_board():
     assert run_trace.KIND_AGENT_RUN is board.TRACE_KIND_AGENT_RUN
     assert run_trace.KIND_RUN_TOTALS is board.TRACE_KIND_RUN_TOTALS
+
+
+def test_phase_and_gate_kinds_are_the_shared_board_constants():
+    assert run_trace.KIND_PHASE == board.TRACE_KIND_PHASE
+    assert run_trace.KIND_GATE == board.TRACE_KIND_GATE
+    assert (board.TRACE_KIND_PHASE, board.TRACE_KIND_GATE) == ("phase", "gate")
