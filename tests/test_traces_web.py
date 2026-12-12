@@ -6,7 +6,10 @@ assertion failure instead of an I/O error. Labels are compared with the constant
 Python modules that produce the values (``board.py``, ``traces_store.py``, ``capture_trace.py``).
 """
 
+import http.client
+import json
 import re
+import threading
 from pathlib import Path
 
 import board
@@ -777,3 +780,55 @@ def test_a_single_run_is_selected_automatically_after_the_hash_is_applied():
     assert auto is not None and auto.start() > applied
     assert "selectJob(state.jobs[0])" in body[auto.start():]
     assert body.index("selectJob(state.jobs[0])") < body.index("state.jobSummary = current")
+
+
+PREPARING_TEXT = "Preparando la corrida…"
+
+
+def get_jobs_payload(server) -> dict:
+    """Return the JSON answer of ``/api/jobs`` of a started server, asking with a loopback ``Host``."""
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.handle_request, daemon=True)
+    thread.start()
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", "/api/jobs", headers={"Host": "127.0.0.1:%d" % port})
+        return json.loads(connection.getresponse().read())
+    finally:
+        connection.close()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_live_viewer_marks_the_jobs_answer_as_live(tmp_path):
+    server = trace_server.create_server(str(tmp_path), 0, bind=trace_server.BIND_ALL)
+
+    payload = get_jobs_payload(server)
+
+    assert payload["live"] is True
+    assert payload["traces"] is False
+
+
+def test_loopback_board_does_not_mark_the_jobs_answer_as_live(tmp_path):
+    server = trace_server.create_server(str(tmp_path), 0)
+
+    payload = get_jobs_payload(server)
+
+    assert "live" not in payload
+
+
+def test_preparing_text_is_spanish_and_shown_only_for_a_live_viewer_without_jobs():
+    text = read_traces()
+    body = function_body(text, "showTracesNotice")
+
+    assert f'const TEXT_PREPARING = "{PREPARING_TEXT}";' in text
+    assert "TEXT_PREPARING" in body
+    assert re.search(r"\.live\s*===\s*true", body) is not None
+    assert "TEXT_NO_TRACES" in body
+
+
+def test_preparing_notice_has_an_activity_indicator_in_the_dashboard():
+    dashboard = read_source(DASHBOARD_PATH)
+
+    assert "#traces-notice.busy" in dashboard
+    assert "@keyframes" in dashboard
