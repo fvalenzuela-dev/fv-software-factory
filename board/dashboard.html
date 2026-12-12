@@ -18,6 +18,7 @@
   --trace-explorer: #b5701c; --trace-code: #4b5563;
   --trace-other: #8d8d8d;
   --trace-axis: #8a94a0;
+  --trace-phase: #dbe7f5; --trace-phase-edge: #0b5cad; --trace-tool: #1b1f24; --trace-tool-error: #c62828;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -32,6 +33,7 @@
     --trace-explorer: #f0b060; --trace-code: #b4bcc8;
     --trace-other: #a8a8a8;
     --trace-axis: #6f7b88;
+    --trace-phase: #22334a; --trace-phase-edge: #6cb2ff; --trace-tool: #e6e9ed; --trace-tool-error: #ff7b7b;
   }
 }
 * { box-sizing: border-box; }
@@ -39,23 +41,38 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 sys
 header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
 h1 { margin: 0; font-size: 1.15rem; }
 #traces-notice, #traces-end, #stats-notice { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--warn-fg); border-radius: 8px; background: var(--warn-bg); color: var(--warn-fg); }
-.card { display: block; width: 100%; margin: 0 0 8px; padding: 10px; text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
-.card:hover { border-color: var(--accent); }
-.card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-size: 0.8rem; }
+#traces-status { display: block; margin: 8px 16px 0; color: var(--muted); font-size: 0.85rem; }
+#traces-notify { margin: 8px 16px 0; }
+#runs-cards { display: flex; gap: 10px; padding: 16px; overflow-x: auto; align-items: stretch; }
+.run-card { flex: 0 0 280px; display: block; margin: 0; padding: 10px; text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.run-card:hover { border-color: var(--accent); }
+.run-card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .title { font-weight: 600; display: block; }
 .meta { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
-pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-size: 0.8rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.chip { padding: 1px 8px; border-radius: 999px; font-size: 0.75rem; background: var(--idle-bg); color: var(--idle-fg); }
+.chip-running { background: var(--warn-bg); color: var(--warn-fg); }
+.chip-approved { background: var(--ok-bg); color: var(--ok-fg); }
+.chip-escalated, .chip-stopped { background: var(--bad-bg); color: var(--bad-fg); }
+.mini-timeline { display: block; width: 100%; height: 14px; margin-top: 6px; }
+#run-cascade, #run-detail { margin: 0 16px 16px; padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+#run-summary h2, #run-detail h3 { margin: 0 0 6px; font-size: 1rem; }
+#run-detail h4 { margin: 12px 0 4px; font-size: 0.9rem; }
+.phase-block rect { fill: var(--trace-phase); stroke: var(--trace-phase-edge); }
+.phase-block.phase-running rect { stroke-dasharray: 4 2; }
+.phase-block.phase-failed rect { stroke: var(--trace-tool-error); stroke-width: 2; }
+.phase-block.phase-selected rect { stroke-width: 3; }
+.tool-mark { fill: var(--trace-tool); opacity: 0.7; pointer-events: none; }
+.tool-mark-error { fill: var(--trace-tool-error); opacity: 1; }
+.model-logo path { fill: var(--text); }
+.model-logo-opus path { fill: var(--trace-planner); }
+.model-logo-sonnet path { fill: var(--trace-implementer); }
+.model-logo-haiku path { fill: var(--trace-reviewer); }
 .empty { color: var(--muted); font-size: 0.85rem; margin: 4px 0; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-[role="tablist"] { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--border); background: var(--surface); }
-[role="tab"] { padding: 8px 14px; font: inherit; color: var(--muted); background: transparent; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; cursor: pointer; }
-[role="tab"][aria-selected="true"] { color: var(--text); background: var(--bg); border-color: var(--border); font-weight: 600; }
-#traces-status { display: block; margin: 8px 16px 0; color: var(--muted); font-size: 0.85rem; }
-#traces-layout { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 12px; padding: 16px; align-items: start; }
-#traces-jobs, #traces-main { min-width: 0; }
-#traces-main { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
-#traces-summary h2, #traces-tools h3, #traces-events h3 { margin: 0 0 6px; font-size: 1rem; }
-#traces-tools, #traces-events { margin-top: 14px; }
+#stats-section { margin: 0 16px 16px; }
+#stats-section > summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
 #stats-toolbar { display: flex; align-items: center; gap: 12px; margin: 8px 16px 0; color: var(--muted); font-size: 0.85rem; }
 #stats-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 16px; align-items: start; }
 #stats-overall, #stats-main { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
@@ -68,6 +85,7 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 .stats-table tr:first-child > th { font-weight: 600; }
 .stats-bar { fill: var(--trace-implementer); }
 .event-list { margin: 0; padding-left: 18px; font-size: 0.85rem; }
+.gate-failed { color: var(--bad-fg); }
 .cascade { display: block; width: 100%; height: auto; }
 .cascade text { fill: var(--text); font-size: 12px; }
 .cascade .group-title { font-weight: 600; fill: var(--muted); }
@@ -88,34 +106,26 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 .tool-call h4 { margin: 8px 0 2px; font-size: 0.8rem; color: var(--muted); }
 .tool-error { border-color: var(--bad-fg); }
 @media (max-width: 900px) { #stats-layout { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 700px) { #traces-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) { .run-card { flex-basis: 85%; } }
 </style>
 </head>
 <body>
 <header>
   <h1>Tablero del harness</h1>
 </header>
-<div role="tablist" aria-label="Vistas del tablero">
-  <button type="button" role="tab" id="tab-traces" aria-controls="panel-traces" aria-selected="true">Trazas</button>
-  <button type="button" role="tab" id="tab-stats" aria-controls="panel-stats" aria-selected="false" tabindex="-1">Estadísticas</button>
-</div>
-<div role="tabpanel" id="panel-traces" aria-labelledby="tab-traces">
-  <div id="traces-notice" role="alert" hidden></div>
-  <div id="traces-end" role="status" hidden></div>
-  <button type="button" id="traces-notify" hidden>Activar avisos</button>
-  <span id="traces-notify-denied" hidden></span>
-  <span id="traces-status" role="status"></span>
-  <div id="traces-layout">
-    <section id="traces-jobs" aria-label="Trabajos con trazas"></section>
-    <section id="traces-main" aria-live="polite">
-      <div id="traces-summary"></div>
-      <div id="traces-cascade"></div>
-      <div id="traces-tools"></div>
-      <div id="traces-events"></div>
-    </section>
-  </div>
-</div>
-<div role="tabpanel" id="panel-stats" aria-labelledby="tab-stats" hidden>
+<div id="traces-notice" role="alert" hidden></div>
+<div id="traces-end" role="status" hidden></div>
+<button type="button" id="traces-notify" hidden>Activar avisos</button>
+<span id="traces-notify-denied" hidden></span>
+<span id="traces-status" role="status"></span>
+<section id="runs-cards" aria-label="Corridas"></section>
+<section id="run-cascade" aria-label="Cascada de la corrida" aria-live="polite">
+  <div id="run-summary"></div>
+  <div id="run-chart"></div>
+</section>
+<section id="run-detail" aria-label="Detalle del bloque elegido" aria-live="polite"></section>
+<details id="stats-section">
+  <summary>Estadísticas entre trabajos</summary>
   <div id="stats-notice" role="alert" hidden></div>
   <div id="stats-toolbar">
     <button type="button" id="stats-refresh"></button>
@@ -128,7 +138,7 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
       <div id="stats-job" aria-live="polite"></div>
     </section>
   </div>
-</div>
+</details>
 <script>
 "use strict";
 

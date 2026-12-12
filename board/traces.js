@@ -1,10 +1,10 @@
 /**
- * "Trazas" tab of the board: list of jobs, cascade of agents drawn as SVG, tool details of the
- * selected agent and a live view that polls the local API asking only for what is new.
- * Also owns the tab bar of dashboard.html. It never parses HTML and loads nothing external.
+ * Single-screen board: run cards with a mini timeline, the cascade of the chosen run (agents, phase
+ * blocks, tool marks and model logos drawn as SVG) and the detail of the chosen block (gates, verdicts,
+ * costs and tools). It polls the local API every half second, asks only for what is running or new
+ * and keeps the selection in the URL hash as <run>/<phase>. It never parses HTML and loads nothing external.
  *
- * It also shares its SVG, fetch and formatting helpers with stats.js through window.harnessShared and
- * announces every tab change with the "harness:tab-shown" event (detail: id of the shown tab).
+ * It also shares its SVG, fetch and formatting helpers with stats.js through window.harnessShared.
  *
  * It runs after the inline script of dashboard.html in the same page, so everything lives inside one
  * function scope (no global name can collide) and it reuses that script's fill(), el() and label().
@@ -13,7 +13,7 @@
 "use strict";
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
-const POLL_INTERVAL_MS = 3000;
+const POLL_INTERVAL_MS = 500;
 const FETCH_OPTIONS = { cache: "no-store" };
 const API_JOBS = "/api/jobs";
 const API_JOB_PREFIX = "/api/jobs/";
@@ -21,13 +21,11 @@ const API_AGENT_PREFIX = "/api/agents/";
 const SUFFIX_TIMELINE = "/timeline";
 const SUFFIX_EVENTS = "/events?after=";
 const SUFFIX_TOOLS = "/tools?after=";
+const SUFFIX_STATS = "/stats";
 
-const TAB_TRACES = "tab-traces";
-const EVENT_TAB_SHOWN = "harness:tab-shown";
-const TAB_SELECTED_ATTRIBUTE = "aria-selected";
-const ATTRIBUTE_TRUE = "true";
-const KEY_NEXT = "ArrowRight";
-const KEY_PREVIOUS = "ArrowLeft";
+const HASH_PREFIX = "#";
+const HASH_SEPARATOR = "/";
+const PHASE_ID_SEPARATOR = "-";
 const KEY_ENTER = "Enter";
 const KEY_SPACE = " ";
 const LANE_AGENT = "agent";
@@ -35,6 +33,9 @@ const LANE_ORCHESTRATOR = "orchestrator";
 const LANE_CODE = "code";
 const STATUS_RUNNING = "running";
 const STATUS_ERROR = "error";
+const PHASE_RUNNING = "running";
+const PHASE_FAILED = "failed";
+const PHASE_DONE = "done";
 const GROUP_CODE = "code";
 const GROUP_SESSION = "session";
 const GROUP_UNASSIGNED = "unassigned";
@@ -47,7 +48,9 @@ const REVIEWER_TYPE = "reviewer";
 const KIND_PROMPT = "prompt";
 const KIND_PHASE = "phase";
 const KIND_GATE = "gate";
-const TAB_INDEX_OFF = -1;
+const KIND_VERDICT = "verdict";
+const MODEL_FAMILIES = ["opus", "sonnet", "haiku"];
+const MODEL_FAMILY_GENERIC = "generic";
 const ORDER_CODE = -2;
 const ORDER_FIRST = -1;
 const ORDER_STAGE = 0;
@@ -71,6 +74,12 @@ const SECOND_MS = 1000;
 const SHORT_DURATION_SECONDS = 10;
 const MINUTE_SECONDS = 60;
 const HOUR_SECONDS = 3600;
+const LOGO_SIZE = 16;
+const LOGO_GAP = 6;
+const TOOL_MARK_WIDTH = 2;
+const PHASE_CAPTION_MIN_WIDTH = 90;
+const MINI_WIDTH = 100;
+const MINI_HEIGHT = 10;
 
 const KIND_LABELS = {
   "session_start": "Inicio de sesión",
@@ -119,12 +128,30 @@ const TOOL_STATUS_LABELS = {
 const ACTOR_LABELS = {
   "orchestrator": "código"
 };
+const PHASE_LABELS = {
+  "planning": "Planificación",
+  "implementing": "Implementación",
+  "reviewing": "Revisión",
+  "returned": "Devuelta",
+  "closing": "Cierre"
+};
+const PHASE_STATUS_LABELS = {
+  "running": "en curso",
+  "failed": "con compuerta fallida",
+  "done": "terminada"
+};
+const MODEL_LOGO_PATHS = {
+  "opus": "M8 1 L15 8 L8 15 L1 8 Z",
+  "sonnet": "M8 1 A7 7 0 1 1 7.99 1 Z",
+  "haiku": "M8 2 L15 14 L1 14 Z",
+  "generic": "M2 2 H14 V14 H2 Z"
+};
 
 const TEXT_KIND_INTERNAL_PROMPT = "Resultado de un sub-agente";
 const TEXT_SHARED = "de la sesión (compartido)";
 const TEXT_SHARED_NOTE = "Los tokens y la duración del orquestador son {shared}: se cuentan en todos los trabajos que tocó esa sesión.";
 const TEXT_STATUS_ONLINE = "Actualizado a las {time}";
-const TEXT_STATUS_RETRYING = "Sin conexión con el servidor del tablero; se reintenta cada 3 segundos.";
+const TEXT_STATUS_RETRYING = "Sin conexión con el servidor del tablero; se reintenta de inmediato.";
 const TABLERO_COMMAND = "/fabrica:tablero";
 const URL_PROTOCOL_HTTPS = "https:";
 const TEXT_STATUS_ENDED = "La corrida terminó y el visor se apagó. Para ver la copia rescatada use {command}.";
@@ -139,16 +166,14 @@ const TEXT_RUN_ID_PLACEHOLDER = "<run_id>";
 const TEXT_NO_TRACES = "Todavía no hay trazas guardadas. Se registran cuando el proyecto tiene la carpeta .harness y los hooks del harness están activos.";
 const TEXT_RENDER_FAILED = "No se pudo dibujar la cascada con los datos recibidos; se sigue consultando.";
 const TEXT_NO_JOBS = "Todavía no hay trabajos con trazas.";
-const TEXT_PICK_JOB = "Elija un trabajo de la lista para ver su cascada.";
+const TEXT_PICK_JOB = "Elija una corrida de las tarjetas para ver su cascada.";
+const TEXT_PICK_BLOCK = "Pulse una fase o un agente de la cascada para ver su detalle.";
 const TEXT_NO_LANES = "Este trabajo todavía no tiene agentes registrados.";
 const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes · {cost}";
 const TEXT_JOB_TITLE = "Cascada de {title}";
 const TEXT_GROUP_CODE = "Código";
 const TEXT_GROUP_SESSION = "Sesión principal";
-const TEXT_CODE_EVENTS_TITLE = "Fases y compuertas del coordinador";
-const TEXT_CODE_EVENTS_EMPTY = "Todavía no hay fases ni compuertas registradas.";
-const TEXT_CODE_EVENT_LINE = "{time} · {kind}: {name}{stage}";
-const TEXT_GATE_FAILED = " (no pasó)";
+const TEXT_GROUP_PHASES = "Fases";
 const TEXT_GROUP_UNASSIGNED = "Sin etapa asignada";
 const TEXT_GROUP_STAGE = "Etapa {stage}";
 const TEXT_GROUP_BATCH = "Tanda {batch} (histórica)";
@@ -158,9 +183,14 @@ const TEXT_TOOLTIP_TOKENS = "Tokens: entrada {input}, salida {output}, caché le
 const TEXT_TOOLTIP_TOOLS = "Herramientas usadas: {count}";
 const TEXT_TOOLTIP_DURATION = "Duración: {duration}";
 const TEXT_TOOLTIP_RUNNING = "Duración: {duration} (en curso)";
+const TEXT_TOOLTIP_MODEL = "Modelo: {model}";
 const TEXT_ARIA_LANE = "{label}, {duration}. Pulse para ver sus herramientas.";
+const TEXT_ARIA_PHASE = "{name}, {status}, {duration}. Pulse para ver su detalle.";
+const TEXT_PHASE_CAPTION = "{name} · {status} · {duration}";
+const TEXT_PHASE_TOOLTIP = "{name}\n{status}\nDuración: {duration}";
+const TEXT_PHASE_TITLE = "Fase: {name} ({status})";
 const TEXT_TOOLS_TITLE = "Herramientas de {label}";
-const TEXT_TOOLS_EMPTY = "Este agente no registró herramientas.";
+const TEXT_TOOLS_EMPTY = "Sin herramientas registradas.";
 const TEXT_TOOL_SUMMARY = "{name} · {status} · {duration}";
 const TEXT_TOOL_INPUT = "Entrada";
 const TEXT_TOOL_RESULT = "Resultado";
@@ -172,40 +202,50 @@ const TEXT_EVENTS_TITLE = "Últimos eventos";
 const TEXT_EVENT_LINE = "{time} · {kind}{actor}{stage}";
 const TEXT_EVENT_ACTOR = " · {actor}";
 const TEXT_EVENT_STAGE = " · etapa {stage}";
+const TEXT_GATES_TITLE = "Compuertas";
+const TEXT_GATES_EMPTY = "Sin compuertas en este bloque.";
+const TEXT_GATE_LINE = "{time} · {name}: {result}. Verificó: {checked}{reason}";
+const TEXT_GATE_PASSED = "pasó";
+const TEXT_GATE_NOT_PASSED = "no pasó";
+const TEXT_GATE_REASON = ". Motivo: {reason}";
+const TEXT_VERDICTS_TITLE = "Veredictos";
+const TEXT_VERDICTS_EMPTY = "Sin veredictos en este bloque.";
+const TEXT_VERDICT_LINE = "{time} · {reviewer}: {result} (confianza {confidence})";
+const TEXT_COSTS_TITLE = "Costo por agente";
+const TEXT_COSTS_EMPTY = "Sin costos registrados para este bloque.";
+const TEXT_COSTS_AGENT = "Agente";
+const TEXT_TOOLS_BLOCK_TITLE = "Herramientas";
 const TEXT_UNIT_SECONDS = "{n} s";
 const TEXT_UNIT_MINUTES = "{m} min {s} s";
 const TEXT_UNIT_HOURS = "{h} h {m} min";
 const TEXT_AXIS_TICK = "+{time}";
+const TEXT_MODEL_UNKNOWN = "Modelo sin registrar";
 
 const tracesElements = {
   notice: document.getElementById("traces-notice"),
   end: document.getElementById("traces-end"),
   status: document.getElementById("traces-status"),
-  jobs: document.getElementById("traces-jobs"),
-  summary: document.getElementById("traces-summary"),
-  cascade: document.getElementById("traces-cascade"),
-  tools: document.getElementById("traces-tools"),
-  events: document.getElementById("traces-events")
+  cards: document.getElementById("runs-cards"),
+  summary: document.getElementById("run-summary"),
+  chart: document.getElementById("run-chart"),
+  detail: document.getElementById("run-detail")
 };
 
 const state = {
-  active: false,
   polling: false,
   jobsSignature: null,
+  cardsSignature: null,
   jobs: [],
   jobId: null,
   jobSummary: null,
+  phaseId: null,
+  agentId: null,
   endSeen: false,
   runningSeen: false,
+  hashApplied: false,
   notifiedJobs: new Set(),
-  events: [],
-  eventsCursor: 0,
-  timelineSignature: null,
-  timeline: [],
-  agent: null,
-  tools: [],
-  toolsCursor: 0,
-  toolsSignature: null,
+  cache: new Map(),
+  loading: new Set(),
   openTools: new Set(),
   pollTimer: null
 };
@@ -246,6 +286,11 @@ function formatUsd(value) {
     minimumFractionDigits: USD_MIN_DECIMALS, maximumFractionDigits: USD_MAX_DECIMALS
   });
   return fill(TEXT_USD, { value: amount });
+}
+
+/** Formats the local time of an event. */
+function eventTime(event) {
+  return new Date(event.at).toLocaleTimeString("es");
 }
 
 /** Fetches a local API route and returns its JSON, or null when the answer is not usable. */
@@ -386,18 +431,18 @@ function placeLane(lane, eventsStart, eventsEnd) {
   return { lane, span: isOrchestrator ? clipOrchestratorLane(span, eventsStart, eventsEnd) : span };
 }
 
-/** Returns the group key, order and title of a lane: session, planning, a stage iteration, a historic batch or unassigned. */
+/** Returns the group id, order and title of a lane: session, planning, a stage iteration, a historic batch or unassigned. */
 function laneGroup(lane) {
   if (lane.lane_kind === LANE_CODE) {
-    return { key: GROUP_CODE, order: [ORDER_CODE, 0, 0], title: TEXT_GROUP_CODE };
+    return { id: GROUP_CODE, order: [ORDER_CODE, 0, 0], title: TEXT_GROUP_CODE };
   }
   if (lane.lane_kind !== LANE_AGENT) {
-    return { key: GROUP_SESSION, order: [ORDER_FIRST, 0, 0], title: TEXT_GROUP_SESSION };
+    return { id: GROUP_SESSION, order: [ORDER_FIRST, 0, 0], title: TEXT_GROUP_SESSION };
   }
   const hasStage = lane.stage !== null && lane.stage !== undefined;
   const hasBatch = lane.batch !== null && lane.batch !== undefined;
   if (!hasStage && !hasBatch) {
-    return { key: GROUP_UNASSIGNED, order: [ORDER_LAST, 0, 0], title: TEXT_GROUP_UNASSIGNED };
+    return { id: GROUP_UNASSIGNED, order: [ORDER_LAST, 0, 0], title: TEXT_GROUP_UNASSIGNED };
   }
   const kind = hasStage ? ORDER_STAGE : ORDER_BATCH;
   const number = hasStage ? lane.stage : lane.batch;
@@ -405,7 +450,7 @@ function laneGroup(lane) {
   const base = number === PLANNING_NUMBER ? TEXT_GROUP_PLANNING : fill(template, hasStage ? { stage: number } : { batch: number });
   const iteration = lane.iteration === null || lane.iteration === undefined ? 0 : lane.iteration;
   const title = iteration > 0 ? fill(TEXT_GROUP_ITERATION, { group: base, iteration }) : base;
-  return { key: [kind, number, iteration].join(GROUP_SEPARATOR), order: [kind, number, iteration], title };
+  return { id: [kind, number, iteration].join(GROUP_SEPARATOR), order: [kind, number, iteration], title };
 }
 
 /** Groups placed lanes by stage (or historic batch) and iteration, in order, keeping the start order inside each group. */
@@ -413,10 +458,10 @@ function groupLanes(placed) {
   const groups = new Map();
   placed.forEach((item) => {
     const group = laneGroup(item.lane);
-    if (!groups.has(group.key)) {
-      groups.set(group.key, { title: group.title, order: group.order, items: [] });
+    if (!groups.has(group.id)) {
+      groups.set(group.id, { title: group.title, order: group.order, items: [] });
     }
-    groups.get(group.key).items.push(item);
+    groups.get(group.id).items.push(item);
   });
   return Array.from(groups.values()).sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2]);
 }
@@ -431,6 +476,9 @@ function laneTooltip(lane, seconds) {
   const lines = [laneLabel(lane)];
   const duration = formatDuration(seconds);
   lines.push(fill(lane.running ? TEXT_TOOLTIP_RUNNING : TEXT_TOOLTIP_DURATION, { duration }));
+  if (typeof lane.model === "string") {
+    lines.push(fill(TEXT_TOOLTIP_MODEL, { model: lane.model }));
+  }
   if (lane.tokens) {
     lines.push(fill(TEXT_TOOLTIP_TOKENS, {
       input: formatCount(lane.tokens.input),
@@ -448,14 +496,77 @@ function laneTooltip(lane, seconds) {
   return lines.join("\n");
 }
 
-/** Builds the clickable bar of one lane inside the cascade. */
-function buildBar(item, y, scale) {
+/** Makes an SVG group reachable by keyboard and mouse: it runs the handler on click, Enter and Space. */
+function makeClickable(group, ariaLabel, handler) {
+  group.setAttribute("class", (group.getAttribute("class") || "") + " lane-clickable");
+  group.setAttribute("role", "button");
+  group.setAttribute("tabindex", "0");
+  group.setAttribute("aria-label", ariaLabel);
+  group.addEventListener("click", handler);
+  group.addEventListener("keydown", (event) => {
+    if (event.key === KEY_ENTER || event.key === KEY_SPACE) {
+      event.preventDefault();
+      handler();
+    }
+  });
+}
+
+/** Returns the model family (opus, sonnet or haiku) of a model name, or the generic family. */
+function modelFamily(model) {
+  const name = typeof model === "string" ? model.toLowerCase() : "";
+  return MODEL_FAMILIES.find((family) => name.includes(family)) || MODEL_FAMILY_GENERIC;
+}
+
+/** Draws the inline SVG logo of a model family at the given position (a generic logo without a model). */
+function buildModelLogo(model, x, y) {
+  const family = modelFamily(model);
+  const logo = svg("g", {
+    "class": "model-logo model-logo-" + family, transform: "translate(" + x + " " + y + ")"
+  });
+  logo.appendChild(svg("path", { d: MODEL_LOGO_PATHS[family] }));
+  logo.appendChild(svg("title", {})).textContent = typeof model === "string" ? model : TEXT_MODEL_UNKNOWN;
+  return logo;
+}
+
+/** Builds the label of a lane row: the logo of its model and its Spanish agent name. */
+function buildLaneLabel(lane, y) {
+  const group = svg("g", { "class": "lane-label" });
+  group.appendChild(buildModelLogo(lane.model, CHART_PADDING, y - 1));
+  const text = svg("text", { x: CHART_PADDING + LOGO_SIZE + LOGO_GAP, y: y + BAR_HEIGHT - 3 });
+  text.textContent = laneLabel(lane);
+  group.appendChild(text);
+  return group;
+}
+
+/** Draws one mark per tool call (red when it failed) at the instant the call started. */
+function buildToolMark(call, y, scale) {
+  const at = Date.parse(call.started_at);
+  if (Number.isNaN(at)) {
+    return null;
+  }
+  const x = LABEL_WIDTH + (at - scale.start) * scale.perMs;
+  const failed = call.status === STATUS_ERROR;
+  const mark = svg("rect", {
+    "class": "tool-mark" + (failed ? " tool-mark-error" : ""), x, y: y - 2, width: TOOL_MARK_WIDTH, height: BAR_HEIGHT + 4
+  });
+  mark.appendChild(svg("title", {})).textContent = call.tool_name + " · " + label(TOOL_STATUS_LABELS, call.status);
+  return mark;
+}
+
+/** Builds the clickable bar of one lane inside the cascade, with a mark per tool call. */
+function buildBar(item, y, scale, calls) {
   const { lane, span } = item;
   const x = LABEL_WIDTH + (span.start - scale.start) * scale.perMs;
   const width = Math.max((span.end - span.start) * scale.perMs, BAR_MIN_WIDTH);
-  const group = svg("g", { "class": "lane lane-clickable" });
+  const group = svg("g", { "class": "lane" });
   const duration = formatDuration(laneSeconds(item));
   group.appendChild(svg("rect", { "class": "bar " + barClass(lane), x, y, width, height: BAR_HEIGHT, rx: 3 }));
+  calls.forEach((call) => {
+    const mark = buildToolMark(call, y, scale);
+    if (mark !== null) {
+      group.appendChild(mark);
+    }
+  });
   const nearEdge = x + width > CHART_WIDTH - CHART_PADDING - TEXT_EDGE_SPACE;
   const caption = svg("text", {
     "class": "bar-caption", x: nearEdge ? x - BAR_TEXT_GAP : x + width + BAR_TEXT_GAP, y: y + BAR_HEIGHT - 4,
@@ -464,24 +575,15 @@ function buildBar(item, y, scale) {
   caption.textContent = duration;
   group.appendChild(caption);
   group.appendChild(svg("title", {})).textContent = laneTooltip(lane, laneSeconds(item));
-  group.setAttribute("role", "button");
-  group.setAttribute("tabindex", "0");
-  group.setAttribute("aria-label", fill(TEXT_ARIA_LANE, { label: laneLabel(lane), duration }));
   group.dataset.agentId = lane.agent_id;
-  group.addEventListener("click", () => selectAgent(lane));
-  group.addEventListener("keydown", (event) => {
-    if (event.key === KEY_ENTER || event.key === KEY_SPACE) {
-      event.preventDefault();
-      selectAgent(lane);
-    }
-  });
+  makeClickable(group, fill(TEXT_ARIA_LANE, { label: laneLabel(lane), duration }), () => selectAgent(lane));
   return group;
 }
 
-/** Computes the time scale: start of the earliest lane and pixels per millisecond. */
-function buildScale(placed) {
-  const start = Math.min(...placed.map((item) => item.span.start));
-  const end = Math.max(...placed.map((item) => item.span.end));
+/** Computes the time scale from the spans of lanes and phase blocks: earliest start and pixels per millisecond. */
+function buildScale(spans) {
+  const start = Math.min(...spans.map((span) => span.start));
+  const end = Math.max(...spans.map((span) => span.end));
   const chart = CHART_WIDTH - LABEL_WIDTH - CHART_PADDING - TEXT_EDGE_SPACE;
   return { start, end, perMs: chart / Math.max(end - start, SECOND_MS) };
 }
@@ -500,37 +602,115 @@ function buildAxis(scale) {
   return axis;
 }
 
-/** Draws the cascade of a job as one SVG with a row per lane, grouped by stage and iteration. */
-function renderCascade(timeline, events) {
-  tracesElements.cascade.replaceChildren();
+/** Returns the events of one kind that happened inside a phase block (the last block includes its end). */
+function eventsInBlock(events, block, kind) {
+  return events.filter((event) => {
+    const at = Date.parse(event.at);
+    return event.kind === kind && at >= block.start && (at < block.end || (block.last && at <= block.end));
+  });
+}
+
+/** Builds the phase blocks of a run from its phase events: each lasts until the next phase or the end of the run. */
+function phaseBlocks(events, running) {
+  const marks = events.filter((event) => event.kind === KIND_PHASE && event.detail && event.detail.phase);
+  const lastAt = events.length > 0 ? Date.parse(events[events.length - 1].at) : NaN;
+  const seen = new Map();
+  const blocks = marks.map((event, index) => {
+    const name = String(event.detail.phase);
+    const ordinal = (seen.get(name) || 0) + 1;
+    seen.set(name, ordinal);
+    const next = marks[index + 1];
+    const start = Date.parse(event.at);
+    const end = next ? Date.parse(next.at) : (running ? Date.now() : lastAt);
+    return {
+      id: name + PHASE_ID_SEPARATOR + ordinal, name, start, end: Math.max(start, end),
+      stage: event.stage === undefined ? null : event.stage,
+      iteration: event.iteration === undefined ? null : event.iteration,
+      last: !next, running: !next && running
+    };
+  });
+  return blocks.filter((block) => !Number.isNaN(block.start) && !Number.isNaN(block.end));
+}
+
+/** Returns the state of a phase block: still running, with a gate that did not pass, or done. */
+function phaseStatus(block, events) {
+  if (block.running) {
+    return PHASE_RUNNING;
+  }
+  const failed = eventsInBlock(events, block, KIND_GATE).some((gate) => gate.detail && gate.detail.passed === false);
+  return failed ? PHASE_FAILED : PHASE_DONE;
+}
+
+/** Draws one phase block with its state and duration; pressing it opens its detail. */
+function buildPhaseBlock(block, y, scale, events) {
+  const status = phaseStatus(block, events);
+  const x = LABEL_WIDTH + (block.start - scale.start) * scale.perMs;
+  const width = Math.max((block.end - block.start) * scale.perMs, BAR_MIN_WIDTH);
+  const values = {
+    name: label(PHASE_LABELS, block.name), status: label(PHASE_STATUS_LABELS, status),
+    duration: formatDuration((block.end - block.start) / SECOND_MS)
+  };
+  const selected = block.id === state.phaseId ? " phase-selected" : "";
+  const group = svg("g", { "class": "phase-block phase-" + status + (status === PHASE_FAILED ? " phase-failed" : "") + selected });
+  group.appendChild(svg("rect", { x, y, width, height: BAR_HEIGHT, rx: 3 }));
+  if (width >= PHASE_CAPTION_MIN_WIDTH) {
+    const caption = svg("text", { x: x + BAR_TEXT_GAP, y: y + BAR_HEIGHT - 4 });
+    caption.textContent = fill(TEXT_PHASE_CAPTION, values);
+    group.appendChild(caption);
+  }
+  group.appendChild(svg("title", {})).textContent = fill(TEXT_PHASE_TOOLTIP, values);
+  group.dataset.phaseId = block.id;
+  makeClickable(group, fill(TEXT_ARIA_PHASE, values), () => selectPhase(block.id));
+  return group;
+}
+
+/** Returns the tool calls already loaded for a lane. */
+function callsOf(entry, lane) {
+  const slot = entry.tools.get(lane.agent_id);
+  return slot ? slot.calls : [];
+}
+
+/** Draws the cascade of a run as one SVG: phase blocks first, then a row per lane grouped by stage and iteration. */
+function renderCascade(entry) {
+  tracesElements.chart.replaceChildren();
+  const events = entry.events;
   const eventsStart = events.length > 0 ? Date.parse(events[0].at) : null;
   const eventsEnd = events.length > 0 ? Date.parse(events[events.length - 1].at) : null;
-  const placed = timeline.map((lane) => placeLane(lane, eventsStart, eventsEnd)).filter(Boolean);
-  if (placed.length === 0) {
-    tracesElements.cascade.appendChild(el("p", "empty", TEXT_NO_LANES));
+  const placed = entry.timeline.map((lane) => placeLane(lane, eventsStart, eventsEnd)).filter(Boolean);
+  const running = Boolean(state.jobSummary) && state.jobSummary.status === STATUS_RUNNING;
+  const blocks = phaseBlocks(events, running);
+  if (placed.length === 0 && blocks.length === 0) {
+    tracesElements.chart.appendChild(el("p", "empty", TEXT_NO_LANES));
     return;
   }
-  const scale = buildScale(placed);
+  const scale = buildScale(placed.map((item) => item.span).concat(blocks));
   const groups = groupLanes(placed);
   const rows = groups.reduce((total, group) => total + group.items.length, 0);
-  const height = AXIS_HEIGHT + groups.length * GROUP_HEIGHT + rows * ROW_HEIGHT;
+  const phaseHeight = blocks.length > 0 ? GROUP_HEIGHT + ROW_HEIGHT : 0;
+  const height = AXIS_HEIGHT + phaseHeight + groups.length * GROUP_HEIGHT + rows * ROW_HEIGHT;
   const chart = svg("svg", { "class": "cascade", viewBox: "0 0 " + CHART_WIDTH + " " + height, role: "group" });
   chart.appendChild(buildAxis(scale));
   let y = AXIS_HEIGHT;
+  if (blocks.length > 0) {
+    const heading = svg("text", { "class": "group-title", x: 0, y: y + GROUP_HEIGHT - 8 });
+    heading.textContent = TEXT_GROUP_PHASES;
+    chart.appendChild(heading);
+    y += GROUP_HEIGHT;
+    blocks.forEach((block) => chart.appendChild(buildPhaseBlock(block, y, scale, events)));
+    y += ROW_HEIGHT;
+  }
   groups.forEach((group) => {
     const heading = svg("text", { "class": "group-title", x: 0, y: y + GROUP_HEIGHT - 8 });
     heading.textContent = group.title;
     chart.appendChild(heading);
     y += GROUP_HEIGHT;
     group.items.forEach((item) => {
-      const rowLabel = svg("text", { "class": "lane-label", x: CHART_PADDING, y: y + BAR_HEIGHT - 3 });
-      rowLabel.textContent = laneLabel(item.lane);
-      chart.appendChild(rowLabel);
-      chart.appendChild(buildBar(item, y, scale));
+      chart.appendChild(buildLaneLabel(item.lane, y));
+      chart.appendChild(buildBar(item, y, scale, callsOf(entry, item.lane)));
       y += ROW_HEIGHT;
     });
   });
-  tracesElements.cascade.appendChild(chart);
+  tracesElements.chart.appendChild(chart);
 }
 
 /** Draws the job heading with its status, duration, tokens and the note about shared numbers. */
@@ -569,44 +749,22 @@ function eventKindText(event) {
   return label(KIND_LABELS, event.kind);
 }
 
-/** Lists the most recent events of the job, newest first. */
+/** Builds the list of the most recent events of the job, newest first. */
 function renderEvents(events) {
-  tracesElements.events.replaceChildren();
-  tracesElements.events.appendChild(el("h3", "", TEXT_EVENTS_TITLE));
+  const block = el("div", "");
+  block.appendChild(el("h4", "", TEXT_EVENTS_TITLE));
   const list = el("ul", "event-list");
   events.slice(-RECENT_EVENTS).reverse().forEach((event) => {
     const stage = event.stage === null || event.stage === undefined ? "" : fill(TEXT_EVENT_STAGE, { stage: event.stage });
     list.appendChild(el("li", "", fill(TEXT_EVENT_LINE, {
-      time: new Date(event.at).toLocaleTimeString("es"),
+      time: eventTime(event),
       kind: eventKindText(event),
       actor: actorText(event.actor),
       stage
     })));
   });
-  tracesElements.events.appendChild(list);
-}
-
-/** Draws summary, cascade and events; on failure shows a notice and returns false so the same data is retried. */
-function paintJob(timeline, events) {
-  const focused = document.activeElement;
-  const focusedAgent = focused && focused.dataset ? focused.dataset.agentId : null;
-  try {
-    renderSummary(state.jobSummary);
-    renderCascade(timeline, events);
-    renderEvents(events);
-    setNotice("");
-  } catch (malformed) {
-    setNotice(TEXT_RENDER_FAILED);
-    return false;
-  }
-  if (focusedAgent) {
-    const bars = Array.from(tracesElements.cascade.querySelectorAll(".lane-clickable"));
-    const restored = bars.find((bar) => bar.dataset.agentId === focusedAgent);
-    if (restored) {
-      restored.focus();
-    }
-  }
-  return true;
+  block.appendChild(list);
+  return block;
 }
 
 /** Draws one tool call as a collapsible block that keeps its open state between redraws. */
@@ -632,73 +790,293 @@ function buildToolCall(call) {
   return block;
 }
 
-/** Returns the line of a phase or gate event of the coordinator. */
-function codeEventText(event) {
-  const detail = event.detail || {};
-  const failed = event.kind === KIND_GATE && detail.passed === false ? TEXT_GATE_FAILED : "";
-  return fill(TEXT_CODE_EVENT_LINE, {
-    time: new Date(event.at).toLocaleTimeString("es"),
-    kind: label(KIND_LABELS, event.kind),
-    name: String(detail.phase || detail.gate || "") + failed,
-    stage: event.stage === null || event.stage === undefined ? "" : fill(TEXT_EVENT_STAGE, { stage: event.stage })
-  });
+/** Builds the section of a title with the tool calls of one lane. */
+function buildToolList(title, calls) {
+  const section = el("div", "");
+  section.appendChild(el("h4", "", title));
+  if (calls.length === 0) {
+    section.appendChild(el("p", "empty", TEXT_TOOLS_EMPTY));
+  }
+  calls.forEach((call) => section.appendChild(buildToolCall(call)));
+  return section;
 }
 
-/** Lists the phase and gate events of the coordinator already loaded for the job, newest first. */
-function paintCodeEvents() {
-  tracesElements.tools.replaceChildren();
-  tracesElements.tools.appendChild(el("h3", "", TEXT_CODE_EVENTS_TITLE));
-  const own = state.events.filter((event) => event.kind === KIND_PHASE || event.kind === KIND_GATE);
-  if (own.length === 0) {
-    tracesElements.tools.appendChild(el("p", "empty", TEXT_CODE_EVENTS_EMPTY));
-    return;
+/** Lists the gates of the coordinator with what each one checked and whether it passed. */
+function buildGateList(gates) {
+  const section = el("div", "");
+  section.appendChild(el("h4", "", TEXT_GATES_TITLE));
+  if (gates.length === 0) {
+    section.appendChild(el("p", "empty", TEXT_GATES_EMPTY));
+    return section;
   }
   const list = el("ul", "event-list");
-  own.slice().reverse().forEach((event) => list.appendChild(el("li", "", codeEventText(event))));
-  tracesElements.tools.appendChild(list);
+  gates.forEach((event) => {
+    const detail = event.detail || {};
+    const item = el("li", detail.passed === false ? "gate-failed" : "", fill(TEXT_GATE_LINE, {
+      time: eventTime(event),
+      name: String(detail.gate || TEXT_NO_VALUE),
+      result: detail.passed === false ? TEXT_GATE_NOT_PASSED : TEXT_GATE_PASSED,
+      checked: String(detail.checked || TEXT_NO_VALUE),
+      reason: detail.reason ? fill(TEXT_GATE_REASON, { reason: String(detail.reason) }) : ""
+    }));
+    list.appendChild(item);
+  });
+  section.appendChild(list);
+  return section;
 }
 
-/** Draws the tool details of the selected agent. */
-function paintTools() {
-  tracesElements.tools.replaceChildren();
-  if (state.agent === null) {
+/** Lists the verdicts of the reviewers with their result and confidence. */
+function buildVerdictList(verdicts) {
+  const section = el("div", "");
+  section.appendChild(el("h4", "", TEXT_VERDICTS_TITLE));
+  if (verdicts.length === 0) {
+    section.appendChild(el("p", "empty", TEXT_VERDICTS_EMPTY));
+    return section;
+  }
+  const list = el("ul", "event-list");
+  verdicts.forEach((event) => {
+    const detail = event.detail || {};
+    const actor = event.actor || "";
+    list.appendChild(el("li", "", fill(TEXT_VERDICT_LINE, {
+      time: eventTime(event),
+      reviewer: actor.startsWith(ACTOR_REVIEWER_PREFIX) ? actor.slice(ACTOR_REVIEWER_PREFIX.length) : actor,
+      result: String(detail.result),
+      confidence: String(detail.confidence)
+    })));
+  });
+  section.appendChild(list);
+  return section;
+}
+
+/** Returns the cost rows of the agents of a block: those of its stage and iteration (all when it has none). */
+function costsOfBlock(agents, block) {
+  return agents.filter((item) => (block.stage === null || item.stage === block.stage)
+    && (block.iteration === null || item.iteration === block.iteration));
+}
+
+/** Builds the cost-by-agent table with the helpers that stats.js shares. */
+function buildCostBlock(agents) {
+  const shared = window.harnessShared;
+  const section = el("div", "");
+  section.appendChild(el("h4", "", TEXT_COSTS_TITLE));
+  if (agents.length === 0 || !shared.costRows) {
+    section.appendChild(el("p", "empty", TEXT_COSTS_EMPTY));
+    return section;
+  }
+  section.appendChild(shared.buildTable(TEXT_COSTS_AGENT, shared.COST_COLUMNS, shared.costRows(agents)));
+  return section;
+}
+
+/** Returns the lane of the selected agent, or null. */
+function selectedLane(entry) {
+  return entry.timeline.find((lane) => lane.agent_id === state.agentId) || null;
+}
+
+/** Returns the selected phase block, or null when the hash names one that does not exist. */
+function selectedBlock(entry) {
+  const running = Boolean(state.jobSummary) && state.jobSummary.status === STATUS_RUNNING;
+  return phaseBlocks(entry.events, running).find((block) => block.id === state.phaseId) || null;
+}
+
+/** Draws the detail of the chosen block: its gates, verdicts, costs and tools; or of the chosen agent: its tools. */
+function paintDetail(entry) {
+  const box = tracesElements.detail;
+  box.replaceChildren();
+  const block = selectedBlock(entry);
+  const lane = selectedLane(entry);
+  const costs = entry.costs || [];
+  if (block !== null) {
+    const values = { name: label(PHASE_LABELS, block.name), status: label(PHASE_STATUS_LABELS, phaseStatus(block, entry.events)) };
+    box.appendChild(el("h3", "", fill(TEXT_PHASE_TITLE, values)));
+    box.appendChild(buildGateList(eventsInBlock(entry.events, block, KIND_GATE)));
+    box.appendChild(buildVerdictList(eventsInBlock(entry.events, block, KIND_VERDICT)));
+    box.appendChild(buildCostBlock(costsOfBlock(costs, block)));
+    const inside = entry.timeline.filter((item) => {
+      const start = Date.parse(item.started_at);
+      return item.lane_kind !== LANE_CODE && start >= block.start && start <= block.end;
+    });
+    const section = el("div", "");
+    section.appendChild(el("h4", "", TEXT_TOOLS_BLOCK_TITLE));
+    inside.forEach((item) => section.appendChild(buildToolList(laneLabel(item), callsOf(entry, item))));
+    box.appendChild(section);
+  } else if (lane !== null && lane.lane_kind === LANE_CODE) {
+    box.appendChild(el("h3", "", laneLabel(lane)));
+    box.appendChild(buildGateList(entry.events.filter((event) => event.kind === KIND_GATE)));
+  } else if (lane !== null) {
+    box.appendChild(el("h3", "", fill(TEXT_TOOLS_TITLE, { label: laneLabel(lane) })));
+    box.appendChild(buildToolList(laneLabel(lane), callsOf(entry, lane)));
+  } else {
+    box.appendChild(el("p", "empty", TEXT_PICK_BLOCK));
+  }
+  box.appendChild(renderEvents(entry.events));
+}
+
+/** Returns the id of the cascade element that has the focus (an agent or a phase), or null. */
+function focusedKey() {
+  const focused = document.activeElement;
+  if (!focused || !focused.dataset) {
+    return null;
+  }
+  return focused.dataset.agentId || focused.dataset.phaseId || null;
+}
+
+/** Gives the focus back to the cascade element with the given id after a redraw. */
+function restoreFocus(focusId) {
+  if (focusId === null) {
+    return;
+  }
+  const items = Array.from(tracesElements.chart.querySelectorAll(".lane-clickable"));
+  const restored = items.find((item) => item.dataset.agentId === focusId || item.dataset.phaseId === focusId);
+  if (restored) {
+    restored.focus();
+  }
+}
+
+/** Draws summary, cascade and detail of the selected run; on failure shows a notice and returns false so the same data is retried. */
+function paintRun(jobId, entry) {
+  if (jobId !== state.jobId) {
     return true;
   }
+  const focusId = focusedKey();
   try {
-    tracesElements.tools.appendChild(el("h3", "", fill(TEXT_TOOLS_TITLE, { label: laneLabel(state.agent) })));
-    if (state.tools.length === 0) {
-      tracesElements.tools.appendChild(el("p", "empty", TEXT_TOOLS_EMPTY));
-    }
-    state.tools.forEach((call) => tracesElements.tools.appendChild(buildToolCall(call)));
+    renderSummary(state.jobSummary);
+    renderCascade(entry);
+    paintDetail(entry);
+    setNotice("");
   } catch (malformed) {
     setNotice(TEXT_RENDER_FAILED);
     return false;
   }
+  restoreFocus(focusId);
   return true;
 }
 
-/** Draws the list of jobs as keyboard-reachable buttons. */
-function paintJobs(jobs) {
-  tracesElements.jobs.replaceChildren();
+/** Redraws the selected run from its cache, or the empty prompt when nothing is loaded yet. */
+function paintSelection() {
+  const entry = state.cache.get(state.jobId);
+  if (entry === undefined) {
+    tracesElements.summary.replaceChildren();
+    tracesElements.detail.replaceChildren();
+    tracesElements.chart.replaceChildren(el("p", "empty", TEXT_PICK_JOB));
+    return;
+  }
+  paintRun(state.jobId, entry);
+}
+
+/** Draws the mini timeline of a card: one thin bar per agent over the time of the run. */
+function buildMiniTimeline(timeline) {
+  const chart = svg("svg", { "class": "mini-timeline", viewBox: "0 0 " + MINI_WIDTH + " " + MINI_HEIGHT, "aria-hidden": "true", preserveAspectRatio: "none" });
+  const placed = timeline.map((lane) => placeLane(lane, null, null)).filter(Boolean);
+  if (placed.length === 0) {
+    return chart;
+  }
+  const scale = buildScale(placed.map((item) => item.span));
+  const perMs = MINI_WIDTH / Math.max(scale.end - scale.start, SECOND_MS);
+  placed.forEach((item) => {
+    chart.appendChild(svg("rect", {
+      "class": barClass(item.lane), x: (item.span.start - scale.start) * perMs,
+      y: 0, width: Math.max((item.span.end - item.span.start) * perMs, 1), height: MINI_HEIGHT
+    }));
+  });
+  return chart;
+}
+
+/** Draws the run cards: request, mini timeline, state and chips; the selected card is marked pressed. */
+function paintCards(jobs) {
+  const signature = JSON.stringify(jobs) + String(state.jobId)
+    + jobs.map((job) => (state.cache.has(job.job_id) ? state.cache.get(job.job_id).signature : "")).join("|");
+  if (signature === state.cardsSignature) {
+    return;
+  }
+  state.cardsSignature = signature;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.jobId : null;
+  tracesElements.cards.replaceChildren();
   if (jobs.length === 0) {
-    tracesElements.jobs.appendChild(el("p", "empty", TEXT_NO_JOBS));
+    tracesElements.cards.appendChild(el("p", "empty", TEXT_NO_JOBS));
   }
   jobs.forEach((job) => {
-    const card = el("button", "card");
+    const card = el("button", "run-card");
     card.type = "button";
+    card.dataset.jobId = job.job_id;
     card.setAttribute("aria-pressed", String(job.job_id === state.jobId));
-    card.appendChild(el("span", "title", job.title || job.job_id));
-    card.appendChild(el("span", "meta", job.branch || ""));
-    card.appendChild(el("span", "meta", fill(TEXT_JOB_META, {
+    card.title = fill(TEXT_JOB_META, {
       status: label(JOB_STATUS_LABELS, job.status),
       duration: formatDuration(job.duration_seconds),
       tokens: formatCount(job.tokens),
       agents: job.agent_count,
       cost: formatUsd(job.cost_usd)
-    })));
+    });
+    card.appendChild(el("span", "title", job.title || job.job_id));
+    card.appendChild(el("span", "meta", job.branch || ""));
+    const cached = state.cache.get(job.job_id);
+    card.appendChild(buildMiniTimeline(cached ? cached.timeline : []));
+    const chips = el("span", "chips");
+    chips.appendChild(el("span", "chip chip-" + job.status, label(JOB_STATUS_LABELS, job.status)));
+    chips.appendChild(el("span", "chip", formatDuration(job.duration_seconds)));
+    chips.appendChild(el("span", "chip", formatUsd(job.cost_usd)));
+    chips.appendChild(el("span", "chip", formatCount(job.tokens)));
+    card.appendChild(chips);
     card.addEventListener("click", () => selectJob(job));
-    tracesElements.jobs.appendChild(card);
+    tracesElements.cards.appendChild(card);
+    if (job.job_id === focused) {
+      card.focus();
+    }
   });
+}
+
+/** Returns true when the run must be asked for: never loaded, still running, or just closed since the last load. */
+function needsRefresh(job) {
+  if (!state.cache.has(job.job_id)) {
+    return true;
+  }
+  return job.status === STATUS_RUNNING || state.cache.get(job.job_id).status === STATUS_RUNNING;
+}
+
+/** Reads the selection from the URL hash as {job, phase}, or null when it is empty or malformed. */
+function readHash() {
+  const raw = location.hash.startsWith(HASH_PREFIX) ? location.hash.slice(HASH_PREFIX.length) : "";
+  if (raw === "") {
+    return null;
+  }
+  try {
+    const cut = raw.indexOf(HASH_SEPARATOR);
+    const job = decodeURIComponent(cut < 0 ? raw : raw.slice(0, cut));
+    const phase = cut < 0 ? "" : decodeURIComponent(raw.slice(cut + HASH_SEPARATOR.length));
+    return { job, phase: phase === "" ? null : phase };
+  } catch (malformed) {
+    return null;
+  }
+}
+
+/** Writes the selection into the URL hash as <run>/<phase>. */
+function writeHash() {
+  if (state.jobId === null) {
+    return;
+  }
+  const phase = state.phaseId === null ? "" : HASH_SEPARATOR + encodeURIComponent(state.phaseId);
+  const hash = HASH_PREFIX + encodeURIComponent(state.jobId) + phase;
+  if (location.hash !== hash) {
+    location.hash = hash;
+  }
+}
+
+/** Applies the hash to the selection; a run that does not exist or a malformed hash is ignored. */
+function applyHash() {
+  const wanted = readHash();
+  if (wanted === null) {
+    return;
+  }
+  const job = state.jobs.find((item) => item.job_id === wanted.job);
+  if (!job) {
+    return;
+  }
+  if (state.jobId !== job.job_id) {
+    selectJob(job, wanted.phase);
+  } else if (state.phaseId !== wanted.phase) {
+    state.phaseId = wanted.phase;
+    state.agentId = null;
+    paintSelection();
+  }
 }
 
 /** Fetches the job list and redraws it only when it changed; returns false when the API gave no usable answer. */
@@ -710,14 +1088,19 @@ async function refreshJobs() {
   if (showTracesNotice(payload)) {
     state.jobsSignature = null;
     state.jobs = [];
-    tracesElements.jobs.replaceChildren();
+    tracesElements.cards.replaceChildren();
+    state.cardsSignature = null;
     return true;
   }
   const signature = JSON.stringify(payload.jobs);
   if (signature !== state.jobsSignature) {
     state.jobs = payload.jobs;
-    paintJobs(payload.jobs);
     state.jobsSignature = signature;
+  }
+  paintCards(state.jobs);
+  if (!state.hashApplied) {
+    state.hashApplied = true;
+    applyHash();
   }
   const current = payload.jobs.find((job) => job.job_id === state.jobId);
   state.jobSummary = current || state.jobSummary;
@@ -731,33 +1114,6 @@ async function refreshJobs() {
   return true;
 }
 
-/** Fetches the new events and the timeline of the selected job; the cursor advances only after painting. */
-async function refreshJob() {
-  const jobId = state.jobId;
-  const encoded = encodeURIComponent(jobId);
-  const eventsUrl = API_JOB_PREFIX + encoded + SUFFIX_EVENTS + state.eventsCursor;
-  const timelineUrl = API_JOB_PREFIX + encoded + SUFFIX_TIMELINE;
-  const eventsPayload = await getJson(eventsUrl);
-  const timelinePayload = await getJson(timelineUrl);
-  if (eventsPayload === null || timelinePayload === null || jobId !== state.jobId) {
-    return;
-  }
-  const fresh = eventsPayload.events;
-  const events = state.events.concat(fresh);
-  const nextCursor = fresh.length > 0 ? fresh[fresh.length - 1].id : state.eventsCursor;
-  const signature = JSON.stringify(timelinePayload.timeline) + JSON.stringify(state.jobSummary);
-  let painted = true;
-  if (fresh.length > 0 || signature !== state.timelineSignature) {
-    painted = paintJob(timelinePayload.timeline, events);
-  }
-  if (painted) {
-    state.timeline = timelinePayload.timeline;
-    state.timelineSignature = signature;
-    state.events = events;
-    state.eventsCursor = nextCursor;
-  }
-}
-
 /** Merges a page of tool calls into the ones already known: same id replaces, new ids are appended in order. */
 function mergeCalls(known, incoming) {
   const byId = new Map(known.map((call) => [call.id, call]));
@@ -765,39 +1121,89 @@ function mergeCalls(known, incoming) {
   return Array.from(byId.values()).sort((a, b) => a.id - b.id);
 }
 
-/** Fetches the tool calls of the selected agent; calls still without close are asked for again from the start. */
-async function refreshTools() {
-  const agent = state.agent;
-  if (agent === null) {
+/** Fetches the tool calls of one lane after its cursor (calls still without close are asked for again from the start); returns the next slot or null. */
+async function refreshAgentTools(entry, lane) {
+  if (lane.lane_kind === LANE_CODE) {
+    return null;
+  }
+  const slot = entry.tools.get(lane.agent_id) || { calls: [], cursor: 0 };
+  const pending = slot.calls.some((call) => call.status === STATUS_RUNNING);
+  const cursor = pending ? 0 : slot.cursor;
+  const payload = await getJson(API_AGENT_PREFIX + encodeURIComponent(lane.agent_id) + SUFFIX_TOOLS + cursor);
+  if (payload === null) {
+    return null;
+  }
+  const calls = mergeCalls(slot.calls, payload.tools);
+  return { calls, cursor: calls.length > 0 ? calls[calls.length - 1].id : 0 };
+}
+
+/** Fetches the new events, the timeline and the tools of a run; the cursors advance only after painting. */
+async function refreshRun(job) {
+  const jobId = job.job_id;
+  if (state.loading.has(jobId)) {
     return;
   }
-  if (agent.lane_kind === LANE_CODE) {
-    paintCodeEvents();
-    return;
-  }
-  const pending = state.tools.some((call) => call.status === STATUS_RUNNING);
-  const cursor = pending ? 0 : state.toolsCursor;
-  const url = API_AGENT_PREFIX + encodeURIComponent(agent.agent_id) + SUFFIX_TOOLS + cursor;
-  const payload = await getJson(url);
-  if (payload === null || agent !== state.agent) {
-    return;
-  }
-  const calls = mergeCalls(state.tools, payload.tools);
-  const signature = JSON.stringify(calls);
-  if (signature === state.toolsSignature) {
-    return;
-  }
-  const previous = state.tools;
-  state.tools = calls;
-  if (paintTools()) {
-    state.toolsSignature = signature;
-    state.toolsCursor = calls.length > 0 ? calls[calls.length - 1].id : 0;
-  } else {
-    state.tools = previous;
+  state.loading.add(jobId);
+  try {
+    const entry = state.cache.get(jobId) || { status: null, events: [], eventsCursor: 0, timeline: [], tools: new Map(), costs: null, signature: null };
+    const encoded = encodeURIComponent(jobId);
+    const eventsPayload = await getJson(API_JOB_PREFIX + encoded + SUFFIX_EVENTS + entry.eventsCursor);
+    const timelinePayload = await getJson(API_JOB_PREFIX + encoded + SUFFIX_TIMELINE);
+    if (eventsPayload === null || timelinePayload === null) {
+      return;
+    }
+    const fresh = eventsPayload.events;
+    const tools = new Map(entry.tools);
+    for (const lane of timelinePayload.timeline) {
+      const slot = await refreshAgentTools(entry, lane);
+      if (slot !== null) {
+        tools.set(lane.agent_id, slot);
+      }
+    }
+    const nextCursor = fresh.length > 0 ? fresh[fresh.length - 1].id : entry.eventsCursor;
+    const signature = JSON.stringify(timelinePayload.timeline) + JSON.stringify(job)
+      + Array.from(tools.values()).map((slot) => slot.calls.length + ":" + slot.cursor).join(",");
+    const next = {
+      status: job.status, events: entry.events.concat(fresh), eventsCursor: entry.eventsCursor,
+      timeline: timelinePayload.timeline, tools, costs: entry.costs, signature: entry.signature
+    };
+    const changed = fresh.length > 0 || signature !== entry.signature;
+    if (changed && !paintRun(jobId, next)) {
+      return;
+    }
+    next.eventsCursor = nextCursor;
+    next.signature = signature;
+    state.cache.set(jobId, next);
+    paintCards(state.jobs);
+  } finally {
+    state.loading.delete(jobId);
   }
 }
 
-/** Runs one poll round and schedules the next one while the tab is visible. */
+/** Asks for the runs that are running or never loaded, one after the other; closed runs already cached are not asked for again. */
+async function refreshRuns() {
+  const pending = state.jobs.filter((job) => needsRefresh(job));
+  for (const job of pending) {
+    await refreshRun(job);
+  }
+}
+
+/** Fetches the cost by agent of the selected run (once when it is closed) and redraws its detail. */
+async function refreshCosts() {
+  const job = state.jobSummary;
+  const entry = state.cache.get(state.jobId);
+  if (!job || entry === undefined || (entry.costs !== null && job.status !== STATUS_RUNNING && entry.status !== STATUS_RUNNING)) {
+    return;
+  }
+  const payload = await getJson(API_JOB_PREFIX + encodeURIComponent(job.job_id) + SUFFIX_STATS);
+  if (payload === null || job.job_id !== state.jobId || !payload.stats || !payload.stats.costs) {
+    return;
+  }
+  entry.costs = payload.stats.costs.agents;
+  paintRun(job.job_id, entry);
+}
+
+/** Runs one poll round and schedules the next one unless the page is hidden. */
 async function pollTraces() {
   const offlineText = () => state.endSeen
     ? fill(TEXT_STATUS_ENDED, { command: rescuedCopyCommand(state.jobSummary) })
@@ -805,9 +1211,9 @@ async function pollTraces() {
   state.polling = true;
   try {
     const reachable = await refreshJobs();
-    if (reachable && state.jobId !== null) {
-      await refreshJob();
-      await refreshTools();
+    if (reachable) {
+      await refreshRuns();
+      await refreshCosts();
     }
     tracesElements.status.textContent = reachable
       ? fill(TEXT_STATUS_ONLINE, { time: new Date().toLocaleTimeString("es") })
@@ -816,93 +1222,77 @@ async function pollTraces() {
     tracesElements.status.textContent = offlineText();
   } finally {
     state.polling = false;
-    state.pollTimer = state.active ? setTimeout(pollTraces, POLL_INTERVAL_MS) : null;
+    state.pollTimer = document.hidden ? null : setTimeout(pollTraces, POLL_INTERVAL_MS);
   }
 }
 
-/** Starts polling when the tab becomes visible and stops it when it is hidden. */
-function setActive(active) {
-  state.active = active;
-  if (active && !state.polling) {
+/** Starts the poll loop unless it is already running or the page is hidden. */
+function startPolling() {
+  if (state.polling || document.hidden) {
+    return;
+  }
+  clearTimeout(state.pollTimer);
+  pollTraces();
+}
+
+/** Stops the loop while the page is hidden and restarts it as soon as it is visible again. */
+function onVisibilityChange() {
+  if (document.hidden) {
     clearTimeout(state.pollTimer);
-    pollTraces();
+    state.pollTimer = null;
+    return;
   }
+  startPolling();
 }
 
-/** Selects a job: resets the cursors and the open agent and asks for its data right away. */
-function selectJob(job) {
+/** Selects a run (and optionally one of its phases): writes the hash and asks for its data right away. */
+function selectJob(job, phaseId) {
   state.jobId = job.job_id;
   state.jobSummary = job;
   state.endSeen = false;
   state.runningSeen = job.status === STATUS_RUNNING;
   paintRunEnd(job);
-  state.events = [];
-  state.eventsCursor = 0;
-  state.timelineSignature = null;
-  state.agent = null;
-  state.tools = [];
-  state.toolsCursor = 0;
-  state.toolsSignature = null;
+  state.phaseId = phaseId || null;
+  state.agentId = null;
   state.openTools = new Set();
-  tracesElements.tools.replaceChildren();
-  paintJobs(state.jobs);
-  refreshJob().catch(() => {
+  writeHash();
+  paintCards(state.jobs);
+  paintSelection();
+  const loading = state.cache.has(job.job_id) ? refreshCosts() : refreshRun(job).then(refreshCosts);
+  loading.catch(() => {
     tracesElements.status.textContent = TEXT_STATUS_RETRYING;
   });
 }
 
-/** Selects an agent lane: resets its tool cursor and asks for its tools right away. */
+/** Selects a phase block of the chosen run and shows its detail. */
+function selectPhase(phaseId) {
+  state.phaseId = phaseId;
+  state.agentId = null;
+  writeHash();
+  paintSelection();
+}
+
+/** Selects an agent lane and shows its tools. */
 function selectAgent(lane) {
-  state.agent = lane;
-  state.tools = [];
-  state.toolsCursor = 0;
-  state.toolsSignature = null;
+  state.agentId = lane.agent_id;
+  state.phaseId = null;
   state.openTools = new Set();
-  if (lane.lane_kind === LANE_CODE) {
-    paintCodeEvents();
-    return;
-  }
-  paintTools();
-  refreshTools().catch(() => {
-    tracesElements.status.textContent = TEXT_STATUS_RETRYING;
-  });
+  writeHash();
+  paintSelection();
 }
 
-/** Shows the panel of the chosen tab, hides the others and updates the tab states. */
-function showTab(tab, tabs) {
-  tabs.forEach((other) => {
-    const selected = other === tab;
-    other.setAttribute(TAB_SELECTED_ATTRIBUTE, String(selected));
-    other.tabIndex = selected ? 0 : TAB_INDEX_OFF;
-    document.getElementById(other.getAttribute("aria-controls")).hidden = !selected;
-  });
-  setActive(tab.id === TAB_TRACES);
-  document.dispatchEvent(new CustomEvent(EVENT_TAB_SHOWN, { detail: tab.id }));
-}
-
-/** Wires the tab bar: click, and arrow keys to move between tabs. */
-function initTabs() {
-  const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => showTab(tab, tabs));
-    tab.addEventListener("keydown", (event) => {
-      const step = event.key === KEY_NEXT ? 1 : event.key === KEY_PREVIOUS ? -1 : 0;
-      if (step !== 0) {
-        const target = tabs[(index + step + tabs.length) % tabs.length];
-        target.focus();
-        showTab(target, tabs);
-      }
-    });
-  });
-  tracesElements.cascade.appendChild(el("p", "empty", TEXT_PICK_JOB));
-  const selected = tabs.find((tab) => tab.getAttribute(TAB_SELECTED_ATTRIBUTE) === ATTRIBUTE_TRUE);
-  setActive(selected !== undefined && selected.id === TAB_TRACES);
+/** Wires the page: notice button, visibility and hash listeners, and the poll loop. */
+function init() {
+  tracesElements.chart.appendChild(el("p", "empty", TEXT_PICK_JOB));
+  setupNotifyButton();
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("hashchange", () => applyHash());
+  startPolling();
 }
 
 window.harnessShared = {
   svg, getJson, formatDuration, formatCount, formatUsd, AGENT_TYPE_LABELS, JOB_STATUS_LABELS, TEXT_SHARED,
-  EVENT_TAB_SHOWN, API_JOBS, API_JOB_PREFIX, TEXT_NO_TRACES, TEXT_NO_JOBS, TEXT_SHARED_NOTE
+  API_JOBS, API_JOB_PREFIX, TEXT_NO_TRACES, TEXT_NO_JOBS, TEXT_SHARED_NOTE
 };
-initTabs();
-setupNotifyButton();
+init();
 })();
