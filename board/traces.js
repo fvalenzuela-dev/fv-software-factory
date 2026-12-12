@@ -79,6 +79,7 @@ const LOGO_GAP = 6;
 const TOOL_MARK_WIDTH = 2;
 const PHASE_CAPTION_MIN_WIDTH = 90;
 const MINI_WIDTH = 100;
+const SINGLE_JOB_COUNT = 1;
 const MINI_HEIGHT = 10;
 
 const KIND_LABELS = {
@@ -981,8 +982,9 @@ function buildMiniTimeline(timeline) {
   return chart;
 }
 
-/** Draws the run cards: request, mini timeline, state and chips; the selected card is marked pressed. */
+/** Draws the run cards (hidden when there is a single run, whose summary already says it all): request, mini timeline, state and chips; the selected card is marked pressed. */
 function paintCards(jobs) {
+  tracesElements.cards.hidden = jobs.length === SINGLE_JOB_COUNT;
   const signature = JSON.stringify(jobs) + String(state.jobId)
     + jobs.map((job) => (state.cache.has(job.job_id) ? state.cache.get(job.job_id).signature : "")).join("|");
   if (signature === state.cardsSignature) {
@@ -1101,6 +1103,9 @@ async function refreshJobs() {
   if (!state.hashApplied) {
     state.hashApplied = true;
     applyHash();
+  }
+  if (state.jobId === null && state.jobs.length === SINGLE_JOB_COUNT) {
+    selectJob(state.jobs[0]);
   }
   const current = payload.jobs.find((job) => job.job_id === state.jobId);
   state.jobSummary = current || state.jobSummary;
