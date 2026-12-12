@@ -15,7 +15,7 @@ import pytest
 import trace_server
 import traces_query
 import traces_store
-from traces_support import JOB, SESSION, add_agent, add_event, add_tool
+from traces_support import JOB, SESSION, add_agent, add_event, add_tool, at
 
 PORT = 8765
 POLL_INTERVAL = 0.01
@@ -98,6 +98,11 @@ def seed_traces(root):
     add_agent(conn, AGENT_ID, "implementer", 10, 50, tokens=(1, 2, 3, 4, 5, 1))
     add_tool(conn, "t1", AGENT_ID, JOB, "Bash", 11, 12, "ok")
     add_tool(conn, "t2", AGENT_ID, JOB, "Read", 13, 14, "error")
+    add_event(conn, "phase", 5, detail={"phase": "planning"})
+    add_event(
+        conn, "step", 6,
+        detail={"step": "combine", "started_at": at(6), "ended_at": at(9), "duration_s": 3.0, "result": "ok"},
+    )
     conn.close()
 
 
@@ -179,7 +184,7 @@ def test_api_events_returns_only_ids_after_the_cursor(seeded_server):
 
     assert status == OK
     assert [event["id"] for event in payload["events"]] == first_ids[2:]
-    assert len(first_ids) == 5
+    assert len(first_ids) == 7
 
 
 @pytest.mark.parametrize("after", ["abc", "-1", "", "1.5"])
@@ -370,7 +375,7 @@ def test_the_database_connection_is_read_only(project):
     try:
         with pytest.raises(sqlite3.OperationalError):
             conn.execute("DELETE FROM events")
-        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 5
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 7
     finally:
         conn.close()
 
@@ -810,3 +815,24 @@ def test_api_jobs_carries_the_run_id_and_pr_url_of_the_run_end_event_and_the_whi
     assert job["pr_url"] == "https://github.com/o/r/pull/7"
     assert get(server, "/traces.db")[0] == NOT_FOUND
     assert get(server, "/.harness/traces.db")[0] == NOT_FOUND
+
+
+def test_api_timeline_code_lane_carries_the_steps(seeded_server):
+    _, _, payload = get_json(seeded_server, "/api/jobs/%s/timeline" % JOB)
+
+    [lane] = [item for item in payload["timeline"] if item["lane_kind"] == "code"]
+    assert [(step["step"], step["duration_seconds"], step["result"]) for step in lane["steps"]] == [
+        ("combine", 3.0, "ok")
+    ]
+
+
+def test_api_job_stats_carries_the_time_split(seeded_server):
+    _, _, payload = get_json(seeded_server, "/api/jobs/%s/stats" % JOB)
+
+    assert payload["stats"]["time_split"] == {"python_seconds": 3.0, "agents_seconds": None}
+
+
+def test_there_is_no_steps_route(seeded_server):
+    status, _, _ = get(seeded_server, "/api/jobs/%s/steps" % JOB)
+
+    assert status == NOT_FOUND

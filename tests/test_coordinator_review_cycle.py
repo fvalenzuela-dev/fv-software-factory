@@ -1374,3 +1374,63 @@ def test_check_implementation_compares_with_the_base_report_it_is_given(tmp_path
     )
 
     assert check.outcome == gates.OUTCOME_FRICTION
+
+
+def step_names(cycle):
+    return [step["name"] for step in cycle.trace.steps]
+
+
+def test_a_full_cycle_with_test_reviewer_records_the_steps_in_order(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED, TEST_APPROVED], with_test_reviewer=True)
+
+    cycle.run()
+
+    assert step_names(cycle) == [
+        "suite_base", "untouched", "tdd", "paths", "size", "suite_head", "red_green",
+        "repo_untouched", "repo_untouched", "combine",
+    ]
+    assert {step["result"] for step in cycle.trace.steps} == {"ok"}
+
+
+def test_the_gate_steps_carry_stage_and_iteration(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED])
+
+    cycle.run()
+
+    gate_steps = [step for step in cycle.trace.steps if step["name"] in ("untouched", "tdd", "paths", "size")]
+    assert [(step["stage"], step["iteration"]) for step in gate_steps] == [(1, 1)] * 4
+
+
+def test_a_tdd_gate_return_leaves_its_step_failed_and_the_others_ok(tmp_path):
+    def first_pass(cycle):
+        cycle.git.commit_list = [commit("feat{}: 🟢 código".format(COMPLETE_SCOPE), "src/a.py")]
+
+    cycle = Cycle(tmp_path, ["Informe 1", "Informe 2", APPROVED], hooks=[first_pass, clean_and_fix])
+
+    cycle.run()
+
+    first = {step["name"]: step["result"] for step in cycle.trace.steps[:5]}
+    assert first == {
+        "suite_base": "ok", "untouched": "ok", "tdd": "failed", "paths": "ok", "size": "ok",
+    }
+    assert "tdd" in step_names(cycle)[1:]
+
+
+def test_a_combine_that_fails_leaves_the_combine_step_failed(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED])
+    cycle.board.errors["combine"] = board_error("combine")
+
+    cycle.run()
+
+    [combine] = [step for step in cycle.trace.steps if step["name"] == "combine"]
+    assert combine["result"] == "failed"
+
+
+def test_a_red_suite_in_head_leaves_the_suite_head_step_failed(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe 1", "Informe 2", APPROVED], hooks=[None, clean_and_fix])
+    cycle.measures.suites = [evidence.SuiteReport(evidence.STATUS_RED, "falla", None, None, ("t::a",))]
+
+    cycle.run()
+
+    [first] = [step for step in cycle.trace.steps if step["name"] == "suite_head"][:1]
+    assert first["result"] == "failed"

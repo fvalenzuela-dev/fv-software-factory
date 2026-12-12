@@ -1,7 +1,7 @@
 """What the coordinator decides and what it costs, recorded in ``.harness/traces.db``.
 
-``RunTrace`` writes five kinds of event (``phase``, ``gate``, ``agent_run``, ``run_totals`` and
-``board_error``) with the actor ``orchestrator``. It is visibility, not a control: a missing,
+``RunTrace`` writes six kinds of event (``phase``, ``gate``, ``step``, ``agent_run``,
+``run_totals`` and ``board_error``) with the actor ``orchestrator``. It is visibility, not a control: a missing,
 corrupt or busy database loses the event and never raises. The database is created when
 ``.harness/`` exists. Every ``detail`` goes through ``traces_redact.redact_detail`` (rule
 ``S-01``); the prompt and the ``structured_output`` of an agent are never stored, only its final
@@ -9,7 +9,9 @@ text, masked and trimmed, and its tokens go nested in ``usage`` because ``traces
 the value of any key that contains ``token``.
 """
 
-from typing import Any, Dict, Optional
+import contextlib
+import time
+from typing import Any, Callable, Dict, Iterator, Optional
 
 import agent_runner
 import board
@@ -22,7 +24,10 @@ KIND_PHASE = board.TRACE_KIND_PHASE
 KIND_GATE = board.TRACE_KIND_GATE
 KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
 KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
+KIND_STEP = board.TRACE_KIND_STEP
 KIND_BOARD_ERROR = "board_error"
+STEP_DETAIL_LIMIT = 300
+ERROR_DETAIL_TEMPLATE = "{kind}: {message}"
 
 USAGE_KEYS = {
     "input": "input_tokens",
@@ -50,17 +55,45 @@ def _finite_or_none(value: Any) -> Optional[float]:
     return spending.as_amount(value)
 
 
+class StepHandle:
+    """What the block of ``RunTrace.step`` uses to mark its outcome."""
+
+    def __init__(self) -> None:
+        self.result = board.STEP_RESULT_OK
+        self.detail: Optional[str] = None
+
+    def fail(self, detail: Optional[str] = None) -> None:
+        """Mark the step as failed, with an optional short detail."""
+        self.result = board.STEP_RESULT_FAILED
+        if detail is not None:
+            self.detail = detail
+
+    def note(self, detail: str) -> None:
+        """Attach a short detail without changing the result."""
+        self.detail = detail
+
+
 class RunTrace:
     """Event writer of one run.
 
     Args:
         root: Project root (the folder that holds ``.harness/``).
         job_id: Job the events belong to.
+        now: Wall clock returning an ISO 8601 UTC time with milliseconds (start and end of a step).
+        monotonic: Monotonic clock in seconds (duration of a step).
     """
 
-    def __init__(self, root: str, job_id: str) -> None:
+    def __init__(
+        self,
+        root: str,
+        job_id: str,
+        now: Callable[[], str] = traces_store.utc_now_iso,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._root = root
         self._job_id = job_id
+        self._now = now
+        self._monotonic = monotonic
         self._usage_total: Dict[str, float] = {key: 0 for key in USAGE_KEYS}
 
     def _record(
@@ -117,6 +150,65 @@ class RunTrace:
         if data is not None:
             detail["data"] = data
         self._record(KIND_GATE, detail, stage, iteration)
+
+    @contextlib.contextmanager
+    def step(
+        self,
+        name: str,
+        stage: Optional[int] = None,
+        iteration: Optional[int] = None,
+        record_errors: bool = True,
+    ) -> Iterator[StepHandle]:
+        """Measure a step of the coordinator and record it when the block ends.
+
+        The event ``step`` has ``step``, ``started_at``, ``ended_at``, ``duration_s``, ``result``
+        (``ok`` or ``failed``) and an optional short ``detail``. An exception of the block marks the
+        step as failed and is raised again; a failing database never breaks the block.
+
+        Args:
+            name: Step name.
+            stage: Stage number, if any.
+            iteration: Round number, if any.
+            record_errors: If false, a step whose block raises leaves no event.
+
+        Yields:
+            A handle to mark the step as failed or to add a detail.
+        """
+        handle = StepHandle()
+        started_at = self._now()
+        started = self._monotonic()
+        try:
+            yield handle
+        except BaseException as error:
+            handle.fail(ERROR_DETAIL_TEMPLATE.format(kind=type(error).__name__, message=error))
+            if record_errors:
+                self._record_step(name, handle, started_at, started, stage, iteration)
+            raise
+        self._record_step(name, handle, started_at, started, stage, iteration)
+
+    def _record_step(
+        self,
+        name: str,
+        handle: StepHandle,
+        started_at: str,
+        started: float,
+        stage: Optional[int],
+        iteration: Optional[int],
+    ) -> None:
+        """Store the ``step`` event; any failure of the clocks or the database is ignored."""
+        try:
+            detail: Dict[str, Any] = {
+                "step": name,
+                "started_at": started_at,
+                "ended_at": self._now(),
+                "duration_s": _finite_or_none(self._monotonic() - started),
+                "result": handle.result,
+            }
+            if handle.detail is not None:
+                detail["detail"] = traces_redact.redact_text(handle.detail, STEP_DETAIL_LIMIT)
+            self._record(KIND_STEP, detail, stage, iteration)
+        except Exception:
+            return
 
     def agent(
         self,

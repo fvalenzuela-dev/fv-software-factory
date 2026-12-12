@@ -1,9 +1,10 @@
 """Doubles shared by the launcher and review round tests: no ``claude``, Docker, network, git or ``board.py`` runs."""
 
+import contextlib
 import dataclasses
 import json
 import os
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import agent_runner
 import board
@@ -117,6 +118,21 @@ class FakeControl:
         self.finished += 1
 
 
+class FakeStep:
+    """Step handle of ``FakeTrace.step``: the result and detail the block gave it."""
+
+    def __init__(self) -> None:
+        self.result = "ok"
+        self.detail: Optional[str] = None
+
+    def fail(self, detail: Optional[str] = None) -> None:
+        self.result = "failed"
+        self.detail = detail
+
+    def note(self, detail: str) -> None:
+        self.detail = detail
+
+
 class FakeTrace:
     """``RunTrace`` double that records each agent event."""
 
@@ -126,6 +142,31 @@ class FakeTrace:
         self.gates: List[Dict[str, Any]] = []
         self.board_errors: List[board_client.BoardCallError] = []
         self.totals_calls: List[spending.RunMeter] = []
+        self.steps: List[Dict[str, Any]] = []
+
+    @contextlib.contextmanager
+    def step(
+        self,
+        name: str,
+        stage: Optional[int] = None,
+        iteration: Optional[int] = None,
+        record_errors: bool = True,
+    ) -> Iterator[FakeStep]:
+        handle = FakeStep()
+        try:
+            yield handle
+        except BaseException:
+            handle.result = "failed"
+            if record_errors:
+                self._add_step(name, stage, iteration, handle)
+            raise
+        self._add_step(name, stage, iteration, handle)
+
+    def _add_step(self, name: str, stage: Optional[int], iteration: Optional[int], handle: FakeStep) -> None:
+        self.steps.append(
+            {"name": name, "stage": stage, "iteration": iteration,
+             "result": handle.result, "detail": handle.detail}
+        )
 
     def totals(self, meter: spending.RunMeter) -> None:
         self.totals_calls.append(meter)

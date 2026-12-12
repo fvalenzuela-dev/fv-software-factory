@@ -44,7 +44,9 @@ KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
 KIND_RUN_END = board.TRACE_KIND_RUN_END
 KIND_PHASE = board.TRACE_KIND_PHASE
 KIND_GATE = board.TRACE_KIND_GATE
-CODE_KINDS = (KIND_PHASE, KIND_GATE)
+KIND_STEP = board.TRACE_KIND_STEP
+CODE_KINDS = (KIND_PHASE, KIND_GATE, KIND_STEP)
+STEP_RESULTS = (board.STEP_RESULT_OK, board.STEP_RESULT_FAILED)
 CODE_ACTOR = board.TRACE_ACTOR_ORCHESTRATOR
 USAGE_COLUMNS = (
     ("input", "input_tokens"),
@@ -471,8 +473,68 @@ def _agent_lane(
     return lane
 
 
+def _text_or_none(value: Any) -> Optional[str]:
+    """Return ``value`` if it is a text, else ``None``."""
+    return value if isinstance(value, str) else None
+
+
+def step_rows(events: Sequence[Row]) -> List[Row]:
+    """Return the coordinator ``step`` events as rows, reading each field with its type checked.
+
+    Args:
+        events: Events of the job.
+
+    Returns:
+        One row per ``step`` event of the coordinator, in order: ``step``, ``started_at``, ``ended_at``,
+        ``duration_seconds``, ``result``, ``detail``, ``stage`` and ``iteration``. A field with an
+        unexpected type or value is ``None``.
+    """
+    rows = []
+    for event in events:
+        if event["kind"] != KIND_STEP or event["actor"] != CODE_ACTOR:
+            continue
+        detail = event["detail"] if isinstance(event["detail"], dict) else {}
+        result = detail.get("result")
+        rows.append(
+            {
+                "step": _text_or_none(detail.get("step")),
+                "started_at": _text_or_none(detail.get("started_at")),
+                "ended_at": _text_or_none(detail.get("ended_at")),
+                "duration_seconds": _amount(detail.get("duration_s")),
+                "result": result if result in STEP_RESULTS else None,
+                "detail": _text_or_none(detail.get("detail")),
+                "stage": event["stage"],
+                "iteration": event["iteration"],
+            }
+        )
+    return rows
+
+
+def time_split(events: Sequence[Row]) -> Row:
+    """Return the seconds spent by the coordinator's code (``step``) and by the agents (``agent_run``).
+
+    Args:
+        events: Events of the job.
+
+    Returns:
+        ``python_seconds`` and ``agents_seconds``: the sum of the valid ``duration_s`` of each kind of
+        event, or ``None`` if there is none.
+    """
+    steps = [row["duration_seconds"] for row in step_rows(events) if row["duration_seconds"] is not None]
+    runs = [
+        _amount(event["detail"].get("duration_s"))
+        for event in events
+        if event["kind"] == KIND_AGENT_RUN and isinstance(event["detail"], dict)
+    ]
+    valid_runs = [value for value in runs if value is not None]
+    return {
+        "python_seconds": finite_sum(steps) if steps else None,
+        "agents_seconds": finite_sum(valid_runs) if valid_runs else None,
+    }
+
+
 def code_lane(job_id: str, events: Sequence[Row], now: str) -> Optional[Row]:
-    """Build the synthetic "code" lane: the Python coordinator's ``phase`` and ``gate`` events.
+    """Build the synthetic "code" lane: the Python coordinator's ``phase``, ``gate`` and ``step`` events.
 
     Args:
         job_id: Job id (part of the lane id).
@@ -497,6 +559,7 @@ def code_lane(job_id: str, events: Sequence[Row], now: str) -> Optional[Row]:
         "model": None,
         "tokens": None,
         "tool_uses": len(own),
+        "steps": step_rows(own),
     }
     lane.update(_span(own[0]["at"], own[-1]["at"] if closed else None, now))
     return lane
