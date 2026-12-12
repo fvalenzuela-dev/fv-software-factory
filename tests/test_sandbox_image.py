@@ -161,7 +161,12 @@ def test_plugin_manifest_is_valid_json_with_name_and_version():
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
 
 
-PINNED_PYTHON_PACKAGES = {"pytest": "8.4.2", "pytest-cov": "7.1.0", "diff-cover": "10.0.0"}
+PINNED_PYTHON_PACKAGES = {
+    "pytest": "8.4.2",
+    "pytest-cov": "7.1.0",
+    "diff-cover": "10.0.0",
+    "mutmut": "2.5.1",
+}
 PIP_PACKAGE_PATTERN = r"(?<![A-Za-z0-9_-]){name}(?![A-Za-z0-9_-])(\S*)"
 PIN_OPERATOR = "=="
 
@@ -182,3 +187,28 @@ def test_no_pip_install_names_a_python_tool_without_its_fixed_version(package: s
 
     for match in pattern.finditer(pip_installs()):
         assert match.group(1).lstrip('"').startswith(PIN_OPERATOR), match.group(0)
+
+
+MUTMUT_PACKAGE = "mutmut"
+MUTMUT_SUPPORTED_MAJOR = 2
+PINNED_VERSION_PATTERN = r"(?<![A-Za-z0-9_-]){name}==(\d+)\.\d+\.\d+"
+
+
+def pinned_major(package: str, text: str) -> List[int]:
+    """Return the major version of every fixed ``package==X.Y.Z`` found in ``text``."""
+    pattern = re.compile(PINNED_VERSION_PATTERN.format(name=re.escape(package)))
+    return [int(match.group(1)) for match in pattern.finditer(text)]
+
+
+def test_the_image_pins_mutmut_to_the_2_series():
+    majors = pinned_major(MUTMUT_PACKAGE, pip_installs())
+
+    assert majors, "mutmut is not pinned in any pip install"
+    assert set(majors) == {MUTMUT_SUPPORTED_MAJOR}
+
+
+def test_pinned_major_reads_the_major_version_of_a_pinned_package():
+    text = 'pip install "mutmut==3.3.1" "pytest==8.4.2"'
+
+    assert pinned_major(MUTMUT_PACKAGE, text) == [3]
+    assert pinned_major(MUTMUT_PACKAGE, "pip install pytest==8.4.2") == []
