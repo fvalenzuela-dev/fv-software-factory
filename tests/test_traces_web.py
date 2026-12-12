@@ -1381,6 +1381,9 @@ def test_the_summary_block_above_the_cascade_is_gone_and_the_header_keeps_the_li
     assert "run-summary" not in text
     assert "TEXT_JOB_TITLE" not in text
     assert "TEXT_TIME_SPLIT" not in text
+    assert "timeSplitOf" not in text
+    assert "PERCENT_SCALE" not in text
+    assert "PERCENT_DECIMALS" not in text
     assert "TEXT_JOB_META" in text
     assert "STATUS_RUNNING" in body and "TEXT_LIVE" in body
     assert "run-summary" not in (Path(__file__).resolve().parent.parent / "board" / "dashboard.html").read_text(encoding="utf-8")
