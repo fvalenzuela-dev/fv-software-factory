@@ -775,3 +775,65 @@ def test_orchestrator_and_code_lanes_carry_model_none(conn):
 
     assert {lane["lane_kind"] for lane in timeline} == {"orchestrator", "code"}
     assert [lane["model"] for lane in timeline] == [None, None]
+
+
+def context_lane(conn, agent_id="a-ctx"):
+    return lanes_by_id(traces_query.job_timeline(conn, JOB, now=at(1000)))[agent_id]
+
+
+def test_subagent_lane_carries_context_tokens_window_and_percent(conn):
+    add_agent(conn, "a-ctx", "implementer", 0, 10, tokens=(1, 2, 3, 4, 100000, 1), model="claude-sonnet-4-5")
+
+    lane = context_lane(conn)
+
+    assert lane["context_tokens"] == 100000
+    assert lane["context_window"] == 200000
+    assert lane["context_percent"] == 50.0
+
+
+def test_subagent_with_unknown_model_keeps_tokens_without_window(conn):
+    add_agent(conn, "a-ctx", "implementer", 0, 10, tokens=(1, 2, 3, 4, 1234, 1), model="modelo-raro")
+
+    lane = context_lane(conn)
+
+    assert lane["context_tokens"] == 1234
+    assert lane["context_window"] is None
+    assert lane["context_percent"] is None
+
+
+def test_agent_without_measured_context_has_the_three_keys_as_none(conn):
+    add_agent(conn, "a-ctx", "implementer", 0, 10)
+
+    lane = context_lane(conn)
+
+    assert (lane["context_tokens"], lane["context_window"], lane["context_percent"]) == (None, None, None)
+
+
+def test_main_agent_run_model_with_1m_mark_gives_the_long_window(conn):
+    add_main_agent(conn, "s-long")
+    agent_run(
+        conn, 400, "s-long", "fabrica:planner", stage=0,
+        detail={"agent": "fabrica:planner", "session_id": "s-long", "model": "claude-opus-4-1[1m]"},
+    )
+
+    lane = context_lane(conn, "main:s-long")
+
+    assert lane["context_tokens"] == 11
+    assert lane["context_window"] == 1000000
+
+
+def test_main_agent_falls_back_to_the_session_model(conn):
+    traces_store.upsert_session(conn, "s-fb", current_job_id=JOB, started_at=at(0), model="claude-opus-4-1")
+    traces_store.upsert_agent(
+        conn, traces_store.main_agent_id("s-fb"), session_id="s-fb",
+        agent_type=traces_store.ORCHESTRATOR_TYPE, started_at=at(0),
+    )
+    traces_store.set_agent_usage(
+        conn, traces_store.main_agent_id("s-fb"), input_tokens=1, output_tokens=1,
+        cache_read_tokens=1, cache_creation_tokens=1, context_tokens=50000, tool_uses=0,
+    )
+
+    lane = context_lane(conn, "main:s-fb")
+
+    assert lane["context_window"] == 200000
+    assert lane["context_percent"] == 25.0

@@ -250,7 +250,7 @@ def test_subagent_lifecycle_records_tokens_description_and_reassigns_tools(root,
     assert stored["output_tokens"] == 30
     assert stored["cache_read_tokens"] == 300
     assert stored["cache_creation_tokens"] == 3000
-    assert stored["context_tokens"] == 2222
+    assert stored["context_tokens"] == 2202
     assert stored["tool_uses"] == 2
     assert stored["description"] == "Stage 5"
     assert stored["parent_tool_use_id"] == "toolu_parent"
@@ -417,7 +417,7 @@ def test_stop_counts_only_new_main_transcript_tokens_each_time(root, tmp_path):
     assert after_new["output_tokens"] == 30
     assert after_new["cache_read_tokens"] == 300
     assert after_new["cache_creation_tokens"] == 3000
-    assert after_new["context_tokens"] == 2222
+    assert after_new["context_tokens"] == 2202
     assert after_new["tool_uses"] == 2
     assert session(root)["transcript_offset"] == transcript.stat().st_size
     assert len(events(root, "turn_end")) == 3
@@ -968,3 +968,21 @@ def test_session_end_does_not_close_the_calls_of_a_subagent(root, tmp_path):
     assert tool_call(root, "main-call")["status"] == "error"
     assert tool_call(root, "sub-call")["status"] == "running"
     assert [event["agent_id"] for event in events(root, EVENT_TOOL_DENIED)] == [MAIN_AGENT]
+
+
+def test_agent_row_keeps_only_figures_and_the_model_never_transcript_text(root, tmp_path):
+    leaked = "transcript-text-that-must-not-be-stored"
+    entry = assistant("m1", usage(1, 10, 100, 1000), sidechain=True)
+    entry["message"]["content"].append({"type": "text", "text": leaked})
+    transcript = append_transcript(tmp_path / "agent-a2.jsonl", [entry])
+    fire(root, EVENT_SUBAGENT_START, agent_id="a2", agent_type="implementer")
+
+    fire(
+        root, EVENT_SUBAGENT_STOP, agent_id="a2", agent_type="implementer",
+        agent_transcript_path=transcript,
+    )
+
+    stored = agent(root, "a2")
+    assert stored["context_tokens"] == 1 + 100 + 1000
+    assert stored["model"] == "claude-opus-5-5"
+    assert leaked not in repr(sorted(stored.items()))

@@ -102,7 +102,13 @@ def test_context_tokens_is_the_last_valid_turn_not_a_sum(tmp_path):
 
     summary = traces_tokens.read_usage(path)
 
-    assert summary.context_tokens == 2 + 20 + 200 + 2000
+    assert summary.context_tokens == 2 + 200 + 2000
+
+
+def test_context_tokens_does_not_count_a_large_output(tmp_path):
+    path = write_transcript(tmp_path / "t.jsonl", [assistant("m1", usage(1, 99999, 10, 100))])
+
+    assert traces_tokens.read_usage(path).context_tokens == 1 + 10 + 100
 
 
 def test_context_tokens_is_none_without_any_usage(tmp_path):
