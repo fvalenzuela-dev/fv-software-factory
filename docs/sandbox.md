@@ -273,7 +273,7 @@ Resumen (corrida de humo de la Fase 2, 2026-12-08): E13 y E14 pasaron (gasto rea
    **Valores por defecto propuestos para los topes** (propuesta, a confirmar con datos reales de la Fase 1; hoy `SandboxConfig` usa 600 s y 0,5 USD por llamada):
    - **Timeout por agente:** 600 s, sin cambios. La medición es de llamadas triviales (máximo 12 s) y no sirve para fijar el de una tarea real; se ajusta con datos de la Fase 1.
    - **Presupuesto por llamada:** 0,5 USD, sin cambios: unas diez veces el costo más alto medido (0,054 USD) y E8 confirmó que el tope corta.
-   - **Presupuesto total por tarea:** 5 USD (diez llamadas al tope), que Python debe contar sumando `total_cost_usd` de cada llamada; la CLI no tiene tope total ni `--max-turns`.
+   - **Presupuesto total por tarea:** 20 USD (cuarenta llamadas al tope; era 5 USD en la propuesta inicial), que Python debe contar sumando `total_cost_usd` de cada llamada; la CLI no tiene tope total ni `--max-turns`.
 
 ## Proyecto de juguete
 
