@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.17.0] - 2026-12-12
+
 ### Agregado
 - Visor en vivo (`notificacion-fin-corrida`, issue #23): al terminar una corrida que la página vio en curso, `board/traces.js` lanza una notificación del sistema («Corrida terminada», con resultado y rama; una por corrida) y el botón «Activar avisos» pide el permiso solo con su clic. Sin permiso o sin soporte el visor sigue igual; la API y la lista blanca no cambian (`S-01`). Pruebas en `tests/test_traces_web.py` y `tests/test_dashboard_html.py`.
 - Coordinador (`subir-version-al-abrir-pr`, issue #21): una corrida aceptada deja en su rama un commit `chore(<ámbito>): versión X.Y.Z` con la versión subida según SemVer (`fix` sube el PARCHE y `feature` el MENOR; el MAYOR nunca es automático) en `.claude-plugin/plugin.json`, `pyproject.toml` o `package.json` y `CHANGELOG.md` con `[Sin publicar]` pasado a `[X.Y.Z] - AAAA-MM-DD`, antes del commit del resumen. Si no se puede subir, la fábrica abre el PR igual y lo anota en «Problemas del cierre» del resumen. Módulo nuevo `coordinator/versioning.py`, `git_client.commit_files` y `render_summary(closing_problems=...)`. Pruebas en `tests/test_coordinator_versioning.py`, `tests/test_coordinator_closing.py`, `tests/test_coordinator_closing_process.py` y `tests/test_coordinator_git_client*.py`.
