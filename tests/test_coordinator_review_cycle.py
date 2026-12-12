@@ -652,7 +652,7 @@ def test_a_size_overrun_in_the_direct_path_ends_the_run(tmp_path):
     assert cycle.board.named("diff_check") == [{"base": BASE_SHA, "mode": board.MODE_DIRECT}]
 
 
-def test_a_size_overrun_in_the_complete_path_is_only_friction(tmp_path):
+def test_a_big_diff_in_the_complete_path_is_not_a_size_problem(tmp_path):
     cycle = Cycle(tmp_path, ["Informe", APPROVED])
     cycle.board.diff_result = {"files": 9, "lines": 900, "limits": {}, "exceeded": ["files"]}
 
@@ -662,7 +662,7 @@ def test_a_size_overrun_in_the_complete_path_is_only_friction(tmp_path):
     assert cycle.board.named("diff_check") == [{"base": BASE_SHA, "mode": board.MODE_STAGE}]
     size = [item for item in cycle.trace.gates if item["name"] == gates.GATE_SIZE][0]
     assert size["passed"] is True
-    assert size["reason"] == gates.SIZE_EXCEEDED_MESSAGE.format(names="files")
+    assert not size.get("reason")
 
 
 def test_friction_reasons_reach_the_correction_after_a_rejection(tmp_path):
@@ -670,12 +670,12 @@ def test_friction_reasons_reach_the_correction_after_a_rejection(tmp_path):
         tmp_path, ["Informe 1", REJECTED, "Informe 2", APPROVED],
         hooks=[None, None, set_commits(good_commits(COMPLETE_SCOPE, 2)), None],
     )
-    cycle.board.diff_result = {"files": 9, "lines": 900, "limits": {}, "exceeded": ["files"]}
+    cycle.git.changes = [CHANGE, git_client.ChangedPath("src/other.py", "100644", False)]
     cycle.board.combine_queue = [dict(RETURN), dict(APPROVE)]
 
     cycle.run()
 
-    assert gates.SIZE_EXCEEDED_MESSAGE.format(names="files") in cycle.prompt(2)
+    assert gates.PATHS_OUTSIDE_PLAN_MESSAGE.format(path="src/other.py") in cycle.prompt(2)
 
 
 def test_a_round_that_cannot_go_on_is_a_review_failure(tmp_path):
@@ -1013,12 +1013,12 @@ def test_check_implementation_takes_fail_over_return_and_stops_measuring(tmp_pat
 def test_check_implementation_takes_return_over_friction(tmp_path):
     cycle = Cycle(tmp_path, ["Informe"])
     cycle.git.dirty = ["src/a.py"]
-    cycle.board.diff_result = {"files": 9, "lines": 900, "limits": {}, "exceeded": ["files"]}
+    cycle.git.changes = [git_client.ChangedPath("src/other.py", "100644", False)]
 
     check = review_cycle.check_implementation(cycle.setup, cycle.tools, 0, snapshot(), 1)
 
     assert check.outcome == gates.OUTCOME_RETURN
-    assert [item.outcome for item in check.gates][-1] == gates.OUTCOME_FRICTION
+    assert gates.OUTCOME_FRICTION in [item.outcome for item in check.gates]
 
 
 def test_check_implementation_takes_friction_over_pass(tmp_path):
@@ -1086,12 +1086,12 @@ def test_the_texts_a_person_reads_have_their_literal_value(tmp_path):
 
 def test_check_implementation_takes_return_over_an_earlier_friction(tmp_path):
     cycle = Cycle(tmp_path / "a", ["Informe"])
-    cycle.board.diff_result = {"files": 9, "lines": 900, "limits": {}, "exceeded": ["files"]}
+    cycle.git.changes = [git_client.ChangedPath("src/other.py", "100644", False)]
     cycle.measures.suite = evidence.SuiteReport(evidence.STATUS_RED, None, None, None)
 
     check = review_cycle.check_implementation(cycle.setup, cycle.tools, 0, snapshot(), 1)
 
-    assert [item.outcome for item in check.gates][-2:] == [gates.OUTCOME_FRICTION, gates.OUTCOME_RETURN]
+    assert [item.outcome for item in check.gates][-3:] == [gates.OUTCOME_FRICTION, gates.OUTCOME_PASS, gates.OUTCOME_RETURN]
     assert check.outcome == gates.OUTCOME_RETURN
 
 

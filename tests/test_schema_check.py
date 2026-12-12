@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-import board
 import schema_check
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,10 +81,10 @@ def test_extra_property_is_rejected(schema, plan):
     assert errors_for(schema, plan) == ["stage.extra: propiedad no permitida"]
 
 
-def test_too_many_files_is_rejected(schema, plan):
+def test_nine_files_is_accepted(schema, plan):
     plan["stage"]["files"] = [{"path": f"f{n}.py", "change": "c"} for n in range(9)]
 
-    assert errors_for(schema, plan) == ["stage.files: debe tener como máximo 8 elementos"]
+    assert errors_for(schema, plan) == []
 
 
 def test_eight_files_is_accepted(schema, plan):
@@ -100,19 +99,22 @@ def test_no_files_is_rejected(schema, plan):
     assert errors_for(schema, plan) == ["stage.files: debe tener al menos 1 elementos"]
 
 
-def test_estimated_lines_above_maximum_is_rejected(schema, plan):
-    plan["stage"]["estimated_lines"] = 401
+def test_a_plan_with_many_files_and_many_estimated_lines_is_accepted(schema, plan):
+    plan["stage"]["files"] = [
+        {"path": "src/f%d.py" % index, "change": "Cambio %d." % index} for index in range(12)
+    ]
+    plan["stage"]["estimated_lines"] = 900
 
-    assert errors_for(schema, plan) == ["stage.estimated_lines: debe ser menor o igual que 400"]
+    assert errors_for(schema, plan) == []
 
 
 def test_estimated_lines_at_limits_is_accepted(schema, plan):
     results = []
-    for lines in (1, 400):
+    for lines in (1, 400, 5000):
         plan["stage"]["estimated_lines"] = lines
         results.append(errors_for(schema, plan))
 
-    assert results == [[], []]
+    assert results == [[], [], []]
 
 
 def test_estimated_lines_below_minimum_is_rejected(schema, plan):
@@ -786,10 +788,11 @@ def test_check_plan_checks_the_schema_only_once(monkeypatch, schema, plan):
     assert top_level_calls(calls) == 1
 
 
-def test_stage_files_limit_in_the_schema_matches_the_board_limit(schema):
-    schema_limit = schema["properties"]["stage"]["properties"]["files"]["maxItems"]
+def test_the_schema_sets_no_upper_bound_on_the_stage_size(schema):
+    stage_properties = schema["properties"]["stage"]["properties"]
 
-    assert schema_limit == board.MAX_STAGE_FILES
+    assert "maxItems" not in stage_properties["files"]
+    assert "maximum" not in stage_properties["estimated_lines"]
 
 
 def test_script_guard_runs_main_and_exits_with_its_code(monkeypatch):

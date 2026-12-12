@@ -361,14 +361,12 @@ def check_paths(changes: Sequence[git_client.ChangedPath], plan_files: Optional[
 
 
 def check_size(diff_result: Dict[str, Any], mode: str) -> GateResult:
-    """Check the ``exceeded`` list of ``diff-check``: friction in ``stage``, fail in ``direct``."""
+    """Check the ``exceeded`` list of ``diff-check``: only ``direct`` fails; ``stage`` has no size limit."""
     exceeded = list(diff_result["exceeded"])
-    if not exceeded:
+    if not exceeded or mode != board.MODE_DIRECT:
         return _decide(GATE_SIZE, SIZE_CHECKED, [], [], [], dict(diff_result))
     reason = SIZE_EXCEEDED_MESSAGE.format(names=LIST_SEPARATOR.join(exceeded))
-    if mode == board.MODE_DIRECT:
-        return _decide(GATE_SIZE, SIZE_CHECKED, [reason], [], [], dict(diff_result))
-    return _decide(GATE_SIZE, SIZE_CHECKED, [], [], [reason], dict(diff_result))
+    return _decide(GATE_SIZE, SIZE_CHECKED, [reason], [], [], dict(diff_result))
 
 
 @dataclass(frozen=True)

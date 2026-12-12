@@ -475,11 +475,11 @@ def test_size_passes_when_nothing_exceeded():
     assert result.reasons == ()
 
 
-def test_size_is_friction_in_stage_mode():
+def test_size_passes_in_stage_mode_even_with_exceeded_values():
     result = gates.check_size({"mode": "stage", "lines": 900, "exceeded": ["lines"]}, "stage")
 
-    assert result.outcome == gates.OUTCOME_FRICTION
-    assert "lines" in result.reasons[0]
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
 
 
 def test_size_fails_in_direct_mode():
@@ -490,9 +490,9 @@ def test_size_fails_in_direct_mode():
 
 
 def test_size_keeps_the_measured_figures():
-    measured = {"mode": "stage", "lines": 900, "files": 2, "exceeded": ["lines"]}
+    measured = {"mode": "direct", "change_lines": 900, "change_files": 2, "exceeded": ["change_lines"]}
 
-    result = gates.check_size(measured, "stage")
+    result = gates.check_size(measured, "direct")
 
     assert result.data == measured
 
@@ -693,9 +693,9 @@ def test_paths_a_forbidden_file_outside_the_plan_is_only_a_fail():
 
 
 def test_size_messages_are_exact():
-    result = gates.check_size({"exceeded": ["lines", "files"]}, "stage")
+    result = gates.check_size({"exceeded": ["change_lines", "change_files"]}, "direct")
 
-    assert result.reasons == ("Se superó el umbral de: lines, files.",)
+    assert result.reasons == ("Se superó el umbral de: change_lines, change_files.",)
     assert result.checked == "tamaño del cambio frente a los umbrales"
 
 

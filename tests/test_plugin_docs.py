@@ -158,7 +158,8 @@ PLANNER_REMOVED_PHRASES = ["CLAUDE_PLUGIN_ROOT", "validador no encontrado", "Rea
 PLANNER_REMOVED_HEADINGS = ["## Primer nivel", "## La etapa"]
 PLANNER_STYLE_HEADING = "# Estilo de escritura"
 PLANNER_HEADING_PREFIX = "# "
-PLANNER_SINGLE_MENTION_PHRASES = ["8 archivos", "400 líneas"]
+PLANNER_AND_SCHEMA_REMOVED_PHRASES = ["8 archivos", "400 líneas", "no cabe en una etapa", "varios objetivos"]
+PLAN_SCHEMA_FILE = "schemas/plan.schema.json"
 PLANNER_VALIDATION_COMMAND = (
     "python3 <ruta del validador> --schema <ruta del esquema> --file <ruta del plan>"
 )
@@ -348,11 +349,6 @@ def direct_threshold_phrases() -> List[str]:
     ]
 
 
-def stage_threshold_phrases() -> List[str]:
-    """Return the numeric phrases of the stage size limits that live in the planner and ``board.py``."""
-    return ["400 líneas", f"{board.MAX_STAGE_LINES} líneas", f"{board.MAX_STAGE_FILES} archivos"]
-
-
 def verdict_contract_section() -> str:
     """Return the text of the "Contrato de veredicto" section of AGENTS.md."""
     section = []
@@ -384,10 +380,8 @@ def test_docs_do_not_repeat_the_direct_path_thresholds(relative):
 
 
 @pytest.mark.parametrize("relative", DOC_FILES)
-def test_docs_do_not_repeat_the_stage_size_thresholds(relative):
-    text = read_repo_file(relative)
-
-    assert [phrase for phrase in stage_threshold_phrases() if phrase in text] == []
+def test_docs_do_not_mention_the_removed_stage_size_constants(relative):
+    assert "MAX_STAGE_" not in read_repo_file(relative)
 
 
 def test_renamed_skill_old_name_has_no_live_reference_and_no_folder():
@@ -623,9 +617,11 @@ def test_planner_writing_style_is_a_single_line():
     assert len(planner_style_lines()) == 1
 
 
-@pytest.mark.parametrize("phrase", PLANNER_SINGLE_MENTION_PHRASES)
-def test_planner_states_each_size_limit_once(phrase):
-    assert read_repo_file(PLANNER_FILE).count(phrase) == 1
+@pytest.mark.parametrize("relative", [PLANNER_FILE, PLAN_SCHEMA_FILE])
+def test_planner_and_schema_state_no_stage_size_limit(relative):
+    text = read_repo_file(relative)
+
+    assert [phrase for phrase in PLANNER_AND_SCHEMA_REMOVED_PHRASES if phrase in text] == []
 
 
 def test_planner_validates_with_the_paths_of_the_brief():
