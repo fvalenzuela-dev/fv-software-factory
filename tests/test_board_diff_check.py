@@ -9,6 +9,8 @@ import subprocess
 
 import pytest
 
+import board
+
 from board_support import run
 
 SUCCESS_EXIT_CODE = 0
@@ -17,7 +19,7 @@ MODE_DIRECT = "direct"
 MODE_STAGE = "stage"
 MODE_BATCH = "batch"
 DIRECT_LIMITS = {"change_files": 3, "change_lines": 100, "total_lines": 250}
-STAGE_LIMITS = {"files": 8, "lines": 600}
+STAGE_LIMITS = {}
 DIRECT_KEYS = {
     "mode", "change_files", "change_lines", "test_lines", "doc_lines", "total_lines", "limits", "exceeded",
 }
@@ -291,50 +293,22 @@ def test_stage_excludes_tests_from_files_and_lines_and_reports_test_lines(repo, 
     assert out["exceeded"] == []
 
 
-def test_stage_flags_lines_over_six_hundred(repo, capsys):
+def test_stage_has_no_thresholds_for_a_large_diff(repo, capsys):
     base = head(repo)
-    write_lines(repo, "a.py", 601)
+    for index in range(10):
+        write_lines(repo, "src/f%d.py" % index, 70)
+    write_lines(repo, "tests/test_f.py", 40)
     commit_all(repo)
 
     out = stage(repo, capsys, base)
 
-    assert out["lines"] == 601
-    assert out["exceeded"] == ["lines"]
-
-
-def test_stage_accepts_exactly_six_hundred_lines(repo, capsys):
-    base = head(repo)
-    write_lines(repo, "a.py", 600)
-    commit_all(repo)
-
-    out = stage(repo, capsys, base)
-
-    assert out["lines"] == 600
+    assert (out["files"], out["lines"], out["deleted_files"], out["test_lines"]) == (10, 700, 0, 40)
+    assert out["limits"] == {}
     assert out["exceeded"] == []
 
 
-def test_stage_flags_nine_change_files(repo, capsys):
-    base = head(repo)
-    for index in range(9):
-        write_lines(repo, "f%d.py" % index, 1)
-    commit_all(repo)
-
-    out = stage(repo, capsys, base)
-
-    assert out["files"] == 9
-    assert out["exceeded"] == ["files"]
-
-
-def test_stage_accepts_exactly_eight_change_files(repo, capsys):
-    base = head(repo)
-    for index in range(8):
-        write_lines(repo, "f%d.py" % index, 75)
-    commit_all(repo)
-
-    out = stage(repo, capsys, base)
-
-    assert (out["files"], out["lines"]) == (8, 600)
-    assert out["exceeded"] == []
+def test_the_board_has_no_stage_size_constants():
+    assert [name for name in dir(board) if name.startswith("MAX_STAGE_")] == []
 
 
 def test_stage_counts_documentation_in_files_and_lines(repo, capsys):
@@ -355,17 +329,6 @@ def test_stage_counts_a_binary_as_a_file_with_zero_lines(repo, capsys):
     out = stage(repo, capsys, base)
 
     assert (out["files"], out["lines"]) == (1, 0)
-
-
-def test_stage_flags_both_limits_in_a_fixed_order(repo, capsys):
-    base = head(repo)
-    for index in range(9):
-        write_lines(repo, "f%d.py" % index, 100)
-    commit_all(repo)
-
-    out = stage(repo, capsys, base)
-
-    assert out["exceeded"] == ["files", "lines"]
 
 
 def test_stage_with_base_equal_to_head_reports_zeros(repo, capsys):
