@@ -4,6 +4,11 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.15.1] - 2026-12-11
+
+### Corregido
+- Sandbox (`contenedor-init`): el contenedor arranca con `--init` (`docker_command.run_args`, constante `INIT_FLAG`) para que tini recoja los procesos zombi; antes `sleep infinity` era el PID 1 y no los recogía, y en la corrida `acotar-prompt-planner-20261211-215306` 508 zombis (491 de `git`) llenaron `--pids-limit 512` y ningún `docker exec` pudo arrancar. Pruebas en `tests/test_sandbox_docker_command.py` y `docs/sandbox.md` actualizado.
+
 ## [0.15.0] - 2026-12-11
 
 ### Agregado
