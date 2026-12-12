@@ -5,6 +5,7 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 ## [Sin publicar]
 
 ### Agregado
+- Visor en vivo (`notificacion-fin-corrida`, issue #23): al terminar una corrida que la página vio en curso, `board/traces.js` lanza una notificación del sistema («Corrida terminada», con resultado y rama; una por corrida) y el botón «Activar avisos» pide el permiso solo con su clic. Sin permiso o sin soporte el visor sigue igual; la API y la lista blanca no cambian (`S-01`). Pruebas en `tests/test_traces_web.py` y `tests/test_dashboard_html.py`.
 - Sandbox (`mutmut-en-sandbox`): la imagen `fabrica-sandbox` instala `uv==0.13.15` y, con él, `mutmut==2.5.1` en un entorno de Python 3.13 (`uv tool install --python 3.13`, porque `pony` no importa en 3.15), para que el `test-reviewer` mida la mutación (`T-11`) de las etapas críticas dentro del contenedor. Hay que reconstruir la imagen con `docker build -t fabrica-sandbox sandbox/`. Prueba en `tests/test_sandbox_image.py`.
 
 ## [0.16.0] - 2026-12-12

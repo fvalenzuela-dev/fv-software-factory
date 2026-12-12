@@ -119,6 +119,10 @@ const TABLERO_COMMAND = "/fabrica:tablero";
 const URL_PROTOCOL_HTTPS = "https:";
 const TEXT_STATUS_ENDED = "La corrida terminó y el visor se apagó. Para ver la copia rescatada use {command}.";
 const TEXT_END_SUMMARY = "La corrida terminó: {result}. Rama: {branch}.";
+const TEXT_NOTIFICATION_TITLE = "Corrida terminada";
+const TEXT_NOTIFICATION_DENIED = "Los avisos del navegador están bloqueados; habilítelos en la configuración del sitio.";
+const NOTIFICATION_GRANTED = "granted";
+const NOTIFICATION_DENIED = "denied";
 const TEXT_END_PULL_REQUEST = "Pull request";
 const TEXT_END_COMMAND = "Copia rescatada: {command}";
 const TEXT_RUN_ID_PLACEHOLDER = "<run_id>";
@@ -177,6 +181,8 @@ const state = {
   jobId: null,
   jobSummary: null,
   endSeen: false,
+  runningSeen: false,
+  notifiedJobs: new Set(),
   events: [],
   eventsCursor: 0,
   timelineSignature: null,
@@ -280,6 +286,43 @@ function paintRunEnd(summary) {
     box.appendChild(el("p", "")).appendChild(link);
   }
   box.appendChild(el("p", "", fill(TEXT_END_COMMAND, { command: rescuedCopyCommand(summary) })));
+}
+
+/** Raises a system notification when a job ended; one per job, only with support and granted permission. */
+function notifyRunEnd(summary) {
+  try {
+    if (!window.Notification || Notification.permission !== NOTIFICATION_GRANTED || state.notifiedJobs.has(summary.job_id)) {
+      return;
+    }
+    state.notifiedJobs.add(summary.job_id);
+    const notice = new Notification(TEXT_NOTIFICATION_TITLE, {
+      body: fill(TEXT_END_SUMMARY, {
+        result: label(END_RESULT_LABELS, summary.status),
+        branch: summary.branch || TEXT_NO_VALUE
+      }),
+      tag: summary.job_id
+    });
+    notice.onclick = () => window.focus();
+  } catch (unsupported) {
+    return;
+  }
+}
+
+/** Wires the "enable notices" button: hidden without support or with permission, asks permission only on click. */
+function setupNotifyButton() {
+  const button = document.getElementById("traces-notify");
+  const denied = document.getElementById("traces-notify-denied");
+  const repaint = () => {
+    const supported = Boolean(window.Notification);
+    const permission = supported ? Notification.permission : NOTIFICATION_GRANTED;
+    button.hidden = permission === NOTIFICATION_GRANTED || permission === NOTIFICATION_DENIED;
+    denied.hidden = permission !== NOTIFICATION_DENIED;
+  };
+  denied.textContent = TEXT_NOTIFICATION_DENIED;
+  button.addEventListener("click", () => {
+    Notification.requestPermission().then(repaint, repaint);
+  });
+  repaint();
 }
 
 /** Shows the "no trace database" notice when the API says there are no traces. */
@@ -632,6 +675,12 @@ async function refreshJobs() {
   }
   const current = payload.jobs.find((job) => job.job_id === state.jobId);
   state.jobSummary = current || state.jobSummary;
+  if (state.jobSummary && state.jobSummary.status === STATUS_RUNNING) {
+    state.runningSeen = true;
+  } else if (state.jobSummary && state.runningSeen) {
+    state.runningSeen = false;
+    notifyRunEnd(state.jobSummary);
+  }
   paintRunEnd(state.jobSummary);
   return true;
 }
@@ -735,6 +784,7 @@ function selectJob(job) {
   state.jobId = job.job_id;
   state.jobSummary = job;
   state.endSeen = false;
+  state.runningSeen = job.status === STATUS_RUNNING;
   paintRunEnd(job);
   state.events = [];
   state.eventsCursor = 0;
@@ -798,4 +848,5 @@ window.harnessShared = {
   EVENT_TAB_SHOWN, API_JOBS, API_JOB_PREFIX, TEXT_NO_TRACES, TEXT_NO_JOBS, TEXT_SHARED_NOTE
 };
 initTabs();
+setupNotifyButton();
 })();
