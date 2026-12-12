@@ -1370,3 +1370,11 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
     assert c["HEADER_NAME_Y"] < c["HEADER_MODEL_Y"] < c["HEADER_CONTEXT_Y"] < c["HEADER_BAR_Y"]
     assert c["HEADER_BAR_Y"] + c["CONTEXT_BAR_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
     assert c["CODE_ROW_HEIGHT"] == 44
+
+
+def test_cascade_header_does_not_use_the_shared_session_note():
+    body = function_body(read_traces(), "renderSummary")
+
+    assert "TEXT_JOB_META" in body
+    assert "TEXT_TIME_SPLIT" in body
+    assert "TEXT_SHARED_NOTE" not in body
