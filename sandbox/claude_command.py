@@ -39,6 +39,7 @@ SESSION_ID_WITH_RESUME_MESSAGE = "session_id cannot be used together with resume
 MISSING_SESSION_MESSAGE = "Claude output has no session_id"
 MODEL_USAGE_KEY = "modelUsage"
 NO_COST_RANK = -1.0
+MAX_CONTEXT_WINDOW = 10_000_000
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,8 @@ class ModelUsage:
         cache_read_tokens: Cache read tokens, or ``None`` if not a number.
         cache_write_tokens: Cache creation tokens, or ``None`` if not a number.
         cost_usd: Cost reported for this model, or ``None`` if not a number.
+        context_window: Context window reported for this model, or ``None`` if it is not a
+            positive integer up to ``MAX_CONTEXT_WINDOW``.
     """
 
     model: str
@@ -60,6 +63,7 @@ class ModelUsage:
     cache_read_tokens: Optional[float]
     cache_write_tokens: Optional[float]
     cost_usd: Optional[float]
+    context_window: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -99,8 +103,8 @@ class AgentResult:
     model_usage: Tuple[ModelUsage, ...] = ()
 
     @property
-    def model(self) -> Optional[str]:
-        """Return the main model: the one with the highest cost.
+    def _main_usage(self) -> Optional[ModelUsage]:
+        """Return the usage of the main model: the one with the highest cost.
 
         Ties go to the first model in alphabetical order; ``None`` if there is
         no model usage. A model without a readable cost ranks last.
@@ -109,7 +113,19 @@ class AgentResult:
         for item in self.model_usage:
             if main is None or _cost_rank(item) > _cost_rank(main):
                 main = item
+        return main
+
+    @property
+    def model(self) -> Optional[str]:
+        """Return the main model name (highest cost), or ``None``."""
+        main = self._main_usage
         return main.model if main is not None else None
+
+    @property
+    def context_window(self) -> Optional[int]:
+        """Return the context window of the main model, or ``None`` if not reported."""
+        main = self._main_usage
+        return main.context_window if main is not None else None
 
 
 def _cost_rank(usage: ModelUsage) -> float:
@@ -122,6 +138,13 @@ def _number_or_none(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return value
+
+
+def _window_or_none(value: Any) -> Optional[int]:
+    """Return ``value`` if it is a positive integer (not a ``bool``) up to the cap, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 < value <= MAX_CONTEXT_WINDOW else None
 
 
 def parse_model_usage(data: Dict[str, Any]) -> Tuple[ModelUsage, ...]:
@@ -155,6 +178,7 @@ def parse_model_usage(data: Dict[str, Any]) -> Tuple[ModelUsage, ...]:
                     entry.get("cacheCreationInputTokens")
                 ),
                 cost_usd=_number_or_none(entry.get("costUSD")),
+                context_window=_window_or_none(entry.get("contextWindow")),
             )
         )
     return tuple(sorted(usages, key=lambda usage: usage.model))

@@ -95,7 +95,7 @@ JOB_IDS_SQL = (
 )
 
 Row = Dict[str, Any]
-SessionAgent = Tuple[str, Optional[int], Optional[int], Optional[str]]
+SessionAgent = Tuple[str, Optional[int], Optional[int], Optional[str], Optional[int]]
 
 
 def query_rows(conn: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) -> List[Row]:
@@ -398,11 +398,11 @@ def consumed_tokens(tokens: Dict[str, Optional[int]]) -> int:
 
 
 def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
-    """Map each coordinator session to ``(agent, stage, iteration, model)`` from the launch events.
+    """Map each coordinator session to ``(agent, stage, iteration, model, window)`` from the launch events.
 
     ``agent_start`` (before the agent runs) and ``agent_run`` (when it ends) both count, so a
     running agent already has its row. The last event of a session wins (a resumed session has
-    several), but an ``agent_start`` without a model keeps the one an earlier event brought. An event whose
+    several), but an ``agent_start`` without a model or a window keeps the one an earlier event brought. An event whose
     ``detail.agent`` or ``detail.session_id`` is not a text is ignored; a ``detail.model`` that
     is not a text becomes ``None``.
 
@@ -410,7 +410,7 @@ def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
         events: Events of one job (``fetch_job_events``).
 
     Returns:
-        ``{session_id: (agent without plugin prefix, stage, iteration, model)}``.
+        ``{session_id: (agent without plugin prefix, stage, iteration, model, reported context window)}``.
     """
     sessions: Dict[str, SessionAgent] = {}
     for event in events:
@@ -420,15 +420,17 @@ def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
         session_id = _text(event["detail"].get("session_id"))
         if agent is not None and session_id is not None:
             model = _text(event["detail"].get("model"))
-            if event["kind"] == KIND_AGENT_START and model is None and session_id in sessions:
-                model = sessions[session_id][3]
-            sessions[session_id] = (bare_agent_type(agent), event["stage"], event["iteration"], model)
+            window = traces_context.valid_window(event["detail"].get("context_window"))
+            if event["kind"] == KIND_AGENT_START and session_id in sessions:
+                model = sessions[session_id][3] if model is None else model
+                window = sessions[session_id][4] if window is None else window
+            sessions[session_id] = (bare_agent_type(agent), event["stage"], event["iteration"], model, window)
     return sessions
 
 
-def _context_fields(context_tokens: Optional[int], *models: Optional[str]) -> Row:
-    """Return the ``context_*`` keys of a lane: occupation, window of the first known model and percent."""
-    window = traces_context.context_window(*models)
+def _context_fields(context_tokens: Optional[int], reported: Optional[int], *models: Optional[str]) -> Row:
+    """Return the ``context_*`` keys of a lane: occupation, window (reported or of the table) and percent."""
+    window = traces_context.resolve_window(reported, *models)
     return {
         "context_tokens": context_tokens,
         "context_window": window,
@@ -450,8 +452,9 @@ def _agent_lane(
     is_main = agent["agent_id"].startswith(traces_store.MAIN_AGENT_PREFIX)
     launched = (sessions or {}).get(agent["session_id"]) if is_main else None
     model: Optional[str] = None
+    reported_window: Optional[int] = None
     if launched is not None:
-        agent_type, stage, iteration, model = launched
+        agent_type, stage, iteration, model, reported_window = launched
         batch = None
         if stage is None:
             stage, iteration, batch = _attribution(agent_type, agent["started_at"], events)
@@ -475,7 +478,7 @@ def _agent_lane(
         "tokens": tokens,
         "tool_uses": agent["tool_uses"],
     }
-    lane.update(_context_fields(tokens["context"], model, agent.get("model"), agent.get("session_model")))
+    lane.update(_context_fields(tokens["context"], reported_window, model, agent.get("model"), agent.get("session_model")))
     lane.update(_span(agent["started_at"], ended_at, now))
     return lane
 

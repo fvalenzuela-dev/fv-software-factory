@@ -56,6 +56,11 @@ class AgentRun:
         return self._from_result("model")
 
     @property
+    def context_window(self) -> Optional[int]:
+        """Context window of the main model as Claude Code reported it, or ``None``."""
+        return self._from_result("context_window")
+
+    @property
     def total_cost_usd(self) -> Optional[float]:
         """Cost reported by Claude Code, or ``None``."""
         return self._from_result("total_cost_usd")
