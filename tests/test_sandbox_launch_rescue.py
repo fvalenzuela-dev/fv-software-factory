@@ -857,3 +857,17 @@ def test_rescatar_neither_waits_a_grace_nor_writes_the_end(project):
     assert not runner.has(is_run_end)
     assert launch.VIEWER_GRACE_S not in ticker.sleeps
     assert runner.has(is_stop) and runner.has(is_remove)
+
+
+def test_an_unexpected_error_while_leaving_the_end_is_a_masked_problem_and_the_container_is_still_closed(
+    tmp_path, project, capsys
+):
+    runner = LaunchRunner(crash_when=is_run_end)
+
+    code = launch_main(tmp_path, project, runner)
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "RuntimeError: boom [masked]" in out
+    assert CLAUDE_VALUE not in out
+    assert runner.find(is_traces_cp) < runner.find(is_stop) < runner.find(is_remove)
