@@ -952,3 +952,65 @@ def test_time_split_python_seconds_is_none_with_only_launcher_steps(conn):
     events = traces_query.fetch_job_events(conn, JOB)
 
     assert traces_query.time_split(events)["python_seconds"] is None
+
+
+def agent_start(conn, seconds, session_id, agent, stage=None, iteration=None, detail=None):
+    """An ``agent_start`` event: the coordinator launched the agent of the session."""
+    payload = {"agent": agent, "session_id": session_id} if detail is None else detail
+    add_event(
+        conn, "agent_start", seconds, session_id=session_id,
+        agent_id=traces_store.main_agent_id(session_id), stage=stage, iteration=iteration,
+        detail=payload,
+    )
+
+
+def test_session_agents_reads_an_agent_start_alone():
+    events = [
+        {"kind": "agent_start", "stage": 1, "iteration": 2,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S"}},
+    ]
+
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, None)}
+
+
+def test_session_agents_agent_run_after_agent_start_wins_with_its_model():
+    events = [
+        {"kind": "agent_start", "stage": 1, "iteration": 1,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S"}},
+        {"kind": "agent_run", "stage": 1, "iteration": 1,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "claude-x"}},
+    ]
+
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 1, "claude-x")}
+
+
+def test_session_agents_resume_start_takes_the_new_iteration_and_keeps_the_model():
+    events = [
+        {"kind": "agent_run", "stage": 1, "iteration": 1,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "claude-x"}},
+        {"kind": "agent_start", "stage": 1, "iteration": 2,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S"}},
+    ]
+
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, "claude-x")}
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [{"agent": 7, "session_id": "S"}, {"agent": "fabrica:planner", "session_id": 3}, {"session_id": "S"}],
+)
+def test_session_agents_ignores_an_agent_start_with_unusable_texts(detail):
+    events = [{"kind": "agent_start", "stage": None, "iteration": None, "detail": detail}]
+
+    assert traces_query.session_agents(events) == {}
+
+
+def test_running_agent_with_only_an_agent_start_is_an_agent_lane_not_the_orchestrator(conn):
+    add_main_agent(conn, "s-impl")
+    agent_start(conn, 400, "s-impl", "fabrica:implementer", stage=1, iteration=1)
+
+    timeline = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert [(lane["lane_kind"], lane["agent_type"]) for lane in timeline] == [("agent", "implementer")]
+    assert timeline[0]["agent_id"] == "main:s-impl"
+    assert (timeline[0]["stage"], timeline[0]["iteration"]) == (1, 1)

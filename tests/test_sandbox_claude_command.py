@@ -402,3 +402,28 @@ def test_the_plugin_name_is_fabrica():
 @pytest.mark.parametrize("role", ["reviewer", "test-reviewer"])
 def test_plugin_agent_prefixes_the_role_with_the_plugin_name(role: str):
     assert claude_command.plugin_agent(role) == f"fabrica:{role}"
+
+
+VALID_SESSION_ID = "123e4567-e89b-42d3-a456-426614174000"
+
+
+def test_session_id_is_added_and_resume_is_not():
+    args = build(session_id=VALID_SESSION_ID)
+
+    assert value_after(args, "--session-id") == VALID_SESSION_ID
+    assert "--resume" not in args
+
+
+def test_without_session_id_the_flag_is_absent():
+    assert "--session-id" not in build()
+
+
+@pytest.mark.parametrize("session_id", ["abc", "-x", "", VALID_SESSION_ID.upper()])
+def test_invalid_session_id_raises(session_id):
+    with pytest.raises(ValueError, match="session_id"):
+        build(session_id=session_id)
+
+
+def test_session_id_together_with_resume_raises():
+    with pytest.raises(ValueError, match="session_id"):
+        build(session_id=VALID_SESSION_ID, resume="abc")
