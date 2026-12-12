@@ -196,6 +196,7 @@ MUTMUT_PYTHON = "3.13"
 UV_TOOL_INSTALL = "uv tool install"
 UV_PYTHON_OPTION = f"--python {MUTMUT_PYTHON}"
 UV_TOOL_ENVIRONMENT = ("UV_TOOL_BIN_DIR=/usr/local/bin", "UV_TOOL_DIR=/opt/uv-tools")
+UV_MANAGED_PYTHON = ("UV_PYTHON_PREFERENCE=only-managed", "UV_PYTHON_INSTALL_DIR=/opt/uv-python")
 PINNED_VERSION_PATTERN = r"(?<![A-Za-z0-9_-]){name}==(\d+)\.\d+\.\d+"
 
 
@@ -228,6 +229,13 @@ def test_the_uv_tool_install_uses_shared_readable_folders():
     installs = uv_tool_installs()
 
     for assignment in UV_TOOL_ENVIRONMENT:
+        assert assignment in installs
+
+
+def test_the_uv_tool_install_always_uses_a_python_managed_by_uv():
+    installs = uv_tool_installs()
+
+    for assignment in UV_MANAGED_PYTHON:
         assert assignment in installs
 
 
