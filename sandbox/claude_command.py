@@ -10,6 +10,7 @@ cannot be read as a subcommand or option and never shows up in ``ps``.
 """
 
 import json
+import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -33,6 +34,8 @@ EMPTY_VALUE_MESSAGE = "{field} must not be empty"
 BARE_MESSAGE = "the --bare flag is not allowed in {field}: it skips the hooks"
 OPTION_LIKE_MESSAGE = "{field} must not start with '-'"
 NOT_JSON_MESSAGE = "Claude output is not a JSON object"
+INVALID_SESSION_ID_MESSAGE = "session_id must be a UUID in its canonical lowercase form"
+SESSION_ID_WITH_RESUME_MESSAGE = "session_id cannot be used together with resume"
 MISSING_SESSION_MESSAGE = "Claude output has no session_id"
 MODEL_USAGE_KEY = "modelUsage"
 NO_COST_RANK = -1.0
@@ -195,6 +198,22 @@ def host_timeout(timeout_s: float) -> float:
     return timeout_s + KILL_AFTER_S + HOST_MARGIN_S
 
 
+def _check_session_id(session_id: str, resume: Optional[str]) -> None:
+    """Validate ``session_id``: a canonical UUID and not together with ``resume``.
+
+    Raises:
+        ValueError: If it is not a canonical UUID or ``resume`` is also given.
+    """
+    if resume is not None:
+        raise ValueError(SESSION_ID_WITH_RESUME_MESSAGE)
+    try:
+        canonical = str(uuid.UUID(session_id))
+    except ValueError:
+        raise ValueError(INVALID_SESSION_ID_MESSAGE) from None
+    if canonical != session_id:
+        raise ValueError(INVALID_SESSION_ID_MESSAGE)
+
+
 def plugin_agent(name: str) -> str:
     """Return the name that ``--agent`` takes for an agent of the plugin.
 
@@ -216,6 +235,7 @@ def claude_args(
     timeout_s: float,
     json_schema: Optional[Dict[str, Any]] = None,
     resume: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> List[str]:
     """Build the ``timeout ... claude -p`` command to run inside the container.
 
@@ -228,19 +248,24 @@ def claude_args(
         timeout_s: Inner timeout enforced by ``timeout``.
         json_schema: Optional JSON schema for a structured output.
         resume: Optional session id to resume.
+        session_id: Optional UUID for a new session (``--session-id``), so the caller
+            knows the session before the agent ends; excludes ``resume``.
 
     Returns:
         The argument list, starting with ``timeout``.
 
     Raises:
         ValueError: If a text argument is blank, starts with ``-`` or contains
-            ``--bare``, or if the budget or the timeout is not a finite
-            number greater than 0.
+            ``--bare``, if the budget or the timeout is not a finite
+            number greater than 0, or if ``session_id`` is not a canonical UUID
+            or comes together with ``resume``.
     """
     _check_text("agent", agent)
     _check_text("plugin_dir", plugin_dir)
     if resume is not None:
         _check_text("resume", resume)
+    if session_id is not None:
+        _check_session_id(session_id, resume)
     check_positive_number(budget_usd, INVALID_BUDGET_MESSAGE)
     check_positive_number(timeout_s, INVALID_TIMEOUT_MESSAGE)
     args = [
@@ -264,6 +289,8 @@ def claude_args(
         args += ["--json-schema", json.dumps(json_schema)]
     if resume is not None:
         args += ["--resume", resume]
+    if session_id is not None:
+        args += ["--session-id", session_id]
     return args
 
 

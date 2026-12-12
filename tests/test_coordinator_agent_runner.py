@@ -236,3 +236,14 @@ def test_run_agent_default_runner_is_run_process():
     signature_default = agent_runner.run_agent.__kwdefaults__["runner"]
 
     assert signature_default is process_runner.run_process
+
+
+def test_run_agent_session_id_reaches_the_command():
+    session_id = "123e4567-e89b-42d3-a456-426614174000"
+    runner = FakeRunner(outcome(json.dumps(GOOD_OUTPUT)))
+
+    launch(runner, session_id=session_id)
+
+    args = runner.calls[0]["args"]
+    assert args[args.index("--session-id") + 1] == session_id
+    assert "--resume" not in args

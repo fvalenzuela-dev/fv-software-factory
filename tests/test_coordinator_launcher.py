@@ -1,6 +1,7 @@
 """Unit tests for ``coordinator/launcher.py``: fake runner, clock, control and trace."""
 
 import dataclasses
+import uuid
 from pathlib import Path
 
 import pytest
@@ -33,12 +34,16 @@ AGENT_TIMEOUT = 600
 TOTAL_TIMEOUT = 3600
 NAME = "reviewer"
 FULL_NAME = "fabrica:reviewer"
+NEW_SESSION_ID = "123e4567-e89b-42d3-a456-426614174000"
 
 
 class Setup:
     """Real meter and log around the fake runner, control and trace."""
 
-    def __init__(self, outcome, budget=BUDGET, total=TOTAL_TIMEOUT, elapsed_s=0.0, before=None, error=None, stopped=False):
+    def __init__(
+        self, outcome, budget=BUDGET, total=TOTAL_TIMEOUT, elapsed_s=0.0, before=None, error=None,
+        stopped=False, new_session_id=None,
+    ):
         self.clock = FakeClock()
         limits = request.Limits(budget_usd=budget, agent_timeout_s=AGENT_TIMEOUT, total_timeout_s=total)
         self.meter = spending.RunMeter(limits, pricing.load_price_table(str(PRICES)), clock=self.clock)
@@ -46,9 +51,10 @@ class Setup:
         self.trace = FakeTrace()
         self.log = run_log.RunLog()
         self.runner = FakeRunner(outcome, self.clock, elapsed_s, before, error)
+        extra = {} if new_session_id is None else {"new_session_id": new_session_id}
         self.launcher = launcher.Launcher(
             self.meter, self.control, self.trace, self.log, PLUGIN_DIR, CWD,
-            runner=self.runner, clock=self.clock,
+            runner=self.runner, clock=self.clock, **extra,
         )
 
 
@@ -61,12 +67,14 @@ def test_agent_id_prefixes_the_plugin_name():
 
 
 def test_launch_happy_path_runs_claude_with_the_allowance_and_registers_everything():
-    setup = ok_setup(elapsed_s=12.5)
+    setup = Setup(process_outcome(claude_output()), elapsed_s=12.5, new_session_id=lambda: NEW_SESSION_ID)
     setup.clock.now = 100.0
 
     result = setup.launcher.launch(NAME, PROMPT, stage=1, iteration=2)
 
-    expected_args = claude_command.claude_args(FULL_NAME, PLUGIN_DIR, BUDGET, AGENT_TIMEOUT, None, None)
+    expected_args = claude_command.claude_args(
+        FULL_NAME, PLUGIN_DIR, BUDGET, AGENT_TIMEOUT, None, None, NEW_SESSION_ID
+    )
     call = setup.runner.calls[0]
     assert call["args"] == expected_args
     assert call["stdin"] == PROMPT
@@ -317,3 +325,61 @@ def test_the_launcher_has_no_prefix_format_of_its_own():
 
 def test_agent_id_delegates_to_the_single_prefix_of_the_plugin():
     assert launcher.agent_id(NAME) == claude_command.plugin_agent(NAME)
+
+
+
+def test_new_session_records_agent_start_before_the_runner_and_passes_session_id():
+    seen = []
+    setup = Setup(
+        process_outcome(claude_output()), new_session_id=lambda: NEW_SESSION_ID,
+        before=lambda: seen.append(list(setup.trace.starts)),
+    )
+
+    setup.launcher.launch(NAME, PROMPT, stage=1, iteration=2)
+
+    expected = {"agent": FULL_NAME, "session_id": NEW_SESSION_ID, "stage": 1, "iteration": 2}
+    assert seen == [[expected]]
+    args = setup.runner.calls[0]["args"]
+    assert args[args.index("--session-id") + 1] == NEW_SESSION_ID
+    assert "--resume" not in args
+
+
+def test_resume_records_agent_start_with_the_resumed_id_and_no_session_id():
+    setup = Setup(process_outcome(claude_output()), new_session_id=lambda: NEW_SESSION_ID)
+
+    setup.launcher.launch(NAME, PROMPT, resume=SESSION_ID, stage=1, iteration=3)
+
+    assert setup.trace.starts == [
+        {"agent": FULL_NAME, "session_id": SESSION_ID, "stage": 1, "iteration": 3}
+    ]
+    args = setup.runner.calls[0]["args"]
+    assert "--session-id" not in args
+    assert args[args.index("--resume") + 1] == SESSION_ID
+
+
+def test_default_session_id_is_a_fresh_uuid_each_launch():
+    setup = ok_setup()
+
+    setup.launcher.launch(NAME, PROMPT)
+    setup.launcher.launch(NAME, PROMPT)
+
+    first, second = (start["session_id"] for start in setup.trace.starts)
+    assert first != second
+    assert str(uuid.UUID(first)) == first
+
+
+def test_stopped_launch_leaves_no_agent_start():
+    setup = ok_setup(stopped=True)
+
+    setup.launcher.launch(NAME, PROMPT)
+
+    assert setup.trace.starts == []
+    assert setup.runner.calls == []
+
+
+def test_launch_without_allowance_leaves_no_agent_start():
+    setup = ok_setup(budget=0.001)
+
+    setup.launcher.launch(NAME, PROMPT)
+
+    assert setup.trace.starts == []

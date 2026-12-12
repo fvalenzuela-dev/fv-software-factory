@@ -143,6 +143,7 @@ class FakeTrace:
         self.board_errors: List[board_client.BoardCallError] = []
         self.totals_calls: List[spending.RunMeter] = []
         self.steps: List[Dict[str, Any]] = []
+        self.starts: List[Dict[str, Any]] = []
 
     @contextlib.contextmanager
     def step(
@@ -166,6 +167,13 @@ class FakeTrace:
         self.steps.append(
             {"name": name, "stage": stage, "iteration": iteration,
              "result": handle.result, "detail": handle.detail}
+        )
+
+    def agent_start(
+        self, agent: str, session_id: str, stage: Optional[int] = None, iteration: Optional[int] = None
+    ) -> None:
+        self.starts.append(
+            {"agent": agent, "session_id": session_id, "stage": stage, "iteration": iteration}
         )
 
     def totals(self, meter: spending.RunMeter) -> None:
