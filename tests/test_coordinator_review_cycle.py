@@ -451,7 +451,7 @@ def test_a_gate_return_does_not_open_a_round_and_brings_only_the_gate_reasons(tm
 
     assert outcome.result == board.RESULT_APPROVED
     assert (outcome.returns, outcome.review_rounds) == (1, 1)
-    assert seen == [(0, 0)]
+    assert seen == [(0, 1)]
     fix = cycle.prompt(1)
     assert briefs.LABEL_GATE_REASONS in fix
     assert "no tiene un rojo anterior en su ronda" in fix
@@ -480,7 +480,7 @@ def test_files_left_uncommitted_send_the_work_back(tmp_path):
     assert outcome.result == board.RESULT_APPROVED
     assert outcome.returns == 1
     assert "Quedaron cambios versionados sin commitear" in cycle.prompt(1)
-    assert cycle.measures.suite_calls[0][1] == HEAD_SHA
+    assert cycle.measures.suite_calls[1][1] == HEAD_SHA
 
 
 def test_a_red_suite_sends_the_work_back_before_the_reviewers(tmp_path):
@@ -492,7 +492,7 @@ def test_a_red_suite_sends_the_work_back_before_the_reviewers(tmp_path):
     assert outcome.result == board.RESULT_APPROVED
     assert outcome.returns == 1
     assert "La suite falla en HEAD." in cycle.prompt(1)
-    assert len(cycle.measures.suite_calls) == 2
+    assert len(cycle.measures.suite_calls) == 3
     assert [call["iteration"] for call in cycle.board.named("review_start")] == [1]
     assert cycle.trace.gates[4]["name"] == gates.GATE_SUITE
     assert cycle.trace.gates[4]["passed"] is False
@@ -1198,7 +1198,7 @@ def test_a_failure_that_was_already_in_the_base_does_not_send_the_work_back(tmp_
 
 
 def test_a_new_failure_sends_the_work_back_and_names_only_the_new_one(tmp_path):
-    cycle = Cycle(tmp_path, ["Informe 1", "Informe 2", APPROVED])
+    cycle = gate_return_cycle(tmp_path, lambda c: None)
     cycle.measures.reference = red_suite("tests.t::test_a")
     cycle.measures.suites = [red_suite("tests.t::test_a", "tests.t::test_b"), red_suite("tests.t::test_a")]
 
@@ -1252,7 +1252,7 @@ def test_a_base_without_failures_to_report_leaves_the_previous_failures_empty(tm
 
 
 def test_a_red_base_without_a_list_keeps_the_old_red_suite_behavior(tmp_path):
-    cycle = Cycle(tmp_path, ["Informe 1", "Informe 2", APPROVED])
+    cycle = gate_return_cycle(tmp_path, lambda c: None)
     cycle.measures.reference = evidence.SuiteReport(evidence.STATUS_RED, None, None, None)
     cycle.measures.suites = [red_suite("tests.t::test_a"), cycle.measures.suite]
 
