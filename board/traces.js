@@ -1106,7 +1106,6 @@ function renderSummary(summary, entry) {
       agents: formatDuration(split.agents), agentsPercent: split.agentsPercent
     })));
   }
-  tracesElements.summary.appendChild(el("p", "meta", fill(TEXT_SHARED_NOTE, { shared: TEXT_SHARED })));
 }
 
 /** Builds the readable actor of an event ("revisor: reviewer", "orquestador"...). */
