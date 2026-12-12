@@ -71,6 +71,16 @@ def test_run_args_sets_resource_limits_with_equal_swap(dirs):
     assert values_after(args, "--pids-limit") == [str(docker_command.PIDS_LIMIT)]
 
 
+def test_run_args_uses_init_to_reap_zombies(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.run_args(config)
+
+    assert args.count("--init") == 1
+    assert args.index("--init") < len(args) - 1
+    assert args[-1] == config.image
+
+
 def test_run_args_drops_all_capabilities_and_adds_only_network_ones(dirs):
     args = docker_command.run_args(make_config(dirs))
 

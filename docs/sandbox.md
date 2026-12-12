@@ -22,7 +22,7 @@ Todos los topes son parámetros de `SandboxConfig` con validación; los valores 
 | Timeout por agente | 600 s | mayor que 0 |
 | Presupuesto por llamada | 0,50 USD | mayor que 0 |
 | Puerto del visor | sin visor | 1024 a 65535; se publica solo en `127.0.0.1` del host, con el mismo puerto dentro y fuera |
-| Procesos | 512 (`--pids-limit`) | constante |
+| Procesos | 512 (`--pids-limit`), con `--init` | constante |
 
 ### Montajes y capacidades
 
@@ -64,7 +64,7 @@ La imagen `fabrica-sandbox` se construye desde `sandbox/Dockerfile` con el conte
 - **Base:** `python:3.15-slim` (etiqueta fija, nunca `latest`). No se pudo comprobar que la etiqueta exista porque Docker no estaba corriendo al escribir la imagen; si falla el `docker build` por eso, se usa la última versión estable de Python con etiqueta fija y se anota aquí.
 - **Paquetes:** `git`, `sqlite3`, `iptables` y `coreutils` (`timeout`) de Debian; `nodejs` y `npm` para instalar Claude Code; `gh` desde el repositorio apt oficial de GitHub; `pytest==8.4.2`, `pytest-cov==7.1.0` y `diff-cover==10.0.0` (versiones fijas, las del `.venv` de este repo), que usa `coordinator/evidence.py` para medir suite y cobertura en un proyecto Python como el juguete. **No se instala `sudo`** ni se agregan binarios con capacidades de archivo, de modo que `NET_ADMIN` solo sirve para quien entra como root con `docker exec -u root` (el cortafuegos). Además, el `Dockerfile` quita los bits setuid y setgid de todos los archivos (`find / -xdev -perm /6000 -type f -exec chmod a-s {} +`) antes del `USER` final; esa garantía también depende de `--security-opt no-new-privileges` en `docker run`, que impide ganar privilegios aunque quedara algún binario con esos bits.
 - **Claude Code:** `npm install -g @anthropic-ai/claude-code@2.1.337`, versión fija.
-- **Usuario:** `factory` (uid 1000) es el `USER` final; `WORKDIR /workspace`. El proceso principal es `sleep infinity`: el lanzador ejecuta todo con `docker exec`.
+- **Usuario:** `factory` (uid 1000) es el `USER` final; `WORKDIR /workspace`. El proceso principal es `sleep infinity`, pero corre bajo el init de Docker (`docker run --init`, `tini` como PID 1): `sleep` no recoge procesos huérfanos y los zombis (por ejemplo los `git` de la suite) llenarían el tope de 512 procesos hasta impedir todo `docker exec`; el lanzador ejecuta todo con `docker exec`.
 - **Sin secretos:** ningún `ENV` ni `ARG` nombra tokens, claves ni contraseñas; los tokens llegan solo por `docker exec -e NOMBRE`.
 - **Clonado:** como el montaje de `/src` es de otro dueño, git lo rechazaría. `clone_args` arma dos comandos que corren como `factory`: `git -c safe.directory=/src clone /src /workspace/repo` (la opción vale solo para `/src`, nunca global) y `mkdir -p /workspace/repo/.harness`, porque el hook de trazas solo escribe si el proyecto ya tiene `.harness/`.
 - **Manifiesto del plugin:** `.claude-plugin/plugin.json` declara `name: "fabrica"` y `version`; `--plugin-dir /factory` lo necesita. Los agentes se lanzan como `--agent fabrica:<agente>` (el prefijo vive solo en `claude_command.plugin_agent`); el plugin se llama distinto del harness interactivo (`harness`) para que ambos convivan.
@@ -211,7 +211,7 @@ El aviso dice `Publicada: sí|no` y `PR: <url>`; si algo falló da un problema p
 
 **Riesgo de `--publish` (D153):** la identidad de git es fija y el token actúa como su dueño (E9: GitHub aceptó un push a `main`); un token fino no limita ramas. La fábrica nunca empuja a una rama protegida (`push_args`), pero la regla de rama protegida de GitHub sigue siendo la defensa de `main`. La cuenta de máquina o la GitHub App siguen pendientes, por eso `--publish` es opcional.
 
-Límites: sin `--publish` no publica; una corrida desacoplada (`--detach`) no se corta con `Ctrl-C` (el proceso va en otra sesión): la acotan `total_timeout_s` del pedido y el timeout del host, y una que sigue viva se corta con `docker exec -u factory fabrica-<run_id> python3 -I /factory/coordinator/stop.py --repo /workspace/repo --id <id>`; `docker start` deja solo `sleep infinity` sin cortafuegos (si `rescatar` lanzara algún día un agente habría que reaplicarlo); un `pids.json` huérfano (el coordinador murió sin cerrar) cuesta el tope de 120 s.
+Límites: sin `--publish` no publica; una corrida desacoplada (`--detach`) no se corta con `Ctrl-C` (el proceso va en otra sesión): la acotan `total_timeout_s` del pedido y el timeout del host, y una que sigue viva se corta con `docker exec -u factory fabrica-<run_id> python3 -I /factory/coordinator/stop.py --repo /workspace/repo --id <id>`; `docker start` deja solo `sleep infinity` (bajo el init de Docker) sin cortafuegos (si `rescatar` lanzara algún día un agente habría que reaplicarlo); un `pids.json` huérfano (el coordinador murió sin cerrar) cuesta el tope de 120 s.
 
 ### Corrida real (Fase 3)
 

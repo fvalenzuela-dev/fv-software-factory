@@ -11,6 +11,7 @@ from typing import List, Optional, Sequence
 from sandbox_config import SandboxConfig
 
 PIDS_LIMIT = 512
+INIT_FLAG = "--init"
 REPO_MOUNT_POINT = "/src"
 PLUGIN_MOUNT_POINT = "/factory"
 READ_ONLY_SUFFIX = "ro"
@@ -36,7 +37,9 @@ def run_args(config: SandboxConfig) -> List[str]:
     """Build the ``docker run`` arguments that start the sandbox container.
 
     The container is detached, has no ``--rm`` (so a failed rescue leaves it
-    alive), mounts the repo and the plugin snapshot read-only, drops every
+    alive), runs Docker's init as PID 1 so orphaned processes are reaped (a
+    bare ``sleep infinity`` would leave zombies until the pids limit is hit),
+    mounts the repo and the plugin snapshot read-only, drops every
     capability except the network ones the firewall needs, and receives no
     tokens.
 
@@ -61,6 +64,7 @@ def run_args(config: SandboxConfig) -> List[str]:
         config.memory,
         "--pids-limit",
         str(PIDS_LIMIT),
+        INIT_FLAG,
         "--cap-drop",
         "ALL",
     ]
