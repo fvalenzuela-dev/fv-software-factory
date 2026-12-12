@@ -95,6 +95,17 @@ def _error_of(outcome: process_runner.ProcessOutcome) -> Optional[str]:
     return None
 
 
+def _unreadable_error(outcome: process_runner.ProcessOutcome) -> str:
+    """Return the error for an output that cannot be read.
+
+    The ``timeout`` command that wraps ``claude`` exits with ``TIMEOUT_EXIT_CODE`` when it
+    cuts the call, so that code means the agent ran out of time, not that its output is broken.
+    """
+    if outcome.returncode == claude_command.TIMEOUT_EXIT_CODE:
+        return ERROR_TIMEOUT
+    return ERROR_UNREADABLE_OUTPUT
+
+
 def run_agent(
     *,
     agent: str,
@@ -148,7 +159,7 @@ def run_agent(
         try:
             result = claude_command.parse_result(outcome.stdout)
         except ValueError:
-            error = ERROR_UNREADABLE_OUTPUT
+            error = _unreadable_error(outcome)
     return AgentRun(
         agent=agent,
         result=result,
