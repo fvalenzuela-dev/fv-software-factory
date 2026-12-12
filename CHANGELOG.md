@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.19.1] - 2026-12-12
+
 ### Cambiado
 - Visor en vivo (`tablero-sin-tarjeta-unica`): con una sola corrida en `/api/jobs` el recuadro de tarjetas se oculta y esa corrida se selecciona sola (un hash válido manda); con dos o más o con cero todo sigue igual. Pruebas en `tests/test_traces_web.py`.
 
