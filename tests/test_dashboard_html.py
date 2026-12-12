@@ -255,3 +255,57 @@ def test_the_calendar_styles_use_theme_variables_and_never_dim_an_empty_row():
     assert row is not None
     assert "opacity" not in row.group(1)
     assert "var(--" in re.search(r"\.round-box[^{]*\{([^}]*)\}", text).group(1)
+
+
+AGENT_TYPES_WITH_COLOR = ("explorer", "planner", "implementer", "reviewer", "test-reviewer")
+
+
+def rule_body(text: str, selector: str) -> str:
+    """Return the declarations of the first CSS rule whose selector list contains ``selector`` exactly."""
+    for match in re.finditer(r"([^{}]+)\{([^}]*)\}", text):
+        selectors = [item.strip() for item in match.group(1).split(",")]
+        if selector in selectors:
+            return match.group(2)
+    return ""
+
+
+def test_each_agent_has_a_color_class_taken_from_its_theme_variable():
+    text = read_dashboard()
+
+    for agent in AGENT_TYPES_WITH_COLOR:
+        assert f"var(--trace-{agent})" in rule_body(text, f".agent-{agent}"), agent
+
+
+def test_the_round_frame_is_translucent_and_outlined_with_the_color_of_the_agent():
+    body = rule_body(read_dashboard(), ".round-box .round-frame")
+    opacity = re.search(r"fill-opacity:\s*([0-9.]+)", body)
+
+    assert "fill: currentColor" in body
+    assert "stroke: currentColor" in body
+    assert opacity is not None
+    assert 0.12 <= float(opacity.group(1)) <= 0.2
+
+
+def test_the_round_title_is_bold_in_the_color_of_the_agent():
+    body = rule_body(read_dashboard(), ".round-box .round-title")
+
+    assert "fill: currentColor" in body
+    assert "font-weight" in body
+
+
+def test_an_errored_round_keeps_the_error_outline_and_a_running_one_keeps_the_agent_outline_dashed():
+    text = read_dashboard()
+    error = rule_body(text, ".round-error .round-frame")
+    running = rule_body(text, ".round-running .round-frame")
+
+    assert "var(--trace-tool-error)" in error
+    assert "stroke-dasharray" in running
+    assert "--accent" not in running
+
+
+def test_the_context_fill_and_the_agent_icon_take_the_color_of_the_agent():
+    text = read_dashboard()
+
+    assert "var(--accent)" not in rule_body(text, ".context-fill")
+    assert "fill: currentColor" in rule_body(text, ".context-fill")
+    assert "fill: currentColor" in rule_body(text, ".agent-icon")
