@@ -1175,3 +1175,10 @@ def test_dashboard_styles_the_code_row_with_theme_variables():
     used = set(re.findall(r"var\(--([\w-]+)\)", "\n".join(rules)))
     assert used
     assert all(text.count("--" + name + ":") >= 2 for name in used)
+
+
+def test_choosing_another_run_or_a_hash_clears_the_selected_step():
+    text = read_traces()
+
+    assert "state.stepId = null" in function_body(text, "selectJob")
+    assert "state.stepId = null" in function_body(text, "applyHash")
