@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.32.0] - 2026-12-12
+
 ### Cambiado
 
 - El prompt del `test-reviewer` se acota (de 206 a unas 120 líneas) y la medición manual pasa a `skills/testing-standards/medicion-manual.md`, que solo se lee cuando la suite o la evidencia del coordinador dicen `no medida` o no vienen.
