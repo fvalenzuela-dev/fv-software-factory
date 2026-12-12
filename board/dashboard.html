@@ -37,7 +37,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 sys
 header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
 h1 { margin: 0; font-size: 1.15rem; }
 #status { color: var(--muted); font-size: 0.85rem; }
-#notice, #traces-notice, #stats-notice { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--warn-fg); border-radius: 8px; background: var(--warn-bg); color: var(--warn-fg); }
+#notice, #traces-notice, #traces-end, #stats-notice { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--warn-fg); border-radius: 8px; background: var(--warn-bg); color: var(--warn-fg); }
 #columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; padding: 16px; align-items: start; }
 .column { min-width: 0; background: var(--idle-bg); border-radius: 10px; padding: 10px; }
 .column h2 { margin: 0 0 8px; font-size: 0.9rem; display: flex; justify-content: space-between; }
@@ -130,6 +130,7 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 </div>
 <div role="tabpanel" id="panel-traces" aria-labelledby="tab-traces" hidden>
   <div id="traces-notice" role="alert" hidden></div>
+  <div id="traces-end" role="status" hidden></div>
   <span id="traces-status" role="status"></span>
   <div id="traces-layout">
     <section id="traces-jobs" aria-label="Trabajos con trazas"></section>

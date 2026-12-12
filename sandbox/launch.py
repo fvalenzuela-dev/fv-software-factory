@@ -123,6 +123,9 @@ PIDS_FILE_TEMPLATE = f"{docker_command.HARNESS_DIR}/{board.JOBS_DIR_NAME}/{{job_
 STOP_TIMEOUT_S = 60.0
 STOP_NOT_RUNNING_CODE = stop_module.EXIT_NO_RUN
 STOP_POLL_S = 2.0
+VIEWER_GRACE_S = 10.0
+BOARD_SCRIPT = f"{docker_command.PLUGIN_MOUNT_POINT}/board/board.py"
+RUN_END_COMMAND = "run-end"
 STOP_WAIT_CAP_S = 120.0
 PIDS_PRESENT_CODE = 0
 PIDS_GONE_CODE = 1
@@ -179,6 +182,7 @@ MISSING_TOKEN_MESSAGE = (
 INVALID_REQUEST_MESSAGE = "pedido inválido ({path}): {reason}"
 INVALID_CONFIG_MESSAGE = "configuración inválida: {detail}"
 ERROR_MESSAGE = "error: {detail}"
+RUN_END_PROBLEM_MESSAGE = "no se pudo dejar el aviso de fin para el visor (código {code}); la página no mostrará el resultado"
 NO_ORIGIN_MESSAGE = "el repo no tiene un remoto origin; --publish lo necesita para publicar"
 DETACHED_HEAD_MESSAGE = "el repo está en HEAD separado; --publish necesita una rama actual contra la que abrir el PR"
 PUBLISH_UNREADABLE_MESSAGE = "la publicación no entregó un resultado legible (código {code})"
@@ -368,12 +372,14 @@ class Finish:
         home: What happened to the branch.
         rescued: Result of the rescue.
         publication: What the publication step did (not requested unless ``--publish``).
+        run_end_problem: Why the end notice for the live viewer was not left (masked), or ``None``.
     """
 
     stop: StopInfo
     home: BranchHome
     rescued: rescue.RescueResult
     publication: Publication = Publication()
+    run_end_problem: Optional[str] = None
 
     @property
     def container_closed(self) -> bool:
@@ -740,31 +746,45 @@ def recover_branch(record: RunRecord, git: GitRunner) -> BranchHome:
     return home
 
 
-def rescue_traces(record: RunRecord, home: BranchHome) -> rescue.RescueResult:
+def rescue_traces(record: RunRecord, home: BranchHome, close: bool = True) -> rescue.RescueResult:
     """Rescue ``traces.db`` (or, if it is already saved, only close the container).
 
-    The container is closed only when the branch is home. A copy that already exists is never
-    overwritten or copied again.
+    The container is closed only when the branch is home and ``close`` is true. A copy that already
+    exists is never overwritten or copied again.
 
     Args:
         record: The run.
         home: What happened to the branch.
+        close: Whether to stop and remove the container after the rescue (``False`` leaves it alive).
 
     Returns:
         The result of the rescue or of the closing.
     """
     ctx = record.ctx
-
-    def run_command(args: List[str]) -> int:
-        return ctx.run_plain(args, experiments.RESCUE_TIMEOUT_S).returncode
-
+    run_command = container_command_runner(ctx)
     saved = record.run_folder / traces_store.DB_FILE_NAME
-    close = home.problem is None
+    close = close and home.problem is None
     if not saved.exists():
         return rescue.rescue_container(ctx.config, record.run_id, run_command, close=close)
     if close:
         return rescue.close_container(ctx.config, run_command, saved)
     return rescue.RescueResult(0, rescue.RESCUED_KEPT_MESSAGE.format(path=saved), saved)
+
+
+def container_command_runner(ctx: experiments.Context) -> Callable[[List[str]], int]:
+    """Return the runner that ``rescue`` uses: one host command, its exit code.
+
+    Args:
+        ctx: Shared context.
+
+    Returns:
+        The runner, with the rescue timeout.
+    """
+
+    def run_command(args: List[str]) -> int:
+        return ctx.run_plain(args, experiments.RESCUE_TIMEOUT_S).returncode
+
+    return run_command
 
 
 def publish_mode(outcome: "RunOutcome", home: BranchHome) -> str:
@@ -944,11 +964,96 @@ def cut_coordinator(record: RunRecord) -> StopInfo:
     return info
 
 
+def run_end_command(job_id: str, run_id: str, pr_url: Optional[str]) -> List[str]:
+    """Build the command that leaves the end notice of the run in ``traces.db`` (``board.py run-end``).
+
+    Args:
+        job_id: Job of the run.
+        run_id: Identifier of the run (what ``/fabrica:tablero`` takes).
+        pr_url: URL of the pull request, or ``None``.
+
+    Returns:
+        The command to run inside the container; options are glued to their value.
+    """
+    return [
+        rescue.CONTAINER_PYTHON,
+        "-I",
+        BOARD_SCRIPT,
+        f"--root={docker_command.WORKSPACE_REPO}",
+        RUN_END_COMMAND,
+        f"--id={job_id}",
+        f"--run-id={run_id}",
+        *([f"--pr-url={pr_url}"] if pr_url else []),
+    ]
+
+
+def record_run_end(record: RunRecord, publication: Publication) -> Optional[str]:
+    """Leave the end notice for the live viewer; a failure is a masked problem, never an exception.
+
+    Args:
+        record: The run.
+        publication: What the publication step did (its ``pr_url`` goes into the notice).
+
+    Returns:
+        ``None`` if the notice was left, otherwise why it was not.
+    """
+    ctx = record.ctx
+    try:
+        output = ctx.run_in_container(
+            run_end_command(record.job_id, record.run_id, publication.pr_url),
+            factory_experiments.STEP_TIMEOUT_S,
+            user=docker_command.FACTORY_USER,
+        )
+    except Exception as error:  # noqa: BLE001 - the rescue and the closing must go on
+        return describe_error(ctx, error)
+    if output.returncode:
+        return ctx.mask(RUN_END_PROBLEM_MESSAGE.format(code=output.returncode))
+    return None
+
+
+def wait_viewer_grace(record: RunRecord) -> None:
+    """Give the page of the live viewer time to poll and show the end notice; a ``Ctrl-C`` skips the rest.
+
+    Args:
+        record: The run (its context provides the clock and the sleep).
+    """
+    ctx = record.ctx
+    started = ctx.clock()
+    try:
+        while ctx.clock() - started < VIEWER_GRACE_S:
+            ctx.sleep(STOP_POLL_S)
+    except KeyboardInterrupt:
+        return
+
+
+def finish_with_viewer_grace(
+    record: RunRecord, stop: StopInfo, home: BranchHome, publication: Publication
+) -> Finish:
+    """Leave the end notice, rescue without closing, wait the grace and only then close the container.
+
+    Args:
+        record: The run.
+        stop: The ordered stop.
+        home: What happened to the branch (it came home without problems).
+        publication: What the publication step did.
+
+    Returns:
+        What happened in each part.
+    """
+    problem = record_run_end(record, publication)
+    rescued = rescue_traces(record, home, close=False)
+    if rescued.returncode == 0 and rescued.path is not None:
+        wait_viewer_grace(record)
+        rescued = rescue.close_container(record.ctx.config, container_command_runner(record.ctx), rescued.path)
+    return Finish(stop, home, rescued, publication, problem)
+
+
 def finish_run(
     record: RunRecord,
     git: GitRunner,
     stop_needed: bool,
     publish: Optional[Callable[[BranchHome], Publication]] = None,
+    viewer_grace: bool = False,
 ) -> Finish:
     """Close a run: ordered stop, branch home, publication (if asked) and rescue. Shared with ``rescatar``.
 
@@ -957,6 +1062,8 @@ def finish_run(
         git: Git runner of the host.
         stop_needed: Whether the coordinator may still be running.
         publish: Publishes the branch once it is home; ``None`` (always in ``rescatar``) publishes nothing.
+        viewer_grace: Whether the live viewer is up and the run ended by itself: the end notice is left
+            and the container stays alive for ``VIEWER_GRACE_S`` after the rescue (``rescatar`` never asks).
 
     Returns:
         What happened in each part.
@@ -964,6 +1071,8 @@ def finish_run(
     stop = cut_coordinator(record) if stop_needed else StopInfo()
     home = recover_branch(record, git)
     publication = Publication() if publish is None else publish(home)
+    if viewer_grace and home.problem is None:
+        return finish_with_viewer_grace(record, stop, home, publication)
     return Finish(stop, home, rescue_traces(record, home), publication)
 
 
@@ -972,6 +1081,7 @@ def finish_or_cut(
     git: GitRunner,
     stop_needed: bool,
     publish: Optional[Callable[[BranchHome], Publication]] = None,
+    viewer_grace: bool = False,
 ) -> Optional[Finish]:
     """Run ``finish_run``; a ``Ctrl-C`` that cuts the closing short leaves the container alive.
 
@@ -980,12 +1090,13 @@ def finish_or_cut(
         git: Git runner of the host.
         stop_needed: Whether the coordinator may still be running.
         publish: Publishes the branch once it is home, or ``None``.
+        viewer_grace: See ``finish_run``.
 
     Returns:
         What the closing did, or ``None`` if it was cut short (the notice names ``rescatar``).
     """
     try:
-        return finish_run(record, git, stop_needed, publish)
+        return finish_run(record, git, stop_needed, publish, viewer_grace)
     except KeyboardInterrupt:
         print(CUT_SHORT_LINE.format(container=record.container, run_id=record.run_id))
         return None
@@ -1147,6 +1258,8 @@ def notice_lines(
     if home.problem:
         lines.append(ERROR_MESSAGE.format(detail=home.problem))
     lines += publication_lines(finish.publication, branch)
+    if finish.run_end_problem:
+        lines.append(ERROR_MESSAGE.format(detail=finish.run_end_problem))
     if not finish.container_closed:
         lines.append(CONTAINER_KEPT_LINE.format(container=container))
     lines.append(RESULT_FILE_LINE.format(path=record.result_path))
@@ -1576,7 +1689,10 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     try:
         outcome = execute_run(ctx, data, parsed.limits.total_timeout_s)
     finally:
-        finish = finish_or_cut(record, git, outcome.run_code is None, publisher_for(record, outcome, data, git))
+        grace = viewer == VIEWER_UP and outcome.run_code is not None and outcome.stopped_by is None
+        finish = finish_or_cut(
+            record, git, outcome.run_code is None, publisher_for(record, outcome, data, git), grace
+        )
     if finish is None:
         return EXIT_STOPPED
     code = exit_code_for(outcome, finish.home, finish.rescued, finish.publication)

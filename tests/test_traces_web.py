@@ -443,17 +443,20 @@ def test_the_end_notice_shows_only_for_a_job_that_is_not_running_and_never_injec
     assert body != ""
     assert "tracesElements.end" in body
     assert "hidden" in body and "STATUS_RUNNING" in body
-    assert "textContent" in body
+    assert "replaceChildren" in body and "el(" in body
     assert all(api not in body for api in HTML_INJECTION_APIS)
     assert "END_RESULT_LABELS" in body and "TABLERO_COMMAND" in text
 
 
 def test_the_end_notice_links_the_pull_request_only_when_its_protocol_is_https():
-    body = function_body(read_traces(), "paintRunEnd")
+    text = read_traces()
+    body = function_body(text, "paintRunEnd")
+    parser = function_body(text, "safePullRequestUrl")
 
-    assert "pr_url" in body
-    assert "new URL(" in body
-    assert 'protocol === "https:"' in body or "protocol === URL_PROTOCOL_HTTPS" in body
+    assert "pr_url" in body and "safePullRequestUrl(" in body
+    assert "new URL(" in parser
+    assert "protocol === URL_PROTOCOL_HTTPS" in parser
+    assert 'const URL_PROTOCOL_HTTPS = "https:";' in text
     assert "href" in body
 
 

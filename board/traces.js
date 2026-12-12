@@ -80,7 +80,8 @@ const KIND_LABELS = {
   "close": "Trabajo cerrado",
   "plan_path": "Plan registrado",
   "agent_run": "Agente del coordinador terminó",
-  "run_totals": "Totales de la corrida"
+  "run_totals": "Totales de la corrida",
+  "run_end": "Fin de la corrida"
 };
 const AGENT_TYPE_LABELS = {
   "orchestrator": "Orquestador",
@@ -94,6 +95,11 @@ const JOB_STATUS_LABELS = {
   "approved": "Aprobado",
   "stopped": "Detenido",
   "escalated": "Escalado"
+};
+const END_RESULT_LABELS = {
+  "approved": "aceptada",
+  "escalated": "no aceptada",
+  "stopped": "cortada"
 };
 const TOOL_STATUS_LABELS = {
   "running": "Sin cierre",
@@ -109,6 +115,13 @@ const TEXT_SHARED = "de la sesión (compartido)";
 const TEXT_SHARED_NOTE = "Los tokens y la duración del orquestador son {shared}: se cuentan en todos los trabajos que tocó esa sesión.";
 const TEXT_STATUS_ONLINE = "Actualizado a las {time}";
 const TEXT_STATUS_RETRYING = "Sin conexión con el servidor del tablero; se reintenta cada 3 segundos.";
+const TABLERO_COMMAND = "/fabrica:tablero";
+const URL_PROTOCOL_HTTPS = "https:";
+const TEXT_STATUS_ENDED = "La corrida terminó y el visor se apagó. Para ver la copia rescatada use {command}.";
+const TEXT_END_SUMMARY = "La corrida terminó: {result}. Rama: {branch}.";
+const TEXT_END_PULL_REQUEST = "Pull request";
+const TEXT_END_COMMAND = "Copia rescatada: {command}";
+const TEXT_RUN_ID_PLACEHOLDER = "<run_id>";
 const TEXT_NO_TRACES = "Todavía no hay trazas guardadas. Se registran cuando el proyecto tiene la carpeta .harness y los hooks del harness están activos.";
 const TEXT_RENDER_FAILED = "No se pudo dibujar la cascada con los datos recibidos; se sigue consultando.";
 const TEXT_NO_JOBS = "Todavía no hay trabajos con trazas.";
@@ -147,6 +160,7 @@ const TEXT_AXIS_TICK = "+{time}";
 
 const tracesElements = {
   notice: document.getElementById("traces-notice"),
+  end: document.getElementById("traces-end"),
   status: document.getElementById("traces-status"),
   jobs: document.getElementById("traces-jobs"),
   summary: document.getElementById("traces-summary"),
@@ -162,6 +176,7 @@ const state = {
   jobs: [],
   jobId: null,
   jobSummary: null,
+  endSeen: false,
   events: [],
   eventsCursor: 0,
   timelineSignature: null,
@@ -225,6 +240,46 @@ async function getJson(url) {
 function setNotice(text) {
   tracesElements.notice.hidden = !text;
   tracesElements.notice.textContent = text || "";
+}
+
+/** Builds the command that opens the rescued copy of the run of a job. */
+function rescuedCopyCommand(summary) {
+  const runId = summary && summary.run_id ? summary.run_id : TEXT_RUN_ID_PLACEHOLDER;
+  return TABLERO_COMMAND + " " + runId;
+}
+
+/** Returns the parsed pull request URL when it is a plain https address, or null. */
+function safePullRequestUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === URL_PROTOCOL_HTTPS ? url : null;
+  } catch (invalid) {
+    return null;
+  }
+}
+
+/** Shows the end notice of a job that is not running (result, branch, pull request and rescued copy); hides it otherwise. */
+function paintRunEnd(summary) {
+  const box = tracesElements.end;
+  const ended = Boolean(summary) && summary.status !== STATUS_RUNNING;
+  box.hidden = !ended;
+  box.replaceChildren();
+  if (!ended) {
+    return;
+  }
+  state.endSeen = true;
+  box.appendChild(el("p", "", fill(TEXT_END_SUMMARY, {
+    result: label(END_RESULT_LABELS, summary.status),
+    branch: summary.branch || TEXT_NO_VALUE
+  })));
+  const pullRequest = typeof summary.pr_url === "string" ? safePullRequestUrl(summary.pr_url) : null;
+  if (pullRequest !== null) {
+    const link = el("a", "", TEXT_END_PULL_REQUEST);
+    link.href = pullRequest.href;
+    link.rel = "noopener noreferrer";
+    box.appendChild(el("p", "")).appendChild(link);
+  }
+  box.appendChild(el("p", "", fill(TEXT_END_COMMAND, { command: rescuedCopyCommand(summary) })));
 }
 
 /** Shows the "no trace database" notice when the API says there are no traces. */
@@ -577,6 +632,7 @@ async function refreshJobs() {
   }
   const current = payload.jobs.find((job) => job.job_id === state.jobId);
   state.jobSummary = current || state.jobSummary;
+  paintRunEnd(state.jobSummary);
   return true;
 }
 
@@ -644,6 +700,9 @@ async function refreshTools() {
 
 /** Runs one poll round and schedules the next one while the tab is visible. */
 async function pollTraces() {
+  const offlineText = () => state.endSeen
+    ? fill(TEXT_STATUS_ENDED, { command: rescuedCopyCommand(state.jobSummary) })
+    : TEXT_STATUS_RETRYING;
   state.polling = true;
   try {
     const reachable = await refreshJobs();
@@ -653,9 +712,9 @@ async function pollTraces() {
     }
     tracesElements.status.textContent = reachable
       ? fill(TEXT_STATUS_ONLINE, { time: new Date().toLocaleTimeString("es") })
-      : TEXT_STATUS_RETRYING;
+      : offlineText();
   } catch (failure) {
-    tracesElements.status.textContent = TEXT_STATUS_RETRYING;
+    tracesElements.status.textContent = offlineText();
   } finally {
     state.polling = false;
     state.pollTimer = state.active ? setTimeout(pollTraces, POLL_INTERVAL_MS) : null;
@@ -675,6 +734,8 @@ function setActive(active) {
 function selectJob(job) {
   state.jobId = job.job_id;
   state.jobSummary = job;
+  state.endSeen = false;
+  paintRunEnd(job);
   state.events = [];
   state.eventsCursor = 0;
   state.timelineSignature = null;
