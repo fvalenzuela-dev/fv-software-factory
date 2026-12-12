@@ -538,12 +538,17 @@ def _pull_request(problems: List[str], setup: CloseSetup, tools: CloseTools, bod
             problems, STEP_PULL_REQUEST, open_pull_request, setup.request, setup.base_branch, body, tools.root,
             setup.publish_timeout_s, tools.runner,
         )
-        _mark_failed(step, problems, opened is not None and opened[0] is not None)
+        if opened is None:
+            _mark_failed(step, problems, False)
+            url, reasons = None, ()
+        else:
+            url, reasons = opened
+            problems.extend(reasons)
+            if url is None:
+                step.fail(gates.REASON_SEPARATOR.join(reasons) or None)
     if opened is None:
         _gate(problems, tools, GATE_PULL_REQUEST, False, PULL_REQUEST_CHECKED, problems[-1])
         return None
-    url, reasons = opened
-    problems.extend(reasons)
     _gate(problems, tools, GATE_PULL_REQUEST, url is not None, PULL_REQUEST_CHECKED, problems[-1] if reasons else None)
     return url
 
