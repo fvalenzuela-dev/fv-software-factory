@@ -14,6 +14,8 @@
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const POLL_INTERVAL_MS = 500;
+/** Elements with their own scroll (see the `pre` rule of dashboard.html) whose position survives a redraw. */
+const SCROLL_PANE_SELECTOR = "pre";
 const FETCH_OPTIONS = { cache: "no-store" };
 const API_JOBS = "/api/jobs";
 const API_JOB_PREFIX = "/api/jobs/";
@@ -1112,12 +1114,30 @@ function restoreFocus(focusId) {
   }
 }
 
+/** Returns the page scroll and the scrollTop of every scrollable pane of the detail, in document order. */
+function captureScroll() {
+  const panes = Array.from(tracesElements.detail.querySelectorAll(SCROLL_PANE_SELECTOR));
+  return { x: window.scrollX, y: window.scrollY, tops: panes.map((pane) => pane.scrollTop) };
+}
+
+/** Puts back what captureScroll returned: a redraw empties the page and the browser clamps the scroll to the top. */
+function restoreScroll(saved) {
+  const panes = Array.from(tracesElements.detail.querySelectorAll(SCROLL_PANE_SELECTOR));
+  panes.forEach((pane, index) => {
+    if (index < saved.tops.length) {
+      pane.scrollTop = saved.tops[index];
+    }
+  });
+  window.scrollTo(saved.x, saved.y);
+}
+
 /** Draws cascade and detail of the selected run; on failure shows a notice and returns false so the same data is retried. */
 function paintRun(jobId, entry) {
   if (jobId !== state.jobId) {
     return true;
   }
   const focusId = focusedKey();
+  const scroll = captureScroll();
   try {
     renderCascade(entry);
     paintDetail(entry);
@@ -1127,6 +1147,7 @@ function paintRun(jobId, entry) {
     return false;
   }
   restoreFocus(focusId);
+  restoreScroll(scroll);
   return true;
 }
 

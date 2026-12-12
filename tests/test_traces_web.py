@@ -1323,3 +1323,54 @@ def test_the_summary_block_above_the_cascade_is_gone_and_the_header_keeps_the_li
     assert "TEXT_JOB_META" in text
     assert "STATUS_RUNNING" in body and "TEXT_LIVE" in body
     assert "run-summary" not in (Path(__file__).resolve().parent.parent / "board" / "dashboard.html").read_text(encoding="utf-8")
+
+
+SCROLL_FUNCTIONS = ("captureScroll", "restoreScroll", "paintRun")
+
+
+def run_scroll_scenario(setup: str) -> dict:
+    """Run ``paintRun`` from ``traces.js`` with node over fake page elements; return the JSON the scenario prints.
+
+    The fake render empties the page and its panes (scroll back to 0), like the browser does when a poll redraws.
+    """
+    text = read_traces()
+    constants = [re.search(rf"^const {name} = .*?;$", text, re.MULTILINE).group(0) for name in SCROLL_CONSTANTS]
+    functions = [function_body(text, name) for name in SCROLL_FUNCTIONS]
+    stubs = """
+const state = {jobId: "job"};
+const TEXT_RENDER_FAILED = "x";
+function focusedKey() { return null; }
+function restoreFocus() {}
+function setNotice() {}
+function renderCascade() { resetScroll(); }
+function paintDetail() { resetScroll(); }
+"""
+    script = "\n".join(constants + [stubs] + functions + [setup])
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(done.stdout)
+
+
+SCROLL_CONSTANTS = ("SCROLL_PANE_SELECTOR",)
+SCROLL_SCENARIO = """
+const panes = [{scrollTop: 40}, {scrollTop: 0}, {scrollTop: 7}];
+const window = {scrollX: 0, scrollY: 300, calls: []};
+window.scrollTo = (x, y) => { window.scrollY = y; };
+const tracesElements = {detail: {querySelectorAll: () => panes}, chart: {querySelectorAll: () => []}};
+function resetScroll() { window.scrollY = 0; panes.forEach((pane) => { pane.scrollTop = 0; }); }
+paintRun("job", {});
+console.log(JSON.stringify({y: window.scrollY, panes: panes.map((pane) => pane.scrollTop)}));
+"""
+
+
+@needs_node
+def test_paint_run_keeps_the_page_scroll_and_the_scroll_of_each_pane_after_a_redraw():
+    result = run_scroll_scenario(SCROLL_SCENARIO)
+
+    assert result == {"y": 300, "panes": [40, 0, 7]}
+
+
+def test_paint_run_captures_the_scroll_before_drawing_and_restores_it_after():
+    body = function_body(read_traces(), "paintRun")
+
+    assert body.index("captureScroll(") < body.index("renderCascade(")
+    assert body.index("restoreScroll(") > body.index("paintDetail(")
