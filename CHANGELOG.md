@@ -4,6 +4,9 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Cambiado
+- Planner (`acotar-prompt-planner-2`): `agents/planner.md` baja de 191 a 109 líneas; las tablas del esquema pasan a una lista de las 18 claves obligatorias, se quitan las cinco reglas cruzadas repetidas y los respaldos con `CLAUDE_PLUGIN_ROOT` (el encargo siempre trae las rutas del esquema y del validador). Pruebas en `tests/test_plugin_docs.py`.
+
 ## [0.15.2] - 2026-12-11
 
 ### Corregido

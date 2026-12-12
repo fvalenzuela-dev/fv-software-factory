@@ -152,12 +152,16 @@ VALIDATOR_PATH_SAMPLES_ALLOWED = [
     'python3 "${CLAUDE_PLUGIN_ROOT}/board/schema_check.py"',
     "python3 <ruta del validador>",
 ]
-PLANNER_PLUGIN_ROOT_PHRASES = [
-    '"${CLAUDE_PLUGIN_ROOT}/schemas/plan.schema.json"',
-    '"${CLAUDE_PLUGIN_ROOT}/board/schema_check.py"',
-]
-PLANNER_MISSING_VALIDATOR_PHRASES = ["no se encuentra", "no lo trates como un error del plan", "`risks`"]
-PLANNER_SCHEMA_READ_PHRASES = ["`Read` no expande variables", "resuélvela con `Bash`"]
+PLANNER_MIN_LINES = 90
+PLANNER_MAX_LINES = 110
+PLANNER_REMOVED_PHRASES = ["CLAUDE_PLUGIN_ROOT", "validador no encontrado", "Read` no expande variables"]
+PLANNER_REMOVED_HEADINGS = ["## Primer nivel", "## La etapa"]
+PLANNER_STYLE_HEADING = "# Estilo de escritura"
+PLANNER_HEADING_PREFIX = "# "
+PLANNER_SINGLE_MENTION_PHRASES = ["8 archivos", "400 líneas"]
+PLANNER_VALIDATION_COMMAND = (
+    "python3 <ruta del validador> --schema <ruta del esquema> --file <ruta del plan>"
+)
 TEST_REVIEWER_FILE = "agents/test-reviewer.md"
 RETIRED_LEDGER_WORD = "bitácora"
 PLANNER_REQUIRED_TOOLS = ["Write", "Bash"]
@@ -585,22 +589,47 @@ def test_planner_does_not_run_the_validator_with_a_path_of_this_repo():
     assert PLANNER_RELATIVE_VALIDATOR_PATTERN.findall(text) == []
 
 
-def test_planner_falls_back_to_the_plugin_root_for_the_validator_and_the_schema():
+def planner_style_lines() -> List[str]:
+    """Return the non-empty lines of the planner writing style section."""
+    lines = read_repo_file(PLANNER_FILE).splitlines()
+    start = lines.index(PLANNER_STYLE_HEADING) + 1
+    body = []
+    for line in lines[start:]:
+        if line.startswith(PLANNER_HEADING_PREFIX):
+            break
+        body.append(line)
+    return [line for line in body if line.strip()]
+
+
+def test_planner_prompt_stays_within_its_line_budget():
+    count = len(read_repo_file(PLANNER_FILE).splitlines())
+
+    assert PLANNER_MIN_LINES <= count <= PLANNER_MAX_LINES
+
+
+def test_planner_has_no_path_fallbacks():
     text = read_repo_file(PLANNER_FILE)
 
-    assert [phrase for phrase in PLANNER_PLUGIN_ROOT_PHRASES if phrase not in text] == []
+    assert [phrase for phrase in PLANNER_REMOVED_PHRASES if phrase in text] == []
 
 
-def test_planner_says_what_to_do_when_the_validator_is_not_found():
-    text = read_repo_file(PLANNER_FILE)
+def test_planner_has_no_tables_that_repeat_the_schema():
+    lines = read_repo_file(PLANNER_FILE).splitlines()
 
-    assert [phrase for phrase in PLANNER_MISSING_VALIDATOR_PHRASES if phrase not in text] == []
+    assert [heading for heading in PLANNER_REMOVED_HEADINGS if heading in lines] == []
 
 
-def test_planner_explains_how_to_resolve_the_schema_path_for_read():
-    text = read_repo_file(PLANNER_FILE)
+def test_planner_writing_style_is_a_single_line():
+    assert len(planner_style_lines()) == 1
 
-    assert [phrase for phrase in PLANNER_SCHEMA_READ_PHRASES if phrase not in text] == []
+
+@pytest.mark.parametrize("phrase", PLANNER_SINGLE_MENTION_PHRASES)
+def test_planner_states_each_size_limit_once(phrase):
+    assert read_repo_file(PLANNER_FILE).count(phrase) == 1
+
+
+def test_planner_validates_with_the_paths_of_the_brief():
+    assert PLANNER_VALIDATION_COMMAND in read_repo_file(PLANNER_FILE)
 
 
 @pytest.mark.parametrize("sample", VALIDATOR_PATH_SAMPLES_FLAGGED)
