@@ -92,8 +92,6 @@ const STEP_TEXT_X = 6;
 const STEP_TEXT_Y = 20;
 const STEP_TOLERANCE_MS = 1000;
 const GAP_MIN_MS = 500;
-const PERCENT_SCALE = 100;
-const PERCENT_DECIMALS = 1;
 const STEP_ID_PREFIX = "step-";
 const GATE_ID_PREFIX = "gate-";
 const COORDINATOR_ACTOR = "orchestrator";
@@ -230,7 +228,6 @@ const TEXT_ARIA_STEP = "{name}, {status}, {duration}. Pulse para ver su detalle.
 const TEXT_STEP_DETAIL_TITLE = "Paso {name}";
 const TEXT_STEP_DETAIL_LINE = "Resultado: {status}. Duración: {duration}.";
 const TEXT_STEP_DETAIL_NOTE = "Detalle: {detail}";
-const TEXT_TIME_SPLIT = "Python: {python} ({pythonPercent} %) · Agentes: {agents} ({agentsPercent} %)";
 const STEP_LABELS = {
   snapshot: "preparar contenedor",
   docker_run: "preparar contenedor",
@@ -255,7 +252,6 @@ const STEP_LABELS = {
   pull_request: "PR"
 };
 const TEXT_JOB_META = "{status} · {duration} · {tokens} tokens · {agents} agentes · {cost}";
-const TEXT_JOB_TITLE = "Cascada de {title}";
 const TEXT_GROUP_PHASES = "Fases";
 const TEXT_TOOLTIP_TOKENS = "Tokens: entrada {input}, salida {output}, caché leída {cacheRead}, caché creada {cacheCreation}";
 const TEXT_TOOLTIP_TOOLS = "Herramientas usadas: {count}";
@@ -320,7 +316,6 @@ const tracesElements = {
   end: document.getElementById("traces-end"),
   status: document.getElementById("traces-status"),
   cards: document.getElementById("runs-cards"),
-  summary: document.getElementById("run-summary"),
   chart: document.getElementById("run-chart"),
   detail: document.getElementById("run-detail")
 };
@@ -860,23 +855,6 @@ function agentIntervals(entry) {
   return lanes.flatMap((lane) => roundsOf(entry, lane)).filter((round) => Number.isFinite(round.start) && Number.isFinite(round.end));
 }
 
-/** Returns the seconds and percentages of Python and of the agents: agents are their rounds clipped to the run, Python is the rest. */
-function timeSplitOf(summary, entry) {
-  const span = runSpan(summary);
-  if (span === null || typeof summary.duration_seconds !== "number") {
-    return null;
-  }
-  const total = summary.duration_seconds;
-  const clipped = agentIntervals(entry)
-    .map((round) => ({ start: Math.max(round.start, span.start), end: Math.min(round.end, span.end) }))
-    .filter((round) => round.end > round.start);
-  const covered = mergeIntervals(clipped).reduce((sum, item) => sum + (item.end - item.start) / SECOND_MS, 0);
-  const agents = Math.min(covered, total);
-  const python = Math.max(total - agents, 0);
-  const percent = (seconds) => (total > 0 ? (seconds / total * PERCENT_SCALE).toFixed(PERCENT_DECIMALS) : (0).toFixed(PERCENT_DECIMALS));
-  return { python, agents, pythonPercent: percent(python), agentsPercent: percent(agents) };
-}
-
 /** Returns the horizontal position and width of an interval of the code row. */
 function codeRowRect(start, end, scale) {
   const x0 = LABEL_WIDTH + (start - scale.start) * scale.perMs;
@@ -1084,29 +1062,6 @@ function renderCascade(entry) {
   });
   tracesElements.chart.appendChild(buildCascadeHeader(state.jobSummary, blocks));
   tracesElements.chart.appendChild(chart);
-}
-
-/** Draws the job heading with its status, duration, tokens, cost and the Python/agents time split. */
-function renderSummary(summary, entry) {
-  tracesElements.summary.replaceChildren();
-  if (!summary) {
-    return;
-  }
-  tracesElements.summary.appendChild(el("h2", "", fill(TEXT_JOB_TITLE, { title: summary.title || summary.job_id })));
-  tracesElements.summary.appendChild(el("p", "meta", fill(TEXT_JOB_META, {
-    status: label(JOB_STATUS_LABELS, summary.status),
-    duration: formatDuration(summary.duration_seconds),
-    tokens: formatCount(summary.tokens),
-    agents: summary.agent_count,
-    cost: formatUsd(summary.cost_usd)
-  })));
-  const split = entry === undefined ? null : timeSplitOf(summary, entry);
-  if (split !== null) {
-    tracesElements.summary.appendChild(el("p", "meta", fill(TEXT_TIME_SPLIT, {
-      python: formatDuration(split.python), pythonPercent: split.pythonPercent,
-      agents: formatDuration(split.agents), agentsPercent: split.agentsPercent
-    })));
-  }
 }
 
 /** Builds the readable actor of an event ("revisor: reviewer", "orquestador"...). */
@@ -1340,14 +1295,13 @@ function restoreFocus(focusId) {
   }
 }
 
-/** Draws summary, cascade and detail of the selected run; on failure shows a notice and returns false so the same data is retried. */
+/** Draws cascade and detail of the selected run; on failure shows a notice and returns false so the same data is retried. */
 function paintRun(jobId, entry) {
   if (jobId !== state.jobId) {
     return true;
   }
   const focusId = focusedKey();
   try {
-    renderSummary(state.jobSummary, entry);
     renderCascade(entry);
     paintDetail(entry);
     setNotice("");
@@ -1363,7 +1317,6 @@ function paintRun(jobId, entry) {
 function paintSelection() {
   const entry = state.cache.get(state.jobId);
   if (entry === undefined) {
-    tracesElements.summary.replaceChildren();
     tracesElements.detail.replaceChildren();
     tracesElements.chart.replaceChildren(el("p", "empty", state.jobId === null ? TEXT_PICK_JOB : TEXT_LOADING_RUN));
     return;

@@ -358,7 +358,6 @@ def test_job_meta_template_carries_the_cost_and_both_views_fill_it_with_the_shar
     meta = re.search(r'const TEXT_JOB_META = "([^"]*)";', text).group(1)
 
     assert "{cost}" in meta
-    assert re.search(r"cost: formatUsd\(summary\.cost_usd\)", function_body(text, "renderSummary")) is not None
     assert re.search(r"cost: formatUsd\(job\.cost_usd\)", text) is not None
 
 
@@ -1141,18 +1140,6 @@ def test_gaps_without_agents_or_steps_are_python_other_and_the_last_one_runs():
     assert re.search(r'const TEXT_CODE_OTHER = "Python \(otro\)"', text)
 
 
-def test_time_split_is_total_minus_agents_and_the_summary_shows_both():
-    text = read_traces()
-    split = function_body(text, "timeSplitOf")
-    summary = function_body(text, "renderSummary")
-
-    assert split != ""
-    assert "duration_seconds" in split
-    assert "Math.max(" in split
-    assert "timeSplitOf(" in summary
-    assert "TEXT_TIME_SPLIT" in summary
-    assert "formatDuration(" in summary
-
 
 def test_paint_detail_shows_the_chosen_step_with_its_gates():
     body = function_body(read_traces(), "paintDetail")
@@ -1185,12 +1172,11 @@ def test_choosing_another_run_or_a_hash_clears_the_selected_step():
 
 CODE_ROW_CONSTANTS = (
     "LANE_CODE", "KIND_GATE", "KIND_AGENT_RUN", "MAIN_AGENT_PREFIX", "SECOND_MS", "STEP_ID_PREFIX", "GATE_ID_PREFIX",
-    "COORDINATOR_ACTOR", "STEP_RESULT_OK", "STEP_RESULT_FAILED", "TEXT_NO_VALUE", "GAP_MIN_MS", "PERCENT_SCALE",
-    "PERCENT_DECIMALS", "STATUS_RUNNING", "AGENT_ROW_ORDER",
+    "COORDINATOR_ACTOR", "STEP_RESULT_OK", "STEP_RESULT_FAILED", "TEXT_NO_VALUE", "GAP_MIN_MS", "STATUS_RUNNING", "AGENT_ROW_ORDER",
 )
 CODE_ROW_FUNCTIONS = (
     "laneSpan", "roundsOf", "codeLaneOf", "stepBoxes", "mergeIntervals", "uncoveredGaps", "runSpan", "agentIntervals",
-    "timeSplitOf", "extraLanes",
+    "extraLanes",
 )
 RUN_START = "2026-01-01T00:00:00Z"
 RUN_END = "2026-01-01T00:01:40Z"
@@ -1262,37 +1248,6 @@ def test_run_span_is_until_now_while_running_and_until_the_end_otherwise():
     assert run_code_row('runSpan({started_at: "bad", status: "approved"})') is None
 
 
-def split(lanes: list[dict], run: dict):
-    entry = {"timeline": lanes, "events": []}
-    return run_code_row(f"timeSplitOf({json.dumps(run)}, {json.dumps(entry)})")
-
-
-@needs_node
-def test_time_split_is_total_minus_the_union_of_agent_rounds_with_percentages_that_add_up():
-    result = split([agent_lane(0, 30), agent_lane(20, 30)], summary())
-
-    assert result == {"python": 50, "agents": 50, "pythonPercent": "50.0", "agentsPercent": "50.0"}
-
-
-@needs_node
-def test_time_split_clips_rounds_to_the_run_and_never_goes_negative():
-    result = split([agent_lane(90, 60)], summary())
-
-    assert result["agents"] == 10
-    assert result["python"] == 90
-    assert result["pythonPercent"] == "90.0"
-    assert split([agent_lane(0, 500)], summary())["python"] == 0
-
-
-@needs_node
-def test_time_split_with_a_zero_total_gives_zero_percentages_and_without_data_gives_nothing():
-    zero = split([], summary(total=0))
-
-    assert zero == {"python": 0, "agents": 0, "pythonPercent": "0.0", "agentsPercent": "0.0"}
-    assert split([], {"started_at": "bad", "status": "approved", "duration_seconds": 5}) is None
-    assert split([], {**summary(), "duration_seconds": None}) is None
-
-
 def boxes(steps=None, events=None) -> list[dict]:
     lane_code = {"lane_kind": "code", "steps": steps} if steps is not None else {"lane_kind": "code"}
     entry = {"timeline": [lane_code], "events": events or []}
@@ -1342,13 +1297,6 @@ def test_extra_lanes_leave_out_the_five_agent_rows_and_the_code_lane():
     assert [item["lane"]["agent_type"] for item in found] == ["orchestrator"]
 
 
-@needs_node
-def test_time_split_never_reports_more_agent_time_than_the_total_of_the_run():
-    result = split([agent_lane(0, 80)], summary(total=40))
-
-    assert result == {"python": 0, "agents": 40, "pythonPercent": "0.0", "agentsPercent": "100.0"}
-
-
 def number_constants(text, names):
     """Return the integer value of each named ``const NAME = <n>;`` in the source."""
     return {name: int(re.search(rf"const {name} = (\d+);", text).group(1)) for name in names}
@@ -1373,8 +1321,23 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
 
 
 def test_cascade_header_does_not_use_the_shared_session_note():
-    body = function_body(read_traces(), "renderSummary")
+    body = function_body(read_traces(), "buildCascadeHeader")
 
-    assert "TEXT_JOB_META" in body
-    assert "TEXT_TIME_SPLIT" in body
+    assert "TEXT_HEADER_PATH" in body
     assert "TEXT_SHARED_NOTE" not in body
+
+
+def test_the_summary_block_above_the_cascade_is_gone_and_the_header_keeps_the_live_badge():
+    text = read_traces()
+    body = function_body(text, "buildCascadeHeader")
+
+    assert "renderSummary" not in text
+    assert "run-summary" not in text
+    assert "TEXT_JOB_TITLE" not in text
+    assert "TEXT_TIME_SPLIT" not in text
+    assert "timeSplitOf" not in text
+    assert "PERCENT_SCALE" not in text
+    assert "PERCENT_DECIMALS" not in text
+    assert "TEXT_JOB_META" in text
+    assert "STATUS_RUNNING" in body and "TEXT_LIVE" in body
+    assert "run-summary" not in (Path(__file__).resolve().parent.parent / "board" / "dashboard.html").read_text(encoding="utf-8")
