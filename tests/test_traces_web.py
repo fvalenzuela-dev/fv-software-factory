@@ -512,7 +512,7 @@ def test_agent_rows_are_declared_in_flow_order_with_label_phase_phrase_and_icon(
     order = re.search(r"const AGENT_ROW_ORDER = \[(.*?)\];", text)
     assert order is not None
     assert re.findall(r'"([^"]+)"', order.group(1)) == ["explorer", "planner", "implementer", "reviewer", "test-reviewer"]
-    for map_name in ("AGENT_ROW_ICONS", "AGENT_ROW_PHASES", "AGENT_ROW_PHRASES"):
+    for map_name in ("AGENT_ROW_PHASES", "AGENT_ROW_PHRASES"):
         assert label_map_keys(text, map_name) == ["explorer", "planner", "implementer", "reviewer", "test-reviewer"]
 
 
@@ -565,6 +565,28 @@ def test_a_round_box_shows_state_phase_phrase_duration_marks_and_the_revision_la
         assert needle in body, needle
     assert 'const TEXT_ROUND_REVISION = "revisión {k}";' in text
     assert "round.number - 1" in body
+
+
+def test_a_round_box_takes_the_color_of_its_agent_and_has_no_accent_nor_separate_duration_line():
+    text = read_traces()
+    body = function_body(text, "buildRoundBox")
+
+    assert "agentColorClass(" in body
+    for retired in ("round-accent", "ACCENT_HEIGHT", "ROUND_LINE_DURATION", "round-duration"):
+        assert retired not in body, retired
+        assert retired not in text, retired
+    assert body.count("fitText(") >= 2
+
+
+def test_the_round_title_line_has_state_and_phase_on_the_left_and_the_clock_with_the_duration_on_the_right():
+    body = function_body(read_traces(), "buildRoundBox")
+
+    assert "TEXT_ROUND_TITLE" in body
+    assert "TEXT_CLOCK" in body
+    assert "formatDuration(" in body
+    assert "text-anchor" in body
+    assert "end" in body.split("text-anchor", 1)[1][:20]
+    assert "AGENT_ROW_PHRASES" in body
 
 
 def test_a_round_with_an_error_is_marked_with_the_error_class_and_a_running_one_is_dashed():
@@ -1383,3 +1405,81 @@ def test_paint_run_captures_the_scroll_before_drawing_and_restores_it_after():
 
     assert body.index("captureScroll(") < body.index("renderCascade(")
     assert body.index("restoreScroll(") > body.index("paintDetail(")
+
+
+def test_the_row_header_draws_a_robot_icon_before_the_name_and_colors_the_context_fill_with_the_agent():
+    text = read_traces()
+    body = function_body(text, "buildRowHeader")
+
+    assert "buildAgentIcon(" in body
+    assert body.index("buildAgentIcon(") < body.index("agent-name")
+    assert "buildModelLogo(" in body
+    assert "LOGO_SIZE + LOGO_GAP" in body
+    assert re.search(r'"context-fill "? ?\+ ?agentColorClass\(', body) is not None
+    assert "AGENT_ROW_ICONS" not in text
+    assert re.search(r"^const AGENT_ICON_PATH = ", text, re.MULTILINE) is not None
+    assert "agentColorClass(" in function_body(text, "buildAgentIcon")
+
+
+FIT_TEXT_CONSTANTS = ("ROUND_CHAR_WIDTH", "ELLIPSIS")
+AGENT_CLASS_CONSTANTS = ("AGENT_CLASS_PREFIX",)
+
+
+def run_pure(expression: str, constants_names: tuple, function_names: tuple):
+    """Evaluate an expression with the named top-level constants and functions of traces.js; return its JSON."""
+    assert NODE is not None
+    text = read_traces()
+    constants = []
+    for name in constants_names:
+        match = re.search(rf"^const {name} = .*?;$", text, re.MULTILINE)
+        assert match is not None, name
+        constants.append(match.group(0))
+    functions = []
+    for name in function_names:
+        body = function_body(text, name)
+        assert body != "", name
+        functions.append(body)
+    script = "\n".join(constants + functions + [f"console.log(JSON.stringify({expression}));"])
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(done.stdout)
+
+
+def fit_text(text: str, width: float):
+    return run_pure(f"fitText({json.dumps(text)}, {width})", FIT_TEXT_CONSTANTS, ("fitText",))
+
+
+def char_width() -> float:
+    return run_pure("ROUND_CHAR_WIDTH", FIT_TEXT_CONSTANTS, ("fitText",))
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_fit_text_keeps_a_text_that_fits():
+    assert fit_text("Implementar", char_width() * 11) == "Implementar"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_fit_text_cuts_a_long_text_with_an_ellipsis_inside_the_width():
+    result = fit_text("Escribe el código mínimo de la etapa", char_width() * 10)
+
+    assert result.endswith("…")
+    assert len(result) * char_width() <= char_width() * 10
+    assert result.startswith("Escribe e")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize("width", [0, -5, 0.5])
+def test_fit_text_returns_nothing_when_not_even_the_ellipsis_fits(width):
+    assert fit_text("Implementar", width * char_width()) == ""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_fit_text_of_an_empty_text_is_empty():
+    assert fit_text("", char_width() * 20) == ""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize("agent", ["explorer", "planner", "implementer", "reviewer", "test-reviewer"])
+def test_agent_color_class_names_the_class_of_each_agent_type(agent):
+    result = run_pure(f"agentColorClass({json.dumps(agent)})", AGENT_CLASS_CONSTANTS, ("agentColorClass",))
+
+    assert result == f"agent-{agent}"
