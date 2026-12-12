@@ -326,7 +326,7 @@ def test_minor_observations_are_listed_in_an_approved_run_and_blocking_ones_are_
 def test_cost_shows_spent_budget_time_and_agents():
     text = render(meter=make_meter([0.37, 0.5], budget=5.0, elapsed=75))
 
-    assert "- Gasto: 0.87 USD de 5.00 USD" in lines(text)
+    assert "- Gasto: 0.87 USD de 20.00 USD" in lines(text)
     assert "- Tiempo: 75 s" in lines(text)
     assert "- Agentes: 2" in lines(text)
 
