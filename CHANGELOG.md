@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.21.0] - 2026-12-12
+
 ## [0.20.1] - 2026-12-12
 
 ### Corregido
