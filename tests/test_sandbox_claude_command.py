@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 import pytest
 
 import claude_command
+import traces_context
 
 AGENT = "harness:implementer"
 PLUGIN_DIR = "/factory"
@@ -467,3 +468,13 @@ def test_parse_result_context_window_is_the_one_of_the_most_expensive_model():
 
 def test_parse_result_without_model_usage_has_no_context_window():
     assert claude_command.parse_result(output_without("modelUsage")).context_window is None
+
+
+def test_parse_result_accepts_the_context_window_cap_and_rejects_one_above():
+    cap = traces_context.MAX_CONTEXT_WINDOW
+
+    at_cap = claude_command.parse_result(output_with_model_usage({MODEL_A: model_entry(contextWindow=cap)}))
+    above = claude_command.parse_result(output_with_model_usage({MODEL_A: model_entry(contextWindow=cap + 1)}))
+
+    assert at_cap.context_window == cap
+    assert above.context_window is None

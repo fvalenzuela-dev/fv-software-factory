@@ -1070,3 +1070,14 @@ def test_lane_of_an_unknown_model_without_window_has_no_percent(conn):
 
     assert lane["context_window"] is None
     assert lane["context_percent"] is None
+
+
+def test_session_agents_a_later_start_with_a_window_replaces_the_previous_one():
+    events = [
+        {"kind": "agent_run", "stage": 1, "iteration": 1,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "m", "context_window": 500000}},
+        {"kind": "agent_start", "stage": 1, "iteration": 2,
+         "detail": {"agent": "fabrica:implementer", "session_id": "S", "model": "n", "context_window": 700000}},
+    ]
+
+    assert traces_query.session_agents(events) == {"S": ("implementer", 1, 2, "n", 700000)}
