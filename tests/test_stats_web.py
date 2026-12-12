@@ -1,4 +1,4 @@
-"""Structural tests for the "Estadísticas" tab of the board: ``board/stats.js`` and its panel in ``dashboard.html``.
+"""Structural tests for the statistics section of the board: ``board/stats.js`` and its collapsible section in ``dashboard.html``.
 
 There is no JavaScript runner in the project, so the sources are read as text (same approach and
 helpers as ``test_traces_web``). The numeric keys that need a Spanish label are taken from the real
@@ -33,7 +33,7 @@ STATS_PATH = BOARD_DIR / "stats.js"
 SHARED_NAMES = ("svg", "getJson", "formatDuration", "formatCount")
 STRING_CONSTANT = re.compile(r'^const ([A-Z][A-Z_0-9]+) = "([^"]*)";', re.MULTILINE)
 SHARED_CONSTANTS = (
-    "EVENT_TAB_SHOWN", "API_JOBS", "API_JOB_PREFIX", "TEXT_NO_TRACES", "TEXT_NO_JOBS", "TEXT_SHARED_NOTE",
+    "API_JOBS", "API_JOB_PREFIX", "TEXT_NO_TRACES", "TEXT_NO_JOBS", "TEXT_SHARED_NOTE",
 )
 PAGE_CONSTANTS = ("TEXT_STATUS_ONLINE", "PERCENT")
 PARAM_MARK = "*"
@@ -144,14 +144,13 @@ def test_reuses_page_and_traces_helpers_instead_of_redefining_them():
     assert "window.harnessShared" in text
 
 
-def test_traces_js_shares_its_helpers_and_announces_the_tab():
+def test_traces_js_shares_its_helpers():
     traces = read_source(TRACES_PATH)
     shared = re.search(r"window\.harnessShared = \{(.*?)\};", traces, re.DOTALL)
 
     assert shared is not None
     assert all(re.search(rf"\b{name}\b", shared.group(1)) for name in SHARED_NAMES)
     assert "AGENT_TYPE_LABELS" in shared.group(1) and "TEXT_SHARED" in shared.group(1)
-    assert "dispatchEvent(" in function_body(traces, "showTab")
 
 
 def string_constants(text: str) -> dict:
@@ -177,7 +176,7 @@ def test_shares_constants_with_traces_js_instead_of_redeclaring_them():
     assert [name for name in SHARED_CONSTANTS if not re.search(rf"\b{name}\b", destructured)] == []
     assert [name for name in SHARED_CONSTANTS + PAGE_CONSTANTS if f"const {name} =" in stats] == []
     assert [name for name in PAGE_CONSTANTS if f"const {name} =" not in page] == []
-    assert "addEventListener(EVENT_TAB_SHOWN" in stats
+    assert "EVENT_TAB_SHOWN" not in stats
 
 
 def test_every_api_route_used_by_the_tab_exists_in_the_server_table():
@@ -193,21 +192,19 @@ def test_every_api_route_used_by_the_tab_exists_in_the_server_table():
     assert sorted(used - server_route_paths()) == []
 
 
-def test_tab_id_and_every_looked_up_element_exist_in_the_dashboard():
+def test_every_looked_up_element_exists_in_the_dashboard_and_the_section_is_collapsible():
     text, page = read_stats(), read_source(DASHBOARD_PATH)
-    tab_id = string_constants(text)["TAB_STATS"]
 
-    assert f'id="{tab_id}"' in page
-    assert re.search(rf'id="{tab_id}"[^>]*role="tab"|role="tab"[^>]*id="{tab_id}"', page)
+    assert re.search(r'<details[^>]*id="stats-section"', page)
     assert [name for name in re.findall(r'getElementById\("([\w-]+)"\)', text) if f'id="{name}"' not in page] == []
 
 
-def test_refresh_button_and_tab_event_trigger_the_refresh():
+def test_refresh_button_and_the_opening_of_the_section_trigger_the_refresh():
     text = read_stats()
 
     assert 'refresh: document.getElementById("stats-refresh")' in text
     assert re.search(r'statsElements\.refresh\.addEventListener\("click", \(\) => refreshStats\(\)', text)
-    assert re.search(r"event\.detail === TAB_STATS\) \{\s*refreshStats\(\)", text)
+    assert re.search(r'statsElements\.section\.addEventListener\("toggle", \(\) => \{\s*if \(statsElements\.section\.open\) \{\s*refreshStats\(\)', text)
 
 
 def test_every_format_matches_the_type_of_the_key():
@@ -252,7 +249,7 @@ def test_empty_lists_show_no_data_instead_of_an_empty_chart_or_table():
 
 def test_dashboard_loads_stats_js_after_traces_js_and_drops_the_placeholder():
     text = read_source(DASHBOARD_PATH)
-    panel = re.search(r'id="panel-stats".*?\n</div>', text, re.DOTALL).group(0)
+    panel = re.search(r'<details[^>]*id="stats-section".*?</details>', text, re.DOTALL).group(0)
     ids = re.findall(r'getElementById\("([\w-]+)"\)', read_stats())
 
     assert re.search(r'<script src="traces\.js"></script>\s*<script src="stats\.js"></script>', text)

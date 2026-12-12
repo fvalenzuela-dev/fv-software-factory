@@ -679,7 +679,8 @@ def test_tool_marks_are_drawn_per_call_and_red_when_the_call_failed():
     assert "tool-mark" in body
     assert "STATUS_ERROR" in body and "tool-mark-error" in body
     assert "started_at" in body
-    assert "buildToolMark(" in function_body(text, "renderCascade")
+    assert "buildToolMark(" in function_body(text, "buildBar")
+    assert "callsOf(entry" in function_body(text, "renderCascade")
 
 
 def test_each_lane_shows_the_logo_of_its_model_with_a_generic_fallback_and_no_external_resource():
@@ -707,8 +708,9 @@ def test_the_detail_lists_gates_with_checked_verdicts_costs_and_tools():
     assert body != ""
     assert "buildGateList(" in body and "buildVerdictList(" in body
     assert "buildCostBlock(" in body and "buildToolCall(" in text
-    assert "KIND_GATE" in gates and "detail.checked" in gates and "detail.passed" in gates
-    assert "KIND_VERDICT" in verdicts and "detail.result" in verdicts and "detail.confidence" in verdicts
+    assert "KIND_GATE" in body and "KIND_VERDICT" in body
+    assert "detail.checked" in gates and "detail.passed" in gates
+    assert "detail.result" in verdicts and "detail.confidence" in verdicts
     assert "costRows" in function_body(text, "buildCostBlock")
 
 
@@ -737,7 +739,8 @@ def test_costs_by_agent_come_from_the_job_stats_and_the_helper_of_stats_js():
     text = read_traces()
 
     assert "SUFFIX_STATS" in text
-    assert "harnessShared.costRows" in text
+    assert "costRows" in function_body(text, "buildCostBlock")
+    assert "window.harnessShared" in function_body(text, "buildCostBlock")
 
 
 def test_stats_js_no_longer_depends_on_a_tab_and_shares_its_cost_rows():
