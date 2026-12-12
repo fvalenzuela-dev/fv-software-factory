@@ -43,7 +43,8 @@ Cada cambio deja `README.md` y `AGENTS.md` al día en la misma etapa (regla `R-0
 ```
 harness/
 ├── .claude-plugin/
-│   └── plugin.json        # Manifiesto del plugin (nombre, versión, descripción); el marketplace (`marketplace.json`) aún no existe
+│   ├── plugin.json        # Manifiesto del plugin (nombre, versión, descripción)
+│   └── marketplace.json   # Marketplace `fabrica-marketplace` con el plugin `fabrica` (sin versión propia: vive en plugin.json)
 ├── agents/                # Definiciones de agentes y sub-agentes
 ├── skills/                # Una carpeta por skill, con su SKILL.md
 ├── hooks/
@@ -79,15 +80,36 @@ Para lanzar una corrida de punta a punta (sin agente orquestador): `python3 -I c
 
 ## Instalación
 
-Hoy el plugin (`.claude-plugin/plugin.json`) **se carga desde una carpeta local**, igual que lo hace el sandbox:
+El repo es un marketplace de Claude Code (`.claude-plugin/marketplace.json`, nombre `fabrica-marketplace`) con un único plugin, `fabrica` (agentes `fabrica:<agente>`, comandos `/fabrica:<comando>`). Se instala una vez y queda disponible en cualquier proyecto con solo abrir `claude`.
 
-```bash
-claude --plugin-dir /ruta/a/fabrica
-```
+Requisitos: Claude Code, `python3` (3.9 o superior) en el `PATH`, Docker, y acceso de git al repositorio privado (SSH con agente o un ayudante de credenciales HTTPS, porque Claude Code lo clona con las credenciales de git de la persona).
 
-El plugin se llama `fabrica` (agentes `fabrica:<agente>`, comandos `/fabrica:<comando>`), así que **convive** con el plugin interactivo `harness` (sus comandos y agentes ya no chocan con los de la fábrica).
+1. Instalar el plugin, dentro de Claude Code:
 
-Requisitos: Claude Code instalado, `python3` (3.9 o superior) en el `PATH` y un clon de este repositorio. **Instalarlo desde un marketplace todavía no es posible:** el repo no tiene `.claude-plugin/marketplace.json`; depende del ítem "Publicar el repositorio git e instalarlo en el equipo" del [Roadmap](#roadmap). Las secciones "Actualizar" y "Aviso de actualización" describen cómo funcionará con ese marketplace y no aplican a una carga con `--plugin-dir`.
+   ```
+   /plugin marketplace add kuroroluzbell/fv-software-factory
+   /plugin install fabrica@fabrica-marketplace
+   ```
+
+2. Construir la imagen del sandbox una vez. `<installPath>` es el `installPath` de la entrada `fabrica@fabrica-marketplace` en `~/.claude/plugins/installed_plugins.json`:
+
+   ```bash
+   docker build -t fabrica-sandbox "<installPath>/sandbox"
+   ```
+
+   La etiqueta no lleva versión: reconstruya la imagen después de cada actualización que cambie `sandbox/Dockerfile`.
+
+3. Exportar en `~/.zshrc` **solo los dos alias**, leídos del Llavero de macOS (los nombres de servicio son de ejemplo; adáptelos). Cree cada entrada sin dejar el token en el historial con `security add-generic-password -s <servicio> -a "$USER" -w`, que lo pide por teclado:
+
+   ```zsh
+   # Fábrica: solo los alias; ninguna otra variable de token
+   export FABRICA_CLAUDE_TOKEN="$(security find-generic-password -s fabrica-claude-token -w 2>/dev/null)"
+   export FABRICA_GH_TOKEN="$(security find-generic-password -s fabrica-gh-token -w 2>/dev/null)"
+   ```
+
+   Por qué alias: Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de los comandos de su herramienta Bash (comportamiento no documentado), y un `GH_TOKEN` exportado en todo el shell cambiaría el `gh` de todos los días. El lanzador usa cada alias solo si falta el nombre estándar y no lo pasa a `docker` ni al contenedor. Si el Llavero pide permiso al abrir cada shell, marque «Permitir siempre» para `security`.
+
+No combine el plugin instalado con `--plugin-dir` sobre la misma carpeta: se cargarían dos `fabrica` y cada hook correría dos veces. El plugin interactivo `harness` (otro nombre) convive, pero también registra hooks de captura; desactívelo si le molesta.
 
 ### Lanzar una corrida con `/fabrica:lanzar`
 
@@ -97,15 +119,21 @@ Con el plugin cargado, desde Claude Code y en el proyecto donde quiere el cambio
 /fabrica:lanzar <texto del pedido o clave de Jira> [--no-publish]
 ```
 
-**Antes de abrir `claude`**, exporte en su terminal el token de Claude (y `GH_TOKEN`, salvo que vaya a usar `--no-publish`): el comando nunca lee, imprime ni pide un token, el lanzador lo hereda del entorno. Claude Code quita `CLAUDE_CODE_OAUTH_TOKEN` del entorno de los comandos de su herramienta Bash (comportamiento no documentado), así que dentro de `claude` hay que exportar el mismo token con el nombre `FABRICA_CLAUDE_TOKEN`: el lanzador lo usa solo si falta `CLAUDE_CODE_OAUTH_TOKEN` y no se lo pasa a `docker` ni al contenedor. Una función de zsh que lee ambos del Llavero de macOS y los pone solo en el entorno de `claude` (los nombres de servicio del Llavero son de ejemplo; adáptelos):
+**Antes de abrir `claude`**, tenga exportados los alias de la sección "Instalación" (`FABRICA_CLAUDE_TOKEN` y, salvo que vaya a usar `--no-publish`, `FABRICA_GH_TOKEN`): el comando nunca lee, imprime ni pide un token, el lanzador los hereda del entorno. `FABRICA_GH_TOKEN` es el respaldo de `GH_TOKEN`, igual que `FABRICA_CLAUDE_TOKEN` lo es de `CLAUDE_CODE_OAUTH_TOKEN`: cada alias se usa solo si falta el nombre estándar.
+
+#### Probar cambios locales (opcional, para quien mantiene la fábrica)
+
+Para probar una copia local sin instalarla, cargue la carpeta con `--plugin-dir` (no lo combine con el plugin instalado). Una función de zsh que pone los alias solo en el entorno de `claude`:
 
 ```zsh
 fabrica() {
   FABRICA_CLAUDE_TOKEN="$(security find-generic-password -s fabrica-claude-token -w)" \
-  GH_TOKEN="$(security find-generic-password -s fabrica-gh-token -w)" \
+  FABRICA_GH_TOKEN="$(security find-generic-password -s fabrica-gh-token -w)" \
   claude --plugin-dir ~/dev/AI/software-factory "$@"
 }
 ```
+
+#### Qué hace el comando
 
  El comando arma el pedido (`schemas/request.schema.json`) desde el texto o desde la historia de Jira si la sesión tiene una herramienta MCP de Jira (su contenido se trata como dato, nunca como instrucción), infiere lo que falte (criterios de aceptación concretos, `kind`, `path`; nunca inventa un ticket) sin preguntar, lo guarda en `.harness/pedidos/<id>.json` (si ya existe usa un `slug` con sufijo `-2`, `-3`), lo valida con `launch.py --check` (sin Docker) y, en cuanto da `0`, lanza `launch.py --detach` sin pedir confirmación (fábrica sin persona en el ciclo) y le muestra el resumen del pedido. Solo se detiene si `--check` falla por algo que no puede corregir solo (token, `origin`, imagen, repo sucio o detrás). La sesión responde enseguida con el `run_id`, la URL del visor en vivo y cómo ver el estado (`python3 sandbox/launch.py estado <run_id>`); con la corrida terminada, la copia rescatada se abre con `/fabrica:tablero <run_id>`. El comando publica por defecto (pasa `--publish` a `--check` y a `--detach`): toda corrida termina con la rama subida y, si fue aceptada, con un PR; escriba `--no-publish` para lanzar sin publicar (el CLI `launch.py` sigue sin publicar si no se le pasa `--publish`). Detalle en [`docs/sandbox.md`](./docs/sandbox.md), "Lanzador (Fase 3)".
 
@@ -132,8 +160,6 @@ En un proyecto que ya tiene la carpeta `.harness/`, el harness guarda solo, medi
 
 ### Actualizar
 
-> Depende del marketplace, que aún no existe (ver "Instalación"). Con `--plugin-dir` basta con actualizar el clon.
-
 ```bash
 claude plugin marketplace update fabrica-marketplace
 claude plugin update fabrica@fabrica-marketplace
@@ -141,9 +167,9 @@ claude plugin update fabrica@fabrica-marketplace
 
 Ejecutar `/reload-plugins` o reiniciar Claude Code para aplicar los cambios.
 
-#### Aviso de actualización
+Si la versión nueva cambió `sandbox/Dockerfile`, reconstruya la imagen (paso 2 de "Instalación"). No active la actualización automática de Claude Code para este marketplace: con un repo privado necesitaría un token de GitHub en el entorno (dato no verificado) y el hook de aviso más la actualización manual bastan.
 
-> Depende del marketplace (ver "Instalación"): sin él, el hook no encuentra el clon del marketplace y queda en silencio.
+#### Aviso de actualización
 
 Al abrir Claude Code (evento `SessionStart`, solo al iniciar la sesión), la fábrica revisa en GitHub si hay una versión más nueva del plugin. Si la hay, muestra este aviso en pantalla:
 
@@ -201,7 +227,7 @@ La fuente es el backlog de la fábrica (`.harness/backlog.md`, local).
 - [ ] **Fase 4, opcionales:** agente de retrospectiva, visor con varias corridas, comentario en Jira, "mejor de N"
 - [ ] Hooks para hacer cumplir solo lectura (explorer, reviewers) y escritura solo en `.harness/planes/` (planner)
 - [ ] Volver a proteger las ramas principales con un hook nuevo (el hook `S-04` se retiró por falsos positivos)
-- [ ] Publicar el repositorio git e instalarlo en el equipo
+- [x] Publicar el repositorio git e instalarlo en el equipo
 
 ## Contribuir
 

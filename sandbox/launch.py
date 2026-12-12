@@ -173,12 +173,8 @@ IMAGE_MISSING_MESSAGE = (
     "la imagen {image} no existe; constrúyala desde la carpeta de la fábrica ({factory}) con: {command}"
 )
 MISSING_TOKEN_MESSAGE = (
-    "falta {name} en el entorno; expórtela en esta terminal antes de lanzar (no se pasa como argumento)"
-)
-MISSING_CLAUDE_TOKEN_MESSAGE = (
-    f"falta {experiments.CLAUDE_TOKEN_NAME} en el entorno; expórtela en esta terminal antes de lanzar o, "
-    "si lanza desde Claude Code (que la quita del entorno de sus comandos), exporte "
-    f"{experiments.CLAUDE_TOKEN_ALIAS_NAME} antes de abrir claude (nunca como argumento)"
+    "falta {name} en el entorno; expórtela en esta terminal o, si lanza desde Claude Code (que puede quitarla "
+    "del entorno de sus comandos), exporte {alias} antes de abrir claude (nunca como argumento)"
 )
 INVALID_REQUEST_MESSAGE = "pedido inválido ({path}): {reason}"
 INVALID_CONFIG_MESSAGE = "configuración inválida: {detail}"
@@ -388,8 +384,8 @@ class Finish:
 def spawn_detached(command: List[str], log: BinaryIO) -> int:
     """Start ``command`` in a new session, without a shell or stdin, with its output in ``log``.
 
-    The environment is inherited as it is (``env=None``): the token of the terminal, or its alias, reaches
-    the process, whose own ``main`` resolves it again, and it never travels in the command line.
+    The environment is inherited as it is (``env=None``): the tokens of the terminal, or their aliases, reach
+    the process, whose own ``main`` resolves them again, and it never travels in the command line.
 
     Args:
         command: Program and arguments.
@@ -610,12 +606,25 @@ def check_base_freshness(repo: Path, git: GitRunner) -> Optional[str]:
     return STALE_BASE_MESSAGE.format(path=repo, count=behind) if behind else None
 
 
+def missing_token_message(name: str) -> str:
+    """Return the message for a missing token, naming it and the alias that backs it up.
+
+    Args:
+        name: Standard name of the token, a key of ``experiments.TOKEN_ALIASES``.
+
+    Returns:
+        The message, with no placeholder left.
+    """
+    return MISSING_TOKEN_MESSAGE.format(name=name, alias=experiments.TOKEN_ALIASES[name])
+
+
 def build_publish_plan(repo: Path, environ: Mapping[str, str], git: GitRunner) -> PublishPlan:
     """Read, before Docker, what ``--publish`` needs: the token, the origin and the base of the host repo.
 
     Args:
         repo: Project folder on the host.
-        environ: Environment of the terminal (only checked for ``GH_TOKEN``, never copied).
+        environ: Environment already resolved by ``experiments.with_token_aliases`` (only checked for
+            ``GH_TOKEN``, never copied).
         git: Git runner of the host.
 
     Returns:
@@ -625,7 +634,7 @@ def build_publish_plan(repo: Path, environ: Mapping[str, str], git: GitRunner) -
         LaunchError: If ``GH_TOKEN`` is missing, there is no ``origin`` or it is not GitHub, or ``HEAD`` is detached.
     """
     if not environ.get(experiments.GITHUB_TOKEN_NAME):
-        raise LaunchError(MISSING_TOKEN_MESSAGE.format(name=experiments.GITHUB_TOKEN_NAME))
+        raise LaunchError(missing_token_message(experiments.GITHUB_TOKEN_NAME))
     try:
         origin = git(str(repo), ORIGIN_ARGS).strip()
     except board.BoardError as error:
@@ -1456,7 +1465,7 @@ def validate_launch(options: argparse.Namespace, services: Services, check_docke
         LaunchError: With the reason (``RequestRejectedError`` carries every reason of the request).
     """
     if not services.environ.get(experiments.CLAUDE_TOKEN_NAME):
-        raise LaunchError(MISSING_CLAUDE_TOKEN_MESSAGE)
+        raise LaunchError(missing_token_message(experiments.CLAUDE_TOKEN_NAME))
     try:
         data = schema_check.read_json(str(options.request))
     except ValueError as error:
@@ -2027,7 +2036,7 @@ def main(
     arguments = list(sys.argv[1:] if argv is None else argv)
     services = Services(
         runner=runner or experiments.system_command_runner,
-        environ=experiments.with_claude_token_alias(os.environ if environ is None else environ),
+        environ=experiments.with_token_aliases(os.environ if environ is None else environ),
         now=now or datetime.now,
         clock=clock or time.monotonic,
         git=git,
