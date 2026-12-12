@@ -4,6 +4,9 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Agregado
+- Sandbox (`mutmut-en-sandbox`): la imagen `fabrica-sandbox` instala `mutmut==2.5.1` junto a `pytest`, `pytest-cov` y `diff-cover`, para que el `test-reviewer` mida la mutación (`T-11`) de las etapas críticas dentro del contenedor. Hay que reconstruir la imagen con `docker build -t fabrica-sandbox sandbox/`. Prueba en `tests/test_sandbox_image.py`.
+
 ## [0.16.0] - 2026-12-12
 
 ### Agregado
