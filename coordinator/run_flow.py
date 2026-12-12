@@ -27,6 +27,7 @@ import run_control
 import run_log
 import summary
 
+STEP_CREATE_BRANCH = "create_branch"
 EXIT_OK = 0
 EXIT_NOT_ACCEPTED = 1
 EXIT_USAGE = 2
@@ -170,7 +171,8 @@ def run_flow(setup: FlowSetup, tools: FlowTools) -> closing.CloseOutcome:
     """
     request = setup.request
     before = tools.git.snapshot(setup.root)
-    base_sha = tools.git.start_branch(setup.root, request.branch).base_sha
+    with tools.trace.step(STEP_CREATE_BRANCH, record_errors=False):
+        base_sha = tools.git.start_branch(setup.root, request.branch).base_sha
     interruption: Optional[BaseException] = None
     try:
         try:

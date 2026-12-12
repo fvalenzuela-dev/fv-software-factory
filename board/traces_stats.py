@@ -164,6 +164,7 @@ def _job_data(conn: sqlite3.Connection, job_id: str, now: str) -> Tuple[List[Row
         "tool_error_rate": error_rate,
         "approvals": {"reviewers": approved},
         "costs": {"agents": cost_rows, "total": cost_total},
+        "time_split": traces_query.time_split(events),
     }
     return timeline, stats
 
@@ -183,7 +184,9 @@ def job_stats(conn: sqlite3.Connection, job_id: str, now: Optional[str] = None) 
         ``tools`` (calls, errors, error rate), ``tool_error_rate`` (errors / closed calls;
         running calls do not count) and ``approvals`` (``reviewers`` counts the ``APROBADA`` verdicts of every round, and the old ones keep their
         batch in the key, so a stage re-reviewed and approved in another batch adds 2) and
-        ``costs`` (``agents``: one row per coordinator launch; ``total``: the cost of the run).
+        ``costs`` (``agents``: one row per coordinator launch; ``total``: the cost of the run) and
+        ``time_split`` (``python_seconds``: sum of the coordinator ``step`` durations; ``agents_seconds``:
+        sum of the ``agent_run`` durations; ``None`` when there are none).
     """
     return _job_data(conn, job_id, now or traces_store.utc_now_iso())[1]
 

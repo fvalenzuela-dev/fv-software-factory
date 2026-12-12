@@ -29,6 +29,8 @@ import run_log
 import run_trace
 import verdicts
 
+STEP_REPO_UNTOUCHED = "repo_untouched"
+STEP_COMBINE = "combine"
 HEAD_MISMATCH_MESSAGE = "El HEAD del repositorio es {found} y la ronda revisa {expected}."
 GIT_FAILED_MESSAGE = "No se pudo comprobar el repositorio: {detail}"
 VERDICT_OUTSIDE_MESSAGE = (
@@ -320,7 +322,10 @@ def _review_one(
         not_launched = None if launch.stop is not None else ReviewerAnswer(name, None, None, None)
         return not_launched, (), launch.stop
     text = answer_text(launch)
-    touched = check_repo(tools, setup.branch, setup.stage, iteration, before)
+    with tools.trace.step(STEP_REPO_UNTOUCHED, setup.stage, iteration) as step:
+        touched = check_repo(tools, setup.branch, setup.stage, iteration, before)
+        if touched:
+            step.fail(gates.REASON_SEPARATOR.join(touched))
     if touched:
         return ReviewerAnswer(name, text, None, None), touched, launch.stop
     if text is None:
@@ -377,6 +382,9 @@ def run_review_round(
             answers.append(answer)
         if failure or stop is not None:
             return RoundResult(iteration, head_sha, tuple(answers), None, failure, stop)
-    done, decision = attempt(tools.trace, tools.board.combine, setup.request.id)
+    with tools.trace.step(STEP_COMBINE, stage, iteration) as step:
+        done, decision = attempt(tools.trace, tools.board.combine, setup.request.id)
+        if not done:
+            step.fail(COMBINE_FAILED_MESSAGE)
     failure = () if done else (COMBINE_FAILED_MESSAGE,)
     return RoundResult(iteration, head_sha, tuple(answers), decision, failure, None)

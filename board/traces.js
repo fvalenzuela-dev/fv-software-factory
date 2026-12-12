@@ -97,6 +97,7 @@ const KIND_LABELS = {
   "plan_path": "Plan registrado",
   "phase": "Fase del coordinador",
   "gate": "Compuerta del coordinador",
+  "step": "Paso del coordinador",
   "agent_run": "Agente del coordinador terminó",
   "run_totals": "Totales de la corrida",
   "run_end": "Fin de la corrida"

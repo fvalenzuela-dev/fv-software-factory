@@ -72,6 +72,11 @@ PHASE_CLOSING = "closing"
 GATE_SUMMARY_COMMIT = "summary_commit"
 GATE_PUSH = "push"
 GATE_PULL_REQUEST = "pull_request"
+TRACE_STEP_SUMMARY = "summary"
+TRACE_STEP_SUMMARY_COMMIT = "summary_commit"
+TRACE_STEP_VERSION_COMMIT = "version_commit"
+TRACE_STEP_PUSH = "push"
+TRACE_STEP_PULL_REQUEST = "pull_request"
 SUMMARY_COMMIT_CHECKED = "commit del resumen en la rama de trabajo"
 PUSH_CHECKED = "git push de la rama de trabajo a origin"
 PULL_REQUEST_CHECKED = "gh pr create con el resumen como cuerpo"
@@ -409,6 +414,12 @@ def run_step(problems: List[str], step: str, call: Any, *arguments: Any, **keywo
         return None
 
 
+def _mark_failed(step: Any, problems: List[str], done: bool) -> None:
+    """Mark the step as failed, with the last problem as its detail, unless the step ``done``."""
+    if not done:
+        step.fail(problems[-1] if problems else None)
+
+
 def _gate(
     problems: List[str], tools: CloseTools, name: str, passed: bool, checked: str, reason: Optional[str] = None,
 ) -> None:
@@ -419,9 +430,11 @@ def _gate(
 def _commit_summary(problems: List[str], setup: CloseSetup, tools: CloseTools) -> Optional[str]:
     """Commit ``docs/tareas/<id>.md`` and return the sha, or ``None`` with a problem and a failed gate."""
     message = SUMMARY_COMMIT_TEMPLATE.format(scope=briefs.commit_scope(setup.request))
-    sha = run_step(
-        problems, STEP_COMMIT, tools.git.commit_file, tools.root, summary.summary_path(setup.request), message,
-    )
+    with tools.trace.step(TRACE_STEP_SUMMARY_COMMIT) as step:
+        sha = run_step(
+            problems, STEP_COMMIT, tools.git.commit_file, tools.root, summary.summary_path(setup.request), message,
+        )
+        _mark_failed(step, problems, sha is not None)
     _gate(problems, tools, GATE_SUMMARY_COMMIT, sha is not None, SUMMARY_COMMIT_CHECKED, None if sha else problems[-1])
     return sha
 
@@ -469,19 +482,29 @@ def _bump_version(problems: List[str], setup: CloseSetup, tools: CloseTools) -> 
 
     Nothing is written unless the whole bump is valid. A problem never changes the result of the run (D105).
     """
-    plan = run_step(problems, STEP_VERSION, _plan_version, tools.root, setup.request.kind, tools.today())
-    if isinstance(plan, versioning.VersionProblem):
-        problems.append(VERSION_NOT_BUMPED_MESSAGE.format(reason=run_log.one_line(plan.reason, PROBLEM_LIMIT)))
-        plan = None
-    sha = None
-    if plan is not None:
-        sha = run_step(problems, STEP_VERSION, _write_and_commit_version, setup, tools, plan)
-    done = sha is not None
+    with tools.trace.step(TRACE_STEP_VERSION_COMMIT) as step:
+        plan = run_step(problems, STEP_VERSION, _plan_version, tools.root, setup.request.kind, tools.today())
+        if isinstance(plan, versioning.VersionProblem):
+            problems.append(VERSION_NOT_BUMPED_MESSAGE.format(reason=run_log.one_line(plan.reason, PROBLEM_LIMIT)))
+            plan = None
+        sha = None
+        if plan is not None:
+            sha = run_step(problems, STEP_VERSION, _write_and_commit_version, setup, tools, plan)
+        done = sha is not None
+        _mark_failed(step, problems, done)
     _gate(problems, tools, GATE_VERSION_BUMP, done, VERSION_BUMP_CHECKED, None if done else problems[-1])
     return (plan.version, sha) if done else None
 
 
 def _push(problems: List[str], setup: CloseSetup, tools: CloseTools, expected_head: str) -> bool:
+    """Check the branch and push it as a traced step; return whether it was published (a refusal is a problem)."""
+    with tools.trace.step(TRACE_STEP_PUSH) as step:
+        done = _check_and_push(problems, setup, tools, expected_head)
+        _mark_failed(step, problems, done)
+    return done
+
+
+def _check_and_push(problems: List[str], setup: CloseSetup, tools: CloseTools, expected_head: str) -> bool:
     """Check the branch and push it; return whether it was published (a refusal is a problem)."""
     checks = run_step(
         problems, STEP_CHECKS, publish_checks, setup.request, setup.base_sha, setup.start_config_digest,
@@ -510,10 +533,12 @@ def _pull_request(problems: List[str], setup: CloseSetup, tools: CloseTools, bod
     if setup.base_branch is None:
         problems.append(NO_BASE_BRANCH_MESSAGE)
         return None
-    opened = run_step(
-        problems, STEP_PULL_REQUEST, open_pull_request, setup.request, setup.base_branch, body, tools.root,
-        setup.publish_timeout_s, tools.runner,
-    )
+    with tools.trace.step(TRACE_STEP_PULL_REQUEST) as step:
+        opened = run_step(
+            problems, STEP_PULL_REQUEST, open_pull_request, setup.request, setup.base_branch, body, tools.root,
+            setup.publish_timeout_s, tools.runner,
+        )
+        _mark_failed(step, problems, opened is not None and opened[0] is not None)
     if opened is None:
         _gate(problems, tools, GATE_PULL_REQUEST, False, PULL_REQUEST_CHECKED, problems[-1])
         return None
@@ -557,13 +582,15 @@ def close_run(setup: CloseSetup, ending: summary.RunEnding, tools: CloseTools) -
     version, version_commit = bumped if bumped is not None else (None, None)
     commits = run_step(problems, STEP_COMMITS, tools.git.commits, tools.root, setup.base_sha)
     changes = run_step(problems, STEP_CHANGES, tools.git.changed_paths, tools.root, setup.base_sha)
-    text = run_step(
-        problems, STEP_RENDER, summary.render_summary, request, ending, setup.base_sha, commits, changes,
-        setup.verification, tools.meter, tuple(problems),
-    )
     files = None
-    if text is not None:
-        files = run_step(problems, STEP_WRITE, summary.write_summary, tools.root, request, text)
+    with tools.trace.step(TRACE_STEP_SUMMARY) as step:
+        text = run_step(
+            problems, STEP_RENDER, summary.render_summary, request, ending, setup.base_sha, commits, changes,
+            setup.verification, tools.meter, tuple(problems),
+        )
+        if text is not None:
+            files = run_step(problems, STEP_WRITE, summary.write_summary, tools.root, request, text)
+        _mark_failed(step, problems, files is not None)
     if files is not None:
         problems.extend(files.reasons)
     tracked = files is not None and files.tracked is not None

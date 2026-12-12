@@ -147,6 +147,7 @@ Para ver las corridas de la fábrica del proyecto por fase, con las fichas de ca
 /fabrica:tablero
 ```
 
+- Cada paso del coordinador en Python (crear la rama, medir la suite, cada compuerta, la ronda de revisión, el resumen, el push y el PR) queda en las trazas con su inicio, fin y resultado; la API de la cascada los lista en el carril «Código» (`steps`) y la de estadísticas suma el tiempo de Python y el de los agentes (`time_split`) para ver dónde se va el tiempo de una corrida.
 - Levanta en segundo plano un servidor propio del plugin (`board/trace_server.py`) y muestra la URL (por defecto `http://127.0.0.1:8765/`; si el puerto está ocupado, propone otro con `--port`). Además del estado de los trabajos, el servidor responde con las trazas y las estadísticas guardadas en `.harness/traces.db` (la base se abre solo en lectura).
 - `/fabrica:tablero <run_id>` abre la copia rescatada de una corrida (`.harness/corridas/<run_id>/traces.db`) en solo lectura, sin `board.json` ni veredictos.
 - Solo escucha en `127.0.0.1` (la opción `--bind all` existe únicamente para el contenedor del sandbox, ver `docs/sandbox.md`; este comando nunca la usa), rechaza cualquier `Host` ajeno y sirve únicamente una lista blanca de archivos (la página del tablero, `/traces.js`, `/stats.js`, `board.json` y los veredictos de cada trabajo): nunca la base de trazas, los planes ni el código y los archivos con secretos del proyecto.

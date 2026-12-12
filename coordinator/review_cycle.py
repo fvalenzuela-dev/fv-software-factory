@@ -28,6 +28,9 @@ import launcher as launcher_module
 import review_round
 
 IMPLEMENTER_AGENT = "implementer"
+STEP_SUITE_BASE = "suite_base"
+STEP_SUITE_HEAD = "suite_head"
+STEP_RED_GREEN = "red_green"
 RESULT_NOT_ACCEPTED = "not_accepted"
 REASON_GATE_FAILED = "gate_failed"
 REASON_REVIEW_FAILED = "review_failed"
@@ -181,6 +184,27 @@ def _note(
     results.append(result)
 
 
+def _mark(step: Any, result: gates.GateResult) -> None:
+    """Mark a step as failed when its gate sent the work back or ended the run."""
+    if result.outcome in (gates.OUTCOME_RETURN, gates.OUTCOME_FAIL):
+        step.fail(gates.REASON_SEPARATOR.join(result.reasons))
+
+
+def _gated(
+    tools: CycleTools,
+    results: List[gates.GateResult],
+    name: str,
+    stage: Optional[int],
+    iteration: int,
+    compute: Callable[[], gates.GateResult],
+) -> None:
+    """Run ``compute`` as a traced step (failed if the gate says ``return`` or ``fail``) and note its gate."""
+    with tools.round.trace.step(name, stage, iteration) as step:
+        result = compute()
+        _mark(step, result)
+    _note(tools, results, result, stage, iteration)
+
+
 def _measure(
     setup: CycleSetup,
     tools: CycleTools,
@@ -200,11 +224,15 @@ def _measure(
     suite = None
     red_green = None
     if tdd_required:
-        suite = tools.measure_suite(tools.round.root, head_sha, review.base_sha, setup.measure_timeout_s)
-        _note(tools, results, gates.check_suite(suite, base=base_suite), review.stage, iteration)
+        with tools.round.trace.step(STEP_SUITE_HEAD, review.stage, iteration) as step:
+            suite = tools.measure_suite(tools.round.root, head_sha, review.base_sha, setup.measure_timeout_s)
+            suite_gate = gates.check_suite(suite, base=base_suite)
+            _mark(step, suite_gate)
+        _note(tools, results, suite_gate, review.stage, iteration)
     if review.with_test_reviewer and _worst(results) in gates.PASSING_OUTCOMES:
-        pairs = gates.phase_pairs(commits, briefs.commit_scope(review.request), round_k)
-        red_green = tools.red_green_evidence(tools.round.root, pairs, setup.measure_timeout_s)
+        with tools.round.trace.step(STEP_RED_GREEN, review.stage, iteration):
+            pairs = gates.phase_pairs(commits, briefs.commit_scope(review.request), round_k)
+            red_green = tools.red_green_evidence(tools.round.root, pairs, setup.measure_timeout_s)
     return suite, red_green
 
 
@@ -239,17 +267,32 @@ def check_implementation(
     git, root, stage = tools.round.git, tools.round.root, review.stage
     results: List[gates.GateResult] = []
     after = git.snapshot(root)
-    ancestry = git.ancestry(root, before.head, after.head)
-    untouched = gates.check_untouched(before, after, review.branch, ancestry, git.dirty_paths(root), True)
-    _note(tools, results, untouched, stage, iteration)
+
+    def untouched() -> gates.GateResult:
+        ancestry = git.ancestry(root, before.head, after.head)
+        return gates.check_untouched(before, after, review.branch, ancestry, git.dirty_paths(root), True)
+
+    _gated(tools, results, gates.GATE_UNTOUCHED, stage, iteration, untouched)
     commits = git.commits(root, review.base_sha)
     tdd_required = gates.needs_tdd(commits) if setup.tdd is None else setup.tdd
     scope = briefs.commit_scope(review.request)
-    _note(tools, results, gates.check_tdd(commits, scope, tdd_required, round_k), stage, iteration)
-    _note(tools, results, gates.check_paths(git.changed_paths(root, review.base_sha), setup.plan_files), stage, iteration)
+    _gated(
+        tools, results, gates.GATE_TDD, stage, iteration,
+        lambda: gates.check_tdd(commits, scope, tdd_required, round_k),
+    )
+    _gated(
+        tools, results, gates.GATE_PATHS, stage, iteration,
+        lambda: gates.check_paths(git.changed_paths(root, review.base_sha), setup.plan_files),
+    )
     mode = review.request.diff_mode
-    diff = tools.round.board.diff_check(review.base_sha, mode)
-    _note(tools, results, gates.check_size(diff, mode), stage, iteration)
+    diffs: List[Dict[str, Any]] = []
+
+    def size() -> gates.GateResult:
+        diffs.append(tools.round.board.diff_check(review.base_sha, mode))
+        return gates.check_size(diffs[0], mode)
+
+    _gated(tools, results, gates.GATE_SIZE, stage, iteration, size)
+    diff = diffs[0]
     suite = None
     red_green = None
     if _worst(results) in gates.PASSING_OUTCOMES:
@@ -372,7 +415,8 @@ def _base_failures(report: evidence.SuiteReport) -> Tuple[str, ...]:
 def _run(setup: CycleSetup, tools: CycleTools, state: _State) -> CycleOutcome:
     """Run the passes of the cycle; every end of it is a ``_Finish``."""
     review, round_tools = setup.review, tools.round
-    report = tools.measure_suite(round_tools.root, review.base_sha, None, setup.measure_timeout_s)
+    with round_tools.trace.step(STEP_SUITE_BASE, review.stage):
+        report = tools.measure_suite(round_tools.root, review.base_sha, None, setup.measure_timeout_s)
     state.base_suite = report
     state.previous_failures = _base_failures(report)
     review = dataclasses.replace(
