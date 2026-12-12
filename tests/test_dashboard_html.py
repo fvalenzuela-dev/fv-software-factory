@@ -177,3 +177,25 @@ def test_declares_the_bars_of_every_agent_type_including_explorer_and_code():
 
     assert ".bar-explorer" in text
     assert ".bar-code" in text
+
+
+NOTIFY_BUTTON_ELEMENT = re.compile(r"<button[^>]*id=\"traces-notify\"[^>]*>([^<]*)</button>")
+NOTIFY_DENIED_ELEMENT = re.compile(r"<[^>]*id=\"traces-notify-denied\"[^>]*>")
+
+
+def test_traces_notify_button_is_a_hidden_button_that_activates_notices():
+    match = NOTIFY_BUTTON_ELEMENT.search(read_dashboard())
+
+    assert match is not None
+    assert 'type="button"' in match.group(0)
+    assert "hidden" in match.group(0)
+    assert match.group(1).strip() == "Activar avisos"
+
+
+def test_traces_notify_denied_text_is_hidden_and_has_no_external_resources():
+    text = read_dashboard()
+    element = NOTIFY_DENIED_ELEMENT.search(text)
+
+    assert element is not None
+    assert "hidden" in element.group(0)
+    assert "http" not in element.group(0)
