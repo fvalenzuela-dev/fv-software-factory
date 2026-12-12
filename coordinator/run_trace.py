@@ -104,6 +104,7 @@ class RunTrace:
         iteration: Optional[int],
         session_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        actor: str = board.TRACE_ACTOR_ORCHESTRATOR,
     ) -> None:
         """Store one event; a failure of the database is ignored."""
         board.record_trace_event(
@@ -111,7 +112,7 @@ class RunTrace:
             kind,
             create_store=True,
             job_id=self._job_id,
-            actor=board.TRACE_ACTOR_ORCHESTRATOR,
+            actor=actor,
             session_id=session_id,
             agent_id=agent_id,
             stage=_valid_number(stage),
@@ -209,6 +210,30 @@ class RunTrace:
             self._record(KIND_STEP, detail, stage, iteration)
         except Exception:
             return
+
+    def launcher_step(
+        self, name: str, started_at: str, ended_at: str, duration_s: float, result: str
+    ) -> None:
+        """Record a step the launcher already measured (preparation of the container).
+
+        The event is a ``step`` with the actor ``launcher`` and the same ``detail`` as ``step``; the
+        times and the duration come from the launcher, not from this process.
+
+        Args:
+            name: Step name.
+            started_at: Start, ISO 8601 UTC.
+            ended_at: End, ISO 8601 UTC.
+            duration_s: Seconds the step lasted.
+            result: ``ok`` or ``failed``.
+        """
+        detail: Dict[str, Any] = {
+            "step": name,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "duration_s": _finite_or_none(duration_s),
+            "result": result,
+        }
+        self._record(KIND_STEP, detail, None, None, actor=board.TRACE_ACTOR_LAUNCHER)
 
     def agent(
         self,

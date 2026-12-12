@@ -37,6 +37,7 @@ from urllib.parse import urlsplit
 import claude_command
 import docker_command
 import experiment_checks
+import launch_steps
 import plugin_snapshot
 import rescue
 import sandbox_config
@@ -110,6 +111,12 @@ RESCUE_OK_STATUS = "ok"
 RESCUE_FAILED_STATUS = "failed"
 INVALID_CONFIG_MESSAGE = "invalid settings: {detail}"
 SNAPSHOT_FAILED_MESSAGE = "error: the plugin snapshot could not be built ({detail}); no agent was launched"
+STEP_BY_LABEL = {
+    "docker run": launch_steps.STEP_DOCKER_RUN,
+    "firewall": launch_steps.STEP_FIREWALL,
+    "clone": launch_steps.STEP_CLONE,
+    "mkdir": launch_steps.STEP_MKDIR,
+}
 PREPARATION_FAILED_MESSAGE = (
     "error: preparation step '{step}' failed with exit code {code}; "
     "no agent was launched and the container was kept for inspection"
@@ -688,7 +695,12 @@ def discard_snapshot(snapshot: Path) -> None:
     snapshot_tarball(snapshot).unlink(missing_ok=True)
 
 
-def snapshot_plugin(ctx: Context, factory_root: Path, source: str = plugin_snapshot.SOURCE_GIT) -> Optional[str]:
+def snapshot_plugin(
+    ctx: Context,
+    factory_root: Path,
+    source: str = plugin_snapshot.SOURCE_GIT,
+    collector: Optional[launch_steps.StepCollector] = None,
+) -> Optional[str]:
     """Take the snapshot of the plugin into the snapshot folder; nothing of Docker exists yet.
 
     Args:
@@ -697,9 +709,28 @@ def snapshot_plugin(ctx: Context, factory_root: Path, source: str = plugin_snaps
         source: ``git`` takes the snapshot with ``git archive HEAD`` (the default, the one the
             experiments use); ``copy`` builds the same tar from the folder itself, for a plugin that
             is not a git repo (``plugin_snapshot``).
+        collector: Receives the ``snapshot`` step (archive and untar together), if given.
 
     Returns:
         An error message, or ``None`` if the snapshot is ready (no container was created either way).
+    """
+    mark = collector.begin() if collector else None
+    failure = take_snapshot(ctx, factory_root, source)
+    if collector:
+        collector.end(launch_steps.STEP_SNAPSHOT, mark, failure is None)
+    return failure
+
+
+def take_snapshot(ctx: Context, factory_root: Path, source: str) -> Optional[str]:
+    """Archive the plugin and extract it into the snapshot folder (the work of ``snapshot_plugin``).
+
+    Args:
+        ctx: Shared context.
+        factory_root: Absolute path of this repository.
+        source: ``git`` or ``copy`` (see ``snapshot_plugin``).
+
+    Returns:
+        An error message, or ``None`` if the snapshot is ready.
     """
     snapshot = ctx.config.plugin_snapshot
     tarball = snapshot_tarball(snapshot)
@@ -717,24 +748,32 @@ def snapshot_plugin(ctx: Context, factory_root: Path, source: str = plugin_snaps
     return run_preparation_steps(ctx, steps)
 
 
-def run_preparation_steps(ctx: Context, steps: List[Tuple[str, List[str]]]) -> Optional[str]:
+def run_preparation_steps(
+    ctx: Context,
+    steps: List[Tuple[str, List[str]]],
+    collector: Optional[launch_steps.StepCollector] = None,
+) -> Optional[str]:
     """Run the preparation steps in order; the first one that fails stops them.
 
     Args:
         ctx: Shared context.
         steps: ``(label, command)`` pairs.
+        collector: Receives one measured step per command, named by ``STEP_BY_LABEL``, if given.
 
     Returns:
         The failure message of the first step that failed, or ``None``.
     """
     for label, args in steps:
+        mark = collector.begin() if collector else None
         code = ctx.run_plain(args, PREPARATION_TIMEOUT_S).returncode
+        if collector:
+            collector.end(STEP_BY_LABEL.get(label, label), mark, not code)
         if code:
             return PREPARATION_FAILED_MESSAGE.format(step=label, code=code)
     return None
 
 
-def start_container(ctx: Context) -> Optional[str]:
+def start_container(ctx: Context, collector: Optional[launch_steps.StepCollector] = None) -> Optional[str]:
     """Start the container, apply the firewall and clone the repo (none of them receives a token).
 
     The first step that fails stops the preparation; the container is left as it is for inspection
@@ -742,6 +781,7 @@ def start_container(ctx: Context) -> Optional[str]:
 
     Args:
         ctx: Shared context whose plugin snapshot is ready.
+        collector: Receives one measured step per command, if given.
 
     Returns:
         An error message, or ``None`` if the container is ready.
@@ -759,6 +799,7 @@ def start_container(ctx: Context) -> Optional[str]:
             ("clone", clone),
             ("mkdir", make_harness),
         ],
+        collector,
     )
 
 

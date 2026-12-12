@@ -61,6 +61,7 @@ import experiments  # noqa: E402
 import factory_experiments  # noqa: E402
 import git_client  # noqa: E402
 import infra_experiments  # noqa: E402
+import launch_steps  # noqa: E402
 import plugin_snapshot  # noqa: E402
 import publish as publish_module  # noqa: E402
 import rescue  # noqa: E402
@@ -1117,20 +1118,26 @@ class RunOutcome:
     stopped_by: Optional[str] = None
 
 
-def execute_run(ctx: experiments.Context, data: Dict[str, Any], total_timeout_s: float) -> RunOutcome:
+def execute_run(
+    ctx: experiments.Context,
+    data: Dict[str, Any],
+    total_timeout_s: float,
+    steps: Optional[Sequence[launch_steps.LaunchStep]] = None,
+) -> RunOutcome:
     """Run the coordinator; a host timeout or ``Ctrl-C`` becomes an outcome instead of an exception.
 
     Args:
         ctx: Shared context.
         data: Request document sent to ``run.py``.
         total_timeout_s: ``limits.total_timeout_s`` of the request.
+        steps: Preparation steps the launcher measured, delivered to ``run.py`` for the traces.
 
     Returns:
         The outcome of the run.
     """
     outcome = RunOutcome()
     try:
-        coordinator = factory_experiments.run_coordinator(ctx, data, total_timeout_s)
+        coordinator = factory_experiments.run_coordinator(ctx, data, total_timeout_s, steps)
     except subprocess.TimeoutExpired:
         outcome.stopped_by = STOPPED_BY_TIMEOUT
     except KeyboardInterrupt:
@@ -1668,26 +1675,30 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
     print(START_MESSAGE.format(run_id=run_id, container=container, repo=repo))
     if viewer_url:
         print(VIEWER_LINE.format(url=viewer_url))
-    failure = experiments.snapshot_plugin(ctx, experiments.FACTORY_ROOT, source)
+    collector = launch_steps.StepCollector(services.now, ctx.clock)
+    failure = experiments.snapshot_plugin(ctx, experiments.FACTORY_ROOT, source, collector)
     if failure:
         print(failure, file=sys.stderr)
         print(NO_CONTAINER_LINE, file=sys.stderr)
         save_result(record, {**base, "status": STATUS_FINISHED, "exit_code": EXIT_INFRA, "report": ctx.mask(failure)})
         experiments.discard_snapshot(snapshot)
         return EXIT_INFRA
-    failure = experiments.start_container(ctx)
+    failure = experiments.start_container(ctx, collector)
     if failure:
         print(failure, file=sys.stderr)
         print(PREPARATION_KEPT_MESSAGE.format(container=container), file=sys.stderr)
         return EXIT_INFRA
     viewer = VIEWER_OFF
     if viewer_port is not None:
-        viewer = VIEWER_UP if start_viewer(ctx, viewer_port) else VIEWER_FAILED
+        mark = collector.begin()
+        started = start_viewer(ctx, viewer_port)
+        collector.end(launch_steps.STEP_VIEWER, mark, started)
+        viewer = VIEWER_UP if started else VIEWER_FAILED
 
     outcome = RunOutcome()
     finish: Optional[Finish] = None
     try:
-        outcome = execute_run(ctx, data, parsed.limits.total_timeout_s)
+        outcome = execute_run(ctx, data, parsed.limits.total_timeout_s, collector.steps)
     finally:
         grace = viewer == VIEWER_UP and outcome.run_code is not None and outcome.stopped_by is None
         finish = finish_or_cut(
