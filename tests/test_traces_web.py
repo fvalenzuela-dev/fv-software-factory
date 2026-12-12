@@ -558,7 +558,7 @@ def test_batch_and_group_wording_is_gone_from_the_cascade():
     assert "TEXT_GROUP_SESSION" not in text
 
 
-def test_the_code_lane_comes_first_among_the_extra_lanes():
+def test_the_code_lane_is_not_an_extra_lane():
     text = read_traces()
     body = function_body(text, "extraLanes")
 
@@ -566,6 +566,7 @@ def test_the_code_lane_comes_first_among_the_extra_lanes():
     assert "LANE_CODE" in body
     assert "AGENT_ROW_ORDER" in body
     assert "extraLanes(" in function_body(text, "renderCascade")
+    assert "!==" in body.split("LANE_CODE")[0][-40:]
 
 
 def test_agent_rows_are_declared_in_flow_order_with_label_phase_phrase_and_icon():
@@ -1068,3 +1069,106 @@ def test_an_agent_run_without_a_measured_duration_falls_back_to_the_single_round
     assert rounds == [{
         "number": 1, "start": epoch(BASE_TIME), "end": epoch(BASE_TIME) + 120 * SECOND_MS, "running": False, "failed": False,
     }]
+
+
+COORDINATOR_STEP_NAMES = (
+    "create_branch", "suite_base", "untouched", "tdd", "paths", "size", "suite_head", "red_green",
+    "repo_untouched", "combine", "version_commit", "summary", "summary_commit", "push", "pull_request",
+)
+
+
+def test_step_labels_cover_every_coordinator_and_launcher_step():
+    import launch_steps
+    import review_cycle
+    import review_round
+    import run_flow
+    import closing
+
+    text = read_traces()
+    table = re.search(r"const STEP_LABELS = \{(.*?)\};", text, re.S)
+    assert table is not None
+    keys = set(re.findall(r"^\s*(\w+):", table.group(1), re.M))
+    assert set(COORDINATOR_STEP_NAMES) | set(launch_steps.STEP_NAMES) <= keys
+    assert run_flow.STEP_CREATE_BRANCH in keys
+    assert {review_cycle.STEP_SUITE_BASE, review_cycle.STEP_SUITE_HEAD, review_cycle.STEP_RED_GREEN} <= keys
+    assert {review_round.STEP_REPO_UNTOUCHED, review_round.STEP_COMBINE} <= keys
+    assert {closing.TRACE_STEP_PUSH, closing.TRACE_STEP_PULL_REQUEST, closing.TRACE_STEP_SUMMARY} <= keys
+
+
+def test_the_cascade_draws_the_code_row_before_the_agent_rows_without_a_condition():
+    body = function_body(read_traces(), "renderCascade")
+
+    assert "buildCodeRow(" in body
+    assert body.index("buildCodeRow(") < body.index("AGENT_ROW_ORDER.forEach")
+    assert "CODE_ROW_HEIGHT" in body.split("gridHeight =")[1].split(";")[0]
+
+
+def test_the_code_row_draws_each_step_with_scale_result_duration_and_click():
+    text = read_traces()
+    body = function_body(text, "buildCodeRow")
+
+    assert body != ""
+    assert "stepBoxes(" in body
+    assert "scale" in body
+    assert "TEXT_ROUND_OK" in body and "TEXT_ROUND_FAILED" in body
+    assert "formatDuration(" in body
+    assert "makeClickable(" in body
+    assert "textContent" in body
+    assert "step-mark" in body
+
+
+def test_step_boxes_turn_steps_without_valid_times_and_old_gates_into_marks():
+    body = function_body(read_traces(), "stepBoxes")
+
+    assert body != ""
+    assert "Number.isFinite" in body
+    assert "KIND_GATE" in body
+    assert "mark" in body
+
+
+def test_gaps_without_agents_or_steps_are_python_other_and_the_last_one_runs():
+    text = read_traces()
+    gaps = function_body(text, "uncoveredGaps")
+    row = function_body(text, "buildCodeRow")
+
+    assert gaps != ""
+    assert "roundsOf(" in row
+    assert "step-other" in row
+    assert "TEXT_CODE_OTHER" in row
+    assert "STATUS_RUNNING" in row
+    assert "step-running" in row
+    assert re.search(r'const TEXT_CODE_OTHER = "Python \(otro\)"', text)
+
+
+def test_time_split_is_total_minus_agents_and_the_summary_shows_both():
+    text = read_traces()
+    split = function_body(text, "timeSplitOf")
+    summary = function_body(text, "renderSummary")
+
+    assert split != ""
+    assert "duration_seconds" in split
+    assert "Math.max(" in split
+    assert "timeSplitOf(" in summary
+    assert "TEXT_TIME_SPLIT" in summary
+    assert "formatDuration(" in summary
+
+
+def test_paint_detail_shows_the_chosen_step_with_its_gates():
+    body = function_body(read_traces(), "paintDetail")
+
+    assert "state.stepId" in body
+    assert "buildStepDetail(" in body
+    detail = function_body(read_traces(), "buildStepDetail")
+    assert "KIND_GATE" in detail
+    assert "buildGateList(" in detail
+
+
+def test_dashboard_styles_the_code_row_with_theme_variables():
+    text = read_source(DASHBOARD_PATH)
+
+    for name in (".step-box", ".step-other", ".step-running", ".step-error", ".step-mark"):
+        assert name in text
+    rules = [line for line in text.splitlines() if line.startswith((".step-", ".cascade .step-"))]
+    used = set(re.findall(r"var\(--([\w-]+)\)", "\n".join(rules)))
+    assert used
+    assert all(text.count("--" + name + ":") >= 2 for name in used)
