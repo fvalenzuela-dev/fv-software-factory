@@ -933,3 +933,12 @@ def test_the_texts_of_the_bundle_checks_and_the_tip_are_the_expected_ones(tmp_pa
     assert no_summary_body.runner.named("gh")[0]["stdin"].startswith(
         "La rama no trae el resumen de la tarea (docs/tareas); revise sus commits."
     )
+
+
+def test_publish_sends_closes_to_gh_when_the_request_has_an_issue(scene):
+    scene.inputs = dataclasses.replace(scene.inputs, request=make_request(issue=42))
+
+    scene.run()
+
+    stdin = scene.runner.named("gh")[0]["stdin"]
+    assert stdin == SUMMARY_TEXT + "\n\nCloses #42" + closing.PR_FOOTER
