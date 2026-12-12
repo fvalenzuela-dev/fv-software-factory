@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.28.2] - 2026-12-12
+
 ### Corregido
 
 - Visor de trazas: la barra «CONTEXTO» usa la ventana real del modelo: la que informa Claude Code en `modelUsage.<modelo>.contextWindow` (guardada en `detail.context_window` del `agent_run`) o, si falta, la tabla de `board/traces_context.py`, ahora con 1 000 000 para `claude-opus-5*` y `claude-sonnet-5*` (antes 200 000, y el porcentaje salía unas 5 veces más alto).
