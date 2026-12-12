@@ -38,6 +38,8 @@ HARNESS_DIR_NAME = ".harness"
 RUNS_DIR = HARNESS_DIR_NAME + "/corridas"
 RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 PARENT_MARKER = ".."
+PR_URL_PATTERN = re.compile(r"https://[^\s\x00-\x1f\x7f]+")
+MAX_PR_URL_LENGTH = 2000
 BOARD_FILE_NAME = "board.json"
 BOARD_TEMP_PREFIX = "board-"
 BOARD_FILE_MODE = 0o644
@@ -127,6 +129,7 @@ COMMAND_VERDICT_PATH = "verdict-path"
 COMMAND_VERDICT = "verdict"
 COMMAND_DASHBOARD = "dashboard"
 COMMAND_PLAN_PATH = "plan-path"
+COMMAND_RUN_END = "run-end"
 
 VERDICT_APPROVED = "APROBADA"
 VERDICT_REJECTED = "RECHAZADA"
@@ -135,6 +138,7 @@ VERDICT_RESULTS = (VERDICT_APPROVED, VERDICT_REJECTED, VERDICT_MANUAL_REVIEW)
 
 TRACE_ACTOR_ORCHESTRATOR = "orchestrator"
 TRACE_ACTOR_REVIEWER_PREFIX = "reviewer:"
+TRACE_ACTOR_LAUNCHER = "launcher"
 TRACE_KIND_JOB_START = "job_start"
 TRACE_KIND_STAGE_SET = "stage_set"
 TRACE_KIND_REVIEW_START = "review_start"
@@ -143,6 +147,7 @@ TRACE_KIND_CLOSE = "close"
 TRACE_KIND_PLAN_PATH = "plan_path"
 TRACE_KIND_AGENT_RUN = "agent_run"
 TRACE_KIND_RUN_TOTALS = "run_totals"
+TRACE_KIND_RUN_END = "run_end"
 
 REASON_MANUAL_REVIEW = "manual_review"
 REASON_LOW_CONFIDENCE = "low_confidence"
@@ -186,6 +191,8 @@ UNREADABLE_BOARD_MESSAGE = (
     "No se pudo leer {path} como un tablero válido. No se modificó nada; "
     "corrija o elimine el archivo y vuelva a intentarlo."
 )
+INVALID_RUN_ID_MESSAGE = "El valor de --run-id no es válido: {value!r} no es un nombre de carpeta simple."
+INVALID_PR_URL_MESSAGE = "El valor de --pr-url no es válido: use una URL https:// sin espacios ni caracteres de control, de hasta {max} caracteres."
 INVALID_PORT_MESSAGE = "El puerto {value} no es válido; use un número entre {min} y {max}."
 DASHBOARD_SERVER_ERROR_MESSAGE = "No se encontró el servidor del tablero {script} (trace_server.py)."
 DASHBOARD_FOLDER_ERROR_MESSAGE = "No se pudo crear la carpeta {folder}: {detail}."
@@ -1430,6 +1437,30 @@ def record_verdict(root: str, args: argparse.Namespace) -> None:
     )
 
 
+def run_end(root: str, args: argparse.Namespace) -> None:
+    """Leave a ``run_end`` event with the run id and, if there is one, the pull request URL.
+
+    The live viewer reads it from ``traces.db`` to tell the person that the run ended. It does not
+    touch ``board.json``, and the database is never created here.
+
+    Args:
+        root: Project root.
+        args: Parsed options of ``run-end``.
+
+    Raises:
+        BoardError: If ``--run-id`` is not a plain folder name or ``--pr-url`` is not a safe ``https://`` URL.
+    """
+    if not is_safe_run_id(args.run_id):
+        raise BoardError(INVALID_RUN_ID_MESSAGE.format(value=args.run_id))
+    pr_url = args.pr_url
+    if pr_url is not None and not (len(pr_url) <= MAX_PR_URL_LENGTH and PR_URL_PATTERN.fullmatch(pr_url)):
+        raise BoardError(INVALID_PR_URL_MESSAGE.format(max=MAX_PR_URL_LENGTH))
+    record_trace_event(
+        root, TRACE_KIND_RUN_END, job_id=args.id, actor=TRACE_ACTOR_LAUNCHER,
+        detail={"run_id": args.run_id, "pr_url": pr_url},
+    )
+
+
 def is_safe_run_id(run_id: str) -> bool:
     """Tell whether a run id is a plain folder name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
 
@@ -1551,6 +1582,11 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--branch", required=True)
     plan.add_argument("--date", required=True)
 
+    end = subparsers.add_parser(COMMAND_RUN_END, help="Deja el aviso de fin de la corrida para el visor.")
+    end.add_argument("--id", required=True)
+    end.add_argument("--run-id", required=True)
+    end.add_argument("--pr-url", default=None)
+
     next_k_parser = subparsers.add_parser(
         COMMAND_NEXT_K, help="Imprime el número de la próxima ronda de corrección."
     )
@@ -1578,6 +1614,7 @@ HANDLERS = {
     COMMAND_VERDICT_PATH: verdict_path,
     COMMAND_VERDICT: record_verdict,
     COMMAND_PLAN_PATH: plan_path,
+    COMMAND_RUN_END: run_end,
     COMMAND_NEXT_K: next_k,
     COMMAND_DIFF_CHECK: diff_check,
     COMMAND_COMBINE: combine_verdicts,

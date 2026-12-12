@@ -253,3 +253,57 @@ def test_state_command_does_not_create_the_database_when_it_does_not_exist(tmp_p
     assert exit_code == SUCCESS_EXIT_CODE
     assert (tmp_path / ".harness" / "board.json").exists()
     assert not (tmp_path / ".harness" / "traces.db").exists()
+
+
+RUN_ID = "demo-20261212-101500"
+PR_URL = "https://github.com/owner/repo/pull/7"
+ACTOR_LAUNCHER = "launcher"
+LONG_URL = "https://github.com/" + "a" * 3000
+INVALID_RUN_END_OPTIONS = [
+    pytest.param(("--run-id", "../evil"), "--run-id", id="run-id-with-parent-marker"),
+    pytest.param(("--run-id", RUN_ID, "--pr-url", "http://github.com/o/r/pull/1"), "--pr-url", id="url-not-https"),
+    pytest.param(("--run-id", RUN_ID, "--pr-url", PR_URL + "\nInjected"), "--pr-url", id="url-with-line-break"),
+    pytest.param(("--run-id", RUN_ID, "--pr-url", "https://github.com/o/r/pull/1 x"), "--pr-url", id="url-with-space"),
+    pytest.param(("--run-id", RUN_ID, "--pr-url", LONG_URL), "--pr-url", id="url-too-long"),
+]
+
+
+def test_run_end_appends_event_with_launcher_actor_run_id_and_pr_url(harness_root):
+    start_job(harness_root)
+    board_before = board_path(harness_root).read_bytes()
+
+    exit_code = run(harness_root, "run-end", "--id", JOB_ID, "--run-id", RUN_ID, "--pr-url", PR_URL)
+
+    events = events_of(harness_root, "run_end")
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert len(events) == 1
+    assert events[0]["job_id"] == JOB_ID
+    assert events[0]["actor"] == ACTOR_LAUNCHER
+    assert events[0]["detail"] == {"run_id": RUN_ID, "pr_url": PR_URL}
+    assert board_path(harness_root).read_bytes() == board_before
+
+
+def test_run_end_without_pr_url_records_a_null_pr_url(harness_root):
+    exit_code = run(harness_root, "run-end", "--id", JOB_ID, "--run-id", RUN_ID)
+
+    events = events_of(harness_root, "run_end")
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert events[0]["detail"] == {"run_id": RUN_ID, "pr_url": None}
+
+
+@pytest.mark.parametrize("options, option_name", INVALID_RUN_END_OPTIONS)
+def test_run_end_with_invalid_data_exits_2_naming_the_option_and_appends_no_event(
+    harness_root, capsys, options, option_name
+):
+    exit_code = run(harness_root, "run-end", "--id", JOB_ID, *options)
+
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    assert option_name in capsys.readouterr().err
+    assert events_of(harness_root, "run_end") == []
+
+
+def test_run_end_does_not_create_the_database_when_it_does_not_exist(tmp_path):
+    exit_code = run(tmp_path, "run-end", "--id", JOB_ID, "--run-id", RUN_ID)
+
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert not (tmp_path / ".harness" / "traces.db").exists()

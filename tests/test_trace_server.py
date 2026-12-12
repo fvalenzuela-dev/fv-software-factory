@@ -764,3 +764,29 @@ def test_the_apis_return_the_costs_of_the_job_the_job_list_and_the_overall_stats
     assert jobs["jobs"][0]["cost_usd"] == 0.5
     assert overall["stats"]["cost_usd"] == 0.5
     assert overall["stats"]["avg_job_cost_usd"] == 0.5
+
+
+def test_api_jobs_carries_the_run_id_and_pr_url_of_the_run_end_event_and_the_whitelist_is_unchanged(
+    project, start_server
+):
+    root = project[0]
+    seed_traces(root)
+    conn = traces_store.open_store(str(root))
+    add_event(conn, "close", 60, detail={"result": "approved"})
+    add_event(
+        conn, "run_end", 61, actor="launcher",
+        detail={"run_id": "web-20261212-101500", "pr_url": "https://github.com/o/r/pull/7"},
+    )
+    conn.close()
+    server = start_server()
+
+    status, _, payload = get_json(server, "/api/jobs")
+
+    [job] = payload["jobs"]
+    assert status == OK
+    assert job["status"] == "approved"
+    assert job["branch"] is None or isinstance(job["branch"], str)
+    assert job["run_id"] == "web-20261212-101500"
+    assert job["pr_url"] == "https://github.com/o/r/pull/7"
+    assert get(server, "/traces.db")[0] == NOT_FOUND
+    assert get(server, "/.harness/traces.db")[0] == NOT_FOUND

@@ -40,6 +40,7 @@ KIND_JOB_START = board.TRACE_KIND_JOB_START
 KIND_PLAN_PATH = board.TRACE_KIND_PLAN_PATH
 KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
 KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
+KIND_RUN_END = board.TRACE_KIND_RUN_END
 USAGE_COLUMNS = (
     ("input", "input_tokens"),
     ("output", "output_tokens"),
@@ -442,6 +443,15 @@ def _first_detail(events: Sequence[Row], key: str) -> Optional[Any]:
     return None
 
 
+def _run_end_text(events: Sequence[Row], key: str) -> Optional[str]:
+    """Return ``detail[key]`` of the latest ``run_end`` event when it is text, else ``None``."""
+    for event in reversed(events):
+        if event["kind"] == KIND_RUN_END:
+            value = event["detail"].get(key)
+            return value if isinstance(value, str) else None
+    return None
+
+
 def job_summary(conn: sqlite3.Connection, job_id: str, now: str, costs: Optional[Row] = None) -> Row:
     """Build the list entry of one job.
 
@@ -468,6 +478,8 @@ def job_summary(conn: sqlite3.Connection, job_id: str, now: str, costs: Optional
         "title": _first_detail(events, "title"),
         "branch": _first_detail(events, "branch"),
         "status": _job_status(events),
+        "run_id": _run_end_text(events, "run_id"),
+        "pr_url": _run_end_text(events, "pr_url"),
         "started_at": started_at,
         "ended_at": ended_at,
         "duration_seconds": span["duration_seconds"],
@@ -488,7 +500,8 @@ def list_jobs(conn: sqlite3.Connection, now: Optional[str] = None) -> List[Row]:
         One dictionary per job with ``job_id``, ``title``, ``branch``, ``status``
         (``running`` or the closing result), ``started_at``, ``ended_at``,
         ``duration_seconds``, ``tokens`` (consumed, ``None`` counted as 0), ``agent_count`` and
-        ``cost_usd`` (``None`` when the job has no cost events).
+        ``cost_usd`` (``None`` when the job has no cost events), and ``run_id`` and ``pr_url`` (from the
+        latest ``run_end`` event; ``None`` when there is none or the value is not text).
     """
     current = now or traces_store.utc_now_iso()
     jobs = [job_summary(conn, row["job_id"], current) for row in query_rows(conn, JOB_IDS_SQL)]

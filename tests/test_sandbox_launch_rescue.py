@@ -5,6 +5,7 @@ remote of the stale-base case are real temporary git repos.
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -730,3 +731,143 @@ def test_rescatar_refuses_a_job_that_is_not_the_one_of_the_branch_even_if_the_ru
     assert code == launch.EXIT_USAGE
     assert "no corresponde" in capsys.readouterr().err
     assert runner.calls == []
+
+
+# ---------------------------------------------------------------- viewer grace and the end notice
+
+BOARD_SCRIPT = "/factory/board/board.py"
+RUN_END_PROBLEM_FRAGMENT = "aviso de fin"
+TRACES_JS_PATH = Path(__file__).resolve().parent.parent / "board" / "traces.js"
+VIEWER_POLL_INTERVALS_IN_GRACE = 2
+GRACE_RUN_END_PR_URL = "https://github.com/owner/repo/pull/12"
+CALL_ENVIRONMENT = "env"
+
+
+def is_run_end(args):
+    return is_exec(args) and "run-end" in args
+
+
+class SleepLog(FakeTime):
+    """A fake clock that notes how many docker calls had happened at each sleep."""
+
+    def __init__(self, runner, **kwargs):
+        super().__init__(**kwargs)
+        self.runner = runner
+        self.calls_at_sleep = []
+
+    def sleep(self, seconds):
+        super().sleep(seconds)
+        self.calls_at_sleep.append(len(self.runner.calls))
+
+
+def test_the_grace_covers_at_least_two_polls_of_the_page():
+    text = TRACES_JS_PATH.read_text(encoding="utf-8")
+    poll_ms = int(re.search(r"POLL_INTERVAL_MS\s*=\s*(\d+)", text).group(1))
+
+    assert launch.VIEWER_GRACE_S * 1000 >= VIEWER_POLL_INTERVALS_IN_GRACE * poll_ms
+
+
+def test_run_end_command_runs_board_py_with_the_run_id_and_only_a_known_pr_url():
+    with_pr = launch.run_end_command(JOB_ID, RUN_ID, GRACE_RUN_END_PR_URL)
+    without_pr = launch.run_end_command(JOB_ID, RUN_ID, None)
+
+    assert BOARD_SCRIPT in with_pr and "run-end" in with_pr
+    assert f"--id={JOB_ID}" in with_pr and f"--run-id={RUN_ID}" in with_pr
+    assert f"--pr-url={GRACE_RUN_END_PR_URL}" in with_pr
+    assert "--root=/workspace/repo" in with_pr
+    assert not any(part.startswith("--pr-url") for part in without_pr)
+
+
+def test_a_run_that_finished_by_itself_with_the_viewer_up_leaves_the_end_waits_the_grace_and_then_closes(
+    tmp_path, project
+):
+    runner = LaunchRunner()
+    ticker = SleepLog(runner)
+
+    code = launch_main(tmp_path, project, runner, time_source=ticker)
+
+    assert code == 0
+    end = runner.matching(is_run_end)[0]
+    assert end.args[end.args.index("-u") + 1] == "factory"
+    assert CLAUDE_TOKEN not in getattr(end, CALL_ENVIRONMENT)
+    assert_in_order(runner, [is_run_script, is_host_fetch, is_run_end, is_backup, is_traces_cp, is_stop, is_remove])
+    assert sum(ticker.sleeps) >= launch.VIEWER_GRACE_S
+    assert runner.find(is_traces_cp) < min(ticker.calls_at_sleep)
+    assert max(ticker.calls_at_sleep) <= runner.find(is_stop)
+
+
+@pytest.mark.parametrize("variant", ["no viewer", "viewer failed"])
+def test_without_a_live_viewer_there_is_no_grace_and_no_run_end(tmp_path, project, variant):
+    runner = LaunchRunner(fail_when=is_viewer_start if variant == "viewer failed" else None)
+    ticker = FakeTime()
+    extra = ["--no-viewer"] if variant == "no viewer" else []
+
+    code = launch_main(tmp_path, project, runner, extra=extra, time_source=ticker)
+
+    assert code == 0
+    assert ticker.sleeps == []
+    assert not runner.has(is_run_end)
+    assert runner.has(is_stop) and runner.has(is_remove)
+
+
+def test_a_cut_run_does_not_wait_the_grace_nor_write_the_end(tmp_path, project):
+    runner = LaunchRunner(interrupt=True, pids_polls=2)
+    ticker = FakeTime()
+
+    code = launch_main(tmp_path, project, runner, time_source=ticker)
+
+    assert code == launch.EXIT_STOPPED
+    assert not runner.has(is_run_end)
+    assert ticker.sleeps == [STOP_POLL_S, STOP_POLL_S]
+
+
+def test_a_ctrl_c_during_the_grace_skips_the_rest_and_the_container_is_closed_anyway(tmp_path, project):
+    runner = LaunchRunner()
+
+    code = launch_main(tmp_path, project, runner, time_source=FakeTime(interrupt_on_sleep=True))
+
+    assert code == 0
+    assert runner.has(is_run_end)
+    assert runner.find(is_traces_cp) < runner.find(is_stop) < runner.find(is_remove)
+    assert result_json(project)["container_kept"] is False
+
+
+def test_a_failed_run_end_is_a_masked_problem_and_changes_neither_the_grace_nor_the_exit_code(
+    tmp_path, project, capsys
+):
+    runner = LaunchRunner(fail_when=is_run_end)
+    ticker = FakeTime()
+
+    code = launch_main(tmp_path, project, runner, time_source=ticker)
+
+    assert code == 0
+    assert sum(ticker.sleeps) >= launch.VIEWER_GRACE_S
+    assert runner.find(is_traces_cp) < runner.find(is_stop) < runner.find(is_remove)
+    assert RUN_END_PROBLEM_FRAGMENT in capsys.readouterr().out
+
+
+def test_rescatar_neither_waits_a_grace_nor_writes_the_end(project):
+    write_result_file(project)
+    runner = LaunchRunner(pids_polls=1)
+    ticker = FakeTime()
+
+    code = rescue_main(project, runner, time_source=ticker)
+
+    assert code == 0
+    assert not runner.has(is_run_end)
+    assert launch.VIEWER_GRACE_S not in ticker.sleeps
+    assert runner.has(is_stop) and runner.has(is_remove)
+
+
+def test_an_unexpected_error_while_leaving_the_end_is_a_masked_problem_and_the_container_is_still_closed(
+    tmp_path, project, capsys
+):
+    runner = LaunchRunner(crash_when=is_run_end)
+
+    code = launch_main(tmp_path, project, runner)
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "RuntimeError: boom [masked]" in out
+    assert CLAUDE_VALUE not in out
+    assert runner.find(is_traces_cp) < runner.find(is_stop) < runner.find(is_remove)

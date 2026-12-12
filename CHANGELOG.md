@@ -4,6 +4,11 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.16.0] - 2026-12-12
+
+### Agregado
+- Visor en vivo (`visor-fin-de-corrida`, issue #12): cuando el trabajo de la corrida queda cerrado, la página (`board/traces.js`) muestra un aviso de fin con el resultado en español, la rama, el PR si lo hay y el comando `/fabrica:tablero <run_id>`; si después pierde la conexión dice «La corrida terminó y el visor se apagó» en lugar de «reintentando». El lanzador (`sandbox/launch.py`) espera una gracia corta, solo con el visor activo, después de rescatar `traces.db` y antes de detener el contenedor (un `Ctrl-C` o un corte la saltan; `rescatar` no cambia). La lista blanca del servidor no cambia (`S-01`). Pruebas en `tests/test_traces_web.py`, `tests/test_dashboard_html.py`, `tests/test_traces_query.py`, `tests/test_board_traces.py`, `tests/test_trace_server.py`, `tests/test_sandbox_launch_rescue.py` y `tests/test_sandbox_launch_publish.py`.
+
 ### Cambiado
 - Coordinador (`presupuesto-20-usd`, issue #14): el presupuesto por defecto de una corrida sube de 5 a 20 USD (`DEFAULT_BUDGET_USD` en `coordinator/request.py`); `limits.budget_usd` y `--budget-usd` siguen mandando, y `agent_timeout_s` (900) y `total_timeout_s` (3 600) no cambian.
 - Planner (`quitar-tope-etapa`, issue #11): se quita el tope de tamaño de la etapa; el plan cubre la tarea completa aunque pase de 8 archivos o 400 líneas. El esquema deja de limitar `stage.files` y `stage.estimated_lines`, el `planner` ya no bloquea por tamaño ni por «varios objetivos», `board.py` elimina `MAX_STAGE_FILES` y `MAX_STAGE_LINES` (`diff-check --mode stage` mide sin umbrales, con `limits` `{}` y `exceeded` `[]`) y `gates.check_size` en `stage` siempre pasa. El camino directo no cambia.
