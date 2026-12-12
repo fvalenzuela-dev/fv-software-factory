@@ -73,9 +73,11 @@ const ROUND_MIN_WIDTH = 60;
 const ROUND_TEXT_X = 8;
 const ROUND_LINE_TITLE = 14;
 const ROUND_LINE_PHRASE = 25;
-const ROUND_LINE_DURATION = 36;
 const ROUND_MARKS_Y = 38;
-const ACCENT_HEIGHT = 4;
+const ROUND_CHAR_WIDTH = 6.5;
+const ELLIPSIS = "…";
+const AGENT_CLASS_PREFIX = "agent-";
+const AGENT_ICON_PATH = "M7 1h2v2h4a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4z M5 7a1.3 1.3 0 1 0 0 2.6A1.3 1.3 0 0 0 5 7z M11 7a1.3 1.3 0 1 0 0 2.6A1.3 1.3 0 0 0 11 7z M5 11h6v1H5z";
 const ROUND_RADIUS = 4;
 const CODE_ROW_HEIGHT = 44;
 const STEP_PADDING = 6;
@@ -150,13 +152,6 @@ const PHASE_LABELS = {
   "reviewing": "Revisión",
   "returned": "Devuelta",
   "closing": "Cierre"
-};
-const AGENT_ROW_ICONS = {
-  "explorer": "🔍",
-  "planner": "📝",
-  "implementer": "🛠",
-  "reviewer": "👀",
-  "test-reviewer": "🧪"
 };
 const AGENT_ROW_PHASES = {
   "explorer": "Explorar",
@@ -820,15 +815,40 @@ function extraLanes(placed) {
   return placed.filter((item) => !AGENT_ROW_ORDER.includes(item.lane.agent_type) && item.lane.lane_kind !== LANE_CODE);
 }
 
-/** Draws the left column of an agent row: model logo, icon and name, model and the context bar. */
+/** Returns the CSS class that gives an agent type its theme color (the elements use currentColor). */
+function agentColorClass(type) {
+  return AGENT_CLASS_PREFIX + type;
+}
+
+/** Cuts a text with an ellipsis so its estimated width does not pass maxWidth; empty when not even the ellipsis fits. */
+function fitText(text, maxWidth) {
+  const capacity = Math.floor(maxWidth / ROUND_CHAR_WIDTH);
+  if (text.length <= capacity) {
+    return text;
+  }
+  if (capacity < ELLIPSIS.length) {
+    return "";
+  }
+  return text.slice(0, capacity - ELLIPSIS.length) + ELLIPSIS;
+}
+
+/** Draws the robot icon of an agent type, in the color of that agent, at the given position. */
+function buildAgentIcon(type, x, y) {
+  const icon = svg("g", { "class": "agent-icon " + agentColorClass(type), transform: "translate(" + x + " " + y + ")" });
+  icon.appendChild(svg("path", { d: AGENT_ICON_PATH, "fill-rule": "evenodd" }));
+  return icon;
+}
+
+/** Draws the left column of an agent row: robot icon and name, model logo and name, and the context bar. */
 function buildRowHeader(type, lane, y) {
   const group = svg("g", { "class": "row-header" });
   const model = lane === null ? null : lane.model;
-  group.appendChild(buildModelLogo(model, CHART_PADDING, y + HEADER_NAME_Y - LOGO_SIZE + 3));
+  group.appendChild(buildAgentIcon(type, CHART_PADDING, y + HEADER_NAME_Y - LOGO_SIZE + 3));
   const name = svg("text", { "class": "agent-name agent-name-" + type, x: CHART_PADDING + LOGO_SIZE + LOGO_GAP, y: y + HEADER_NAME_Y });
-  name.textContent = AGENT_ROW_ICONS[type] + " " + label(AGENT_TYPE_LABELS, type);
+  name.textContent = label(AGENT_TYPE_LABELS, type);
   group.appendChild(name);
-  const modelText = svg("text", { "class": "row-model", x: CHART_PADDING, y: y + HEADER_MODEL_Y });
+  group.appendChild(buildModelLogo(model, CHART_PADDING, y + HEADER_MODEL_Y - LOGO_SIZE + 3));
+  const modelText = svg("text", { "class": "row-model", x: CHART_PADDING + LOGO_SIZE + LOGO_GAP, y: y + HEADER_MODEL_Y });
   modelText.textContent = typeof model === "string" ? model : TEXT_NO_VALUE;
   group.appendChild(modelText);
   const percent = lane === null ? null : lane.context_percent;
@@ -839,12 +859,12 @@ function buildRowHeader(type, lane, y) {
   group.appendChild(svg("rect", { "class": "context-bar", x: CHART_PADDING, y: y + HEADER_BAR_Y, width: CONTEXT_BAR_WIDTH, height: CONTEXT_BAR_HEIGHT, rx: 3 }));
   if (known) {
     const width = CONTEXT_BAR_WIDTH * Math.min(percent, PERCENT_MAX) / PERCENT_MAX;
-    group.appendChild(svg("rect", { "class": "context-fill", x: CHART_PADDING, y: y + HEADER_BAR_Y, width, height: CONTEXT_BAR_HEIGHT, rx: 3 }));
+    group.appendChild(svg("rect", { "class": "context-fill " + agentColorClass(type), x: CHART_PADDING, y: y + HEADER_BAR_Y, width, height: CONTEXT_BAR_HEIGHT, rx: 3 }));
   }
   return group;
 }
 
-/** Draws the box of one round of an agent: state, phase, what it does, duration and a mark per tool call of the stretch. */
+/** Draws the box of one round of an agent, in the agent color: state and phase with the duration on the first line, what it does on the second, and a mark per tool call. */
 function buildRoundBox(round, lane, y, scale, entry) {
   const x0 = LABEL_WIDTH + (round.start - scale.start) * scale.perMs;
   const width = Math.max((round.end - round.start) * scale.perMs, ROUND_MIN_WIDTH);
@@ -855,19 +875,20 @@ function buildRoundBox(round, lane, y, scale, entry) {
   const phase = label(AGENT_ROW_PHASES, lane.agent_type);
   const revision = round.number > 1 ? fill(TEXT_ROUND_REVISION_PART, { revision: fill(TEXT_ROUND_REVISION, { k: round.number - 1 }) }) : "";
   const duration = formatDuration((round.end - round.start) / SECOND_MS);
-  const group = svg("g", { "class": "round-box " + stateClass });
+  const clock = fill(TEXT_ROUND_DURATION, { clock: TEXT_CLOCK, duration });
+  const textWidth = width - 2 * ROUND_TEXT_X;
+  const group = svg("g", { "class": "round-box " + agentColorClass(lane.agent_type) + " " + stateClass });
   group.appendChild(svg("rect", { "class": "round-frame", x, y: top, width, height: ROUND_HEIGHT, rx: ROUND_RADIUS }));
-  group.appendChild(svg("rect", { "class": "round-accent " + barClass(lane), x, y: top, width, height: ACCENT_HEIGHT, rx: ROUND_RADIUS }));
   const text = svg("svg", { x, y: top, width, height: ROUND_HEIGHT });
-  [
-    [ROUND_LINE_TITLE, "round-title", fill(TEXT_ROUND_TITLE, { status, phase, revision })],
-    [ROUND_LINE_PHRASE, "round-phrase", label(AGENT_ROW_PHRASES, lane.agent_type)],
-    [ROUND_LINE_DURATION, "round-duration", fill(TEXT_ROUND_DURATION, { clock: TEXT_CLOCK, duration })]
-  ].forEach(([line, className, content]) => {
-    const row = svg("text", { "class": className, x: ROUND_TEXT_X, y: line });
-    row.textContent = content;
-    text.appendChild(row);
-  });
+  const title = svg("text", { "class": "round-title", x: ROUND_TEXT_X, y: ROUND_LINE_TITLE });
+  title.textContent = fitText(fill(TEXT_ROUND_TITLE, { status, phase, revision }), textWidth - (clock.length + 1) * ROUND_CHAR_WIDTH);
+  text.appendChild(title);
+  const time = svg("text", { "class": "round-clock", x: width - ROUND_TEXT_X, y: ROUND_LINE_TITLE, "text-anchor": "end" });
+  time.textContent = clock;
+  text.appendChild(time);
+  const phrase = svg("text", { "class": "round-phrase", x: ROUND_TEXT_X, y: ROUND_LINE_PHRASE });
+  phrase.textContent = fitText(label(AGENT_ROW_PHRASES, lane.agent_type), textWidth);
+  text.appendChild(phrase);
   group.appendChild(text);
   callsOf(entry, lane).filter((call) => {
     const at = Date.parse(call.started_at);

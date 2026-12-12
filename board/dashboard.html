@@ -111,12 +111,18 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 .agent-name-test-reviewer { fill: var(--trace-test-reviewer); }
 .cascade .row-model, .cascade .row-context, .cascade .round-phrase { fill: var(--muted); font-size: 11px; }
 .context-bar { fill: var(--idle-bg); }
-.context-fill { fill: var(--accent); }
-.round-box .round-frame { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
-.round-box .round-title { font-weight: 600; font-size: 12px; }
-.round-box .round-duration { font-size: 11px; }
+.round-box { color: var(--text); }
+.agent-explorer { color: var(--trace-explorer); }
+.agent-planner { color: var(--trace-planner); }
+.agent-implementer { color: var(--trace-implementer); }
+.agent-reviewer { color: var(--trace-reviewer); }
+.agent-test-reviewer { color: var(--trace-test-reviewer); }
+.context-fill, .agent-icon { fill: currentColor; }
+.round-box .round-frame { fill: currentColor; fill-opacity: 0.15; stroke: currentColor; stroke-width: 1.5; }
+.round-box .round-title { fill: currentColor; font-weight: 700; font-size: 12px; }
+.round-box .round-clock { font-size: 11px; fill: var(--muted); }
 .round-error .round-frame { stroke: var(--trace-tool-error); stroke-width: 2; }
-.round-running .round-frame { stroke: var(--accent); stroke-dasharray: 5 3; }
+.round-running .round-frame { stroke-dasharray: 5 3; }
 .agent-name-code { fill: var(--trace-code); }
 .code-row { cursor: default; }
 .step-box .step-frame { stroke-width: 1.5; }
