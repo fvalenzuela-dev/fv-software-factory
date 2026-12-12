@@ -238,6 +238,17 @@ def test_first_round_briefs_have_no_re_review_data(tmp_path):
     assert fact(harness.prompt(1), briefs.FACT_COVERAGE_REFERENCE) == "96.5 %"
 
 
+def test_the_previous_failures_of_the_setup_reach_the_test_reviewer_brief(tmp_path):
+    harness = Harness(tmp_path, [APPROVED, TEST_APPROVED])
+    harness.setup = dataclasses.replace(harness.setup, previous_failures=("tests.t::test_a",))
+
+    harness.run()
+
+    assert fact(harness.prompt(1), briefs.PREVIOUS_FAILURES_FACT) == "1"
+    assert "tests.t::test_a" in harness.prompt(1)
+    assert briefs.PREVIOUS_FAILURES_FACT not in harness.prompt(0)
+
+
 def test_test_reviewer_brief_carries_the_suite_the_red_green_and_the_coverage(tmp_path):
     harness = Harness(tmp_path, [APPROVED, TEST_APPROVED])
     suite = evidence.SuiteReport(evidence.STATUS_GREEN, None, None, None)

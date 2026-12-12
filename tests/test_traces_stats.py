@@ -390,3 +390,40 @@ def test_a_verdict_of_another_batch_does_not_replace_a_rejection(conn):
 
     assert by_key(stats["rejections_by_stage"], "stage")[1]["rejections"] == 1
     assert stats["approvals"]["reviewers"] == 1
+
+
+def seed_code_and_agent_session(conn):
+    add_event(conn, "phase", 5, detail={"phase": "planning"})
+    add_event(conn, "gate", 900, detail={"gate": "tdd"})
+    add_event(conn, "close", 1000, detail={"result": "approved"})
+    traces_store.upsert_session(conn, "s-plan", current_job_id=JOB, started_at=at(0), ended_at=at(200))
+    traces_store.upsert_agent(
+        conn, "main:s-plan", session_id="s-plan", agent_type="orchestrator", started_at=at(0)
+    )
+    traces_store.set_agent_usage(
+        conn, "main:s-plan", input_tokens=10, output_tokens=20, cache_read_tokens=30,
+        cache_creation_tokens=40, context_tokens=1, tool_uses=2,
+    )
+    add_event(
+        conn, "agent_run", 200, session_id="s-plan", agent_id="main:s-plan", stage=0,
+        detail={"agent": "fabrica:planner", "session_id": "s-plan"},
+    )
+
+
+def test_job_stats_does_not_count_the_code_lane_as_an_agent(conn):
+    seed_code_and_agent_session(conn)
+
+    by_type = by_key(traces_stats.job_stats(conn, JOB, now=at(2000))["by_agent_type"], "agent_type")
+
+    assert "code" not in by_type
+    assert by_type["planner"]["agents"] == 1
+    assert by_type["planner"]["tokens"] == 100
+
+
+def test_overall_stats_ignores_the_code_lane_in_durations_and_token_average(conn):
+    seed_code_and_agent_session(conn)
+
+    stats = traces_stats.overall_stats(conn, now=at(2000))
+
+    assert [row["agent_type"] for row in stats["agent_durations"]] == ["planner"]
+    assert stats["avg_tokens_per_job"] == 100

@@ -18,8 +18,8 @@ import spending
 import traces_redact
 import traces_store
 
-KIND_PHASE = "phase"
-KIND_GATE = "gate"
+KIND_PHASE = board.TRACE_KIND_PHASE
+KIND_GATE = board.TRACE_KIND_GATE
 KIND_AGENT_RUN = board.TRACE_KIND_AGENT_RUN
 KIND_RUN_TOTALS = board.TRACE_KIND_RUN_TOTALS
 KIND_BOARD_ERROR = "board_error"

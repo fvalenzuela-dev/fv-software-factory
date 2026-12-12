@@ -25,6 +25,20 @@ FAKE_TOKEN = "ghp_" + "A1b2C3d4E5f6" * 3
 HUGE_OUTPUT_LENGTH = 1_000_000
 XML_TARGET_PATTERN = re.compile(r"^--cov-report=xml:(?P<path>.+)$")
 JSON_TARGET_PATTERN = re.compile(r"^json:(?P<path>.+)$")
+JUNIT_TARGET_PATTERN = re.compile(r"^--junitxml=(?P<path>.+)$")
+FAILURES_JUNIT = (
+    '<testsuites><testsuite>'
+    '<testcase classname="tests.t" name="test_a"><failure message="boom">E   AssertionError: x</failure></testcase>'
+    '<testcase classname="tests.t" name="test_b"><error message="err">E   ValueError: y</error></testcase>'
+    '<testcase classname="tests.t" name="test_ok"/>'
+    '<testcase classname="tests.t" name="test_skip"><skipped message="s"/></testcase>'
+    '</testsuite></testsuites>'
+)
+COLLECTION_JUNIT = (
+    '<testsuites><testsuite>'
+    '<testcase classname="" name="tests.test_mod"><error message="collection failure">E   ImportError: x</error>'
+    '</testcase></testsuite></testsuites>'
+)
 
 
 def outcome(returncode=0, stdout="", stderr="", timed_out=False):
@@ -35,7 +49,7 @@ class FakeRunner:
     """Answers the three kinds of command of ``measure_suite`` and writes the reports it is told to write."""
 
     def __init__(self, tools=0, suite=0, diff=0, timed_out=False, stdout="", coverage_text=COVERAGE_XML,
-                 diff_text=DIFF_JSON):
+                 diff_text=DIFF_JSON, junit_text=None):
         self.tools = tools
         self.suite = suite
         self.diff = diff
@@ -43,6 +57,7 @@ class FakeRunner:
         self.stdout = stdout
         self.coverage_text = coverage_text
         self.diff_text = diff_text
+        self.junit_text = junit_text
         self.calls = []
 
     def __call__(self, args, *, cwd, timeout_s, stdin=None, env=None, on_start=None, kill_grace_s=0):
@@ -51,6 +66,8 @@ class FakeRunner:
             return outcome(self.tools)
         if "pytest" in args:
             self._write(args, XML_TARGET_PATTERN, self.coverage_text)
+            if self.junit_text is not None:
+                self._write(args, JUNIT_TARGET_PATTERN, self.junit_text)
             return outcome(self.suite, stdout=self.stdout, timed_out=self.timed_out)
         self._write(args, JSON_TARGET_PATTERN, self.diff_text)
         return outcome(self.diff)
@@ -398,6 +415,60 @@ def test_measure_suite_red_when_pytest_fails(python_root, fake_worktree):
 
     assert report.status == evidence.STATUS_RED
     assert report.coverage == evidence.Coverage(96.78, 95.12)
+
+
+def test_measure_suite_command_writes_a_junit_report_in_the_temporary_folder(python_root, fake_worktree):
+    runner = FakeRunner()
+
+    measure(python_root, runner)
+
+    suite = runner.calls[1]["args"]
+    junit = [argument for argument in suite if argument.startswith("--junitxml=")]
+    assert junit == [f"--junitxml={os.path.join(os.path.dirname(fake_worktree[0][2]), evidence.JUNIT_REPORT_NAME)}"]
+
+
+def test_measure_suite_red_lists_the_failing_tests_in_order(python_root, fake_worktree):
+    runner = FakeRunner(suite=evidence.PYTEST_EXIT_FAILED, junit_text=FAILURES_JUNIT)
+
+    report = measure(python_root, runner)
+
+    assert report.status == evidence.STATUS_RED
+    assert report.failures == ("tests.t::test_a", "tests.t::test_b")
+
+
+def test_measure_suite_green_has_no_failures(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(junit_text=JUNIT_GREEN))
+
+    assert report.status == evidence.STATUS_GREEN
+    assert report.failures == ()
+
+
+@pytest.mark.parametrize("junit_text", [None, "<!DOCTYPE x><testsuites/>", "not xml"])
+def test_measure_suite_red_without_a_readable_junit_has_no_failure_list(python_root, fake_worktree, junit_text):
+    report = measure(python_root, FakeRunner(suite=evidence.PYTEST_EXIT_FAILED, junit_text=junit_text))
+
+    assert report.status == evidence.STATUS_RED
+    assert report.failures is None
+
+
+def test_measure_suite_counts_a_collection_error_by_its_name(python_root, fake_worktree):
+    runner = FakeRunner(suite=evidence.PYTEST_EXIT_FAILED, junit_text=COLLECTION_JUNIT)
+
+    report = measure(python_root, runner)
+
+    assert report.failures == ("tests.test_mod",)
+
+
+def test_measure_suite_not_measured_has_no_failure_list(python_root, fake_worktree):
+    report = measure(python_root, FakeRunner(suite=evidence.PYTEST_EXIT_NO_TESTS))
+
+    assert report.failures is None
+
+
+def test_failed_tests_keeps_only_failed_and_error_outcomes():
+    outcomes = evidence.parse_junit(FAILURES_JUNIT)
+
+    assert evidence.failed_tests(outcomes) == ("tests.t::test_a", "tests.t::test_b")
 
 
 def test_measure_suite_without_tests_is_not_measured(python_root, fake_worktree):

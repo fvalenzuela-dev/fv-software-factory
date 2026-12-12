@@ -327,7 +327,7 @@ def test_every_saved_detail_is_strict_json(root, trace):
         json.loads(text, parse_constant=schema_check.reject_constant)
 
 
-def test_coordinator_events_do_not_change_the_timeline_or_the_stats(root):
+def test_coordinator_events_only_add_the_code_lane_and_do_not_change_the_stats(root):
     conn = traces_store.open_store(str(root))
     traces_store.append_event(
         conn, "job_start", at="2026-01-01T00:00:00Z", job_id=JOB, actor="orchestrator", detail={}
@@ -346,7 +346,9 @@ def test_coordinator_events_do_not_change_the_timeline_or_the_stats(root):
 
     conn = traces_store.open_store(str(root))
     try:
-        assert traces_query.job_timeline(conn, JOB, now) == timeline_before
+        timeline_after = traces_query.job_timeline(conn, JOB, now)
+        assert [lane for lane in timeline_after if lane["lane_kind"] != "code"] == timeline_before
+        assert [lane["agent_id"] for lane in timeline_after if lane["lane_kind"] == "code"] == ["code:" + JOB]
         stats_after = traces_stats.job_stats(conn, JOB, now)
         assert stats_after.pop(COSTS_KEY)["agents"] != stats_before.pop(COSTS_KEY)["agents"]
         assert stats_after == stats_before
@@ -357,3 +359,9 @@ def test_coordinator_events_do_not_change_the_timeline_or_the_stats(root):
 def test_event_kinds_reuse_the_constants_of_board():
     assert run_trace.KIND_AGENT_RUN is board.TRACE_KIND_AGENT_RUN
     assert run_trace.KIND_RUN_TOTALS is board.TRACE_KIND_RUN_TOTALS
+
+
+def test_phase_and_gate_kinds_are_the_shared_board_constants():
+    assert run_trace.KIND_PHASE == board.TRACE_KIND_PHASE
+    assert run_trace.KIND_GATE == board.TRACE_KIND_GATE
+    assert (board.TRACE_KIND_PHASE, board.TRACE_KIND_GATE) == ("phase", "gate")

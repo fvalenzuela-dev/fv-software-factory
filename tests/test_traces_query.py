@@ -566,3 +566,151 @@ def test_run_end_event_does_not_change_the_status_or_create_lanes(seeded_job):
     assert job["status"] == "running"
     assert job["agent_count"] == 4
     assert len(traces_query.job_timeline(seeded_job, JOB, now=at(1000))) == 4
+
+
+def add_main_agent(conn, session_id, start=0, end=500):
+    """A main agent row (and its session) attached to ``JOB``."""
+    traces_store.upsert_session(
+        conn, session_id, current_job_id=JOB, started_at=at(start), ended_at=at(end)
+    )
+    traces_store.upsert_agent(
+        conn, traces_store.main_agent_id(session_id), session_id=session_id,
+        agent_type=traces_store.ORCHESTRATOR_TYPE, started_at=at(start),
+    )
+    traces_store.set_agent_usage(
+        conn, traces_store.main_agent_id(session_id), input_tokens=7, output_tokens=8,
+        cache_read_tokens=9, cache_creation_tokens=10, context_tokens=11, tool_uses=4,
+    )
+
+
+def agent_run(conn, seconds, session_id, agent, stage=None, iteration=None, detail=None):
+    """An ``agent_run`` event of the coordinator for the session of a launched agent."""
+    payload = {"agent": agent, "session_id": session_id} if detail is None else detail
+    add_event(
+        conn, "agent_run", seconds, session_id=session_id,
+        agent_id=traces_store.main_agent_id(session_id), stage=stage, iteration=iteration,
+        detail=payload,
+    )
+
+
+def test_main_session_with_an_agent_run_becomes_the_agent_lane(conn):
+    add_main_agent(conn, "s-plan")
+    agent_run(conn, 400, "s-plan", "fabrica:planner", stage=0)
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["lane_kind"] == "agent"
+    assert lane["agent_type"] == "planner"
+    assert lane["stage"] == 0
+    assert lane["agent_id"] == "main:s-plan"
+    assert lane["tokens"]["input"] == 7
+    assert lane["tool_uses"] == 4
+
+
+def test_agent_run_gives_the_stage_and_iteration_of_the_event(conn):
+    add_main_agent(conn, "s-impl")
+    agent_run(conn, 400, "s-impl", "fabrica:implementer", stage=1, iteration=2)
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert (lane["lane_kind"], lane["agent_type"]) == ("agent", "implementer")
+    assert (lane["stage"], lane["iteration"]) == (1, 2)
+
+
+def test_agent_run_without_stage_falls_back_to_the_attribution_of_the_type(conn):
+    add_main_agent(conn, "s-plan")
+    agent_run(conn, 400, "s-plan", "fabrica:planner")
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["stage"] == 0
+
+
+def test_main_session_without_agent_run_stays_the_orchestrator(conn):
+    add_main_agent(conn, "s-old")
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["lane_kind"] == "orchestrator"
+    assert lane["agent_type"] == "orchestrator"
+    assert lane["stage"] is None
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"agent": 7, "session_id": "s-bad"},
+        {"agent": None, "session_id": "s-bad"},
+        {"session_id": "s-bad"},
+        {"agent": "fabrica:planner", "session_id": 3},
+        {"agent": "fabrica:planner"},
+    ],
+)
+def test_agent_run_with_unusable_agent_or_session_is_ignored(conn, detail):
+    add_main_agent(conn, "s-bad")
+    agent_run(conn, 400, "s-bad", None, detail=detail)
+
+    [lane] = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert lane["lane_kind"] == "orchestrator"
+
+
+def test_resumed_session_uses_the_last_agent_run(conn):
+    add_main_agent(conn, "s-impl")
+    agent_run(conn, 300, "s-impl", "fabrica:implementer", stage=1, iteration=1)
+    agent_run(conn, 400, "s-impl", "fabrica:implementer", stage=1, iteration=2)
+
+    timeline = traces_query.job_timeline(conn, JOB, now=at(1000))
+
+    assert [(lane["agent_type"], lane["iteration"]) for lane in timeline] == [("implementer", 2)]
+
+
+def add_code_events(conn, with_close):
+    add_event(conn, "phase", 10, detail={"phase": "planning"})
+    add_event(conn, "gate", 20, detail={"gate": "tdd"})
+    add_event(conn, "phase", 30, detail={"phase": "closing"})
+    add_event(conn, "stage_set", 15, stage=1, detail={"status": "implementing"})
+    if with_close:
+        add_event(conn, "close", 40, detail={"result": "approved"})
+
+
+def code_lanes(timeline):
+    return [lane for lane in timeline if lane["lane_kind"] == "code"]
+
+
+def test_phase_and_gate_events_make_the_code_lane(conn):
+    add_code_events(conn, with_close=True)
+
+    [lane] = code_lanes(traces_query.job_timeline(conn, JOB, now=at(1000)))
+
+    assert lane["agent_id"] == "code:" + JOB
+    assert lane["agent_type"] == "code"
+    assert lane["started_at"] == at(10)
+    assert lane["ended_at"] == at(30)
+    assert lane["duration_seconds"] == 20
+    assert lane["running"] is False
+    assert lane["tool_uses"] == 3
+    assert lane["tokens"] is None
+
+
+def test_code_lane_without_close_is_running_until_now(conn):
+    add_code_events(conn, with_close=False)
+
+    [lane] = code_lanes(traces_query.job_timeline(conn, JOB, now=at(100)))
+
+    assert lane["running"] is True
+    assert lane["ended_at"] is None
+    assert lane["duration_seconds"] == 90
+
+
+def test_code_lane_ignores_events_of_other_actors_and_jobs(conn):
+    add_event(conn, "phase", 10, actor="human", detail={})
+    add_event(conn, "phase", 10, OTHER_JOB, detail={})
+
+    assert code_lanes(traces_query.job_timeline(conn, JOB, now=at(100))) == []
+
+
+def test_job_without_phase_or_gate_events_has_no_code_lane(conn):
+    add_event(conn, "stage_set", 10, stage=1, detail={"status": "implementing"})
+
+    assert code_lanes(traces_query.job_timeline(conn, JOB, now=at(100))) == []

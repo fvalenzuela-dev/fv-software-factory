@@ -54,6 +54,7 @@ class ReviewSetup:
         critical: Whether the plan marks the work as critical.
         with_test_reviewer: Whether the ``test-reviewer`` takes part (never in the direct path).
         coverage_reference: Global coverage before the work, or ``None``.
+        previous_failures: Tests that already failed in the base commit (empty if none or not measured).
 
     Raises:
         ValueError: If the direct path asks for the ``test-reviewer``, which only the complete path has.
@@ -66,6 +67,7 @@ class ReviewSetup:
     critical: bool
     with_test_reviewer: bool
     coverage_reference: Optional[float]
+    previous_failures: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Refuse a direct-path setup with the ``test-reviewer`` before any round is opened."""
@@ -201,7 +203,7 @@ def _brief(
     if name == briefs.TEST_REVIEWER_AGENT:
         return briefs.test_reviewer_brief(
             setup.request, setup.plan_path, setup.base_sha, head_sha, diff, setup.critical,
-            setup.coverage_reference, implementer_text, log, review, name, suite, red_green,
+            setup.coverage_reference, implementer_text, log, review, name, suite, red_green, setup.previous_failures,
         )
     return briefs.reviewer_brief(
         setup.request, setup.plan_path, setup.base_sha, head_sha, diff, setup.critical,

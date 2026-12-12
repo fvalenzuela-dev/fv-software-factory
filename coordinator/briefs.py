@@ -45,6 +45,7 @@ GATE_REASONS_LIMIT = 2_000
 MISSES_LIMIT = 2_000
 SUITE_REASON_LIMIT = evidence.REASON_EXCERPT_LIMIT
 EVIDENCE_LIMIT = 6_000
+PREVIOUS_FAILURES_LIMIT = 2_000
 
 LABEL_REQUEST = "Título del pedido"
 LABEL_DESCRIPTION = "Descripción del pedido"
@@ -59,6 +60,7 @@ LABEL_PREVIOUS_ANSWER = "Tu respuesta anterior"
 LABEL_COMBINED = "Observaciones combinadas de todos los revisores"
 LABEL_UNCOVERED = "Líneas sin cubrir sobre el diff"
 LABEL_SUITE_REASON = "Motivo de la suite no medida"
+LABEL_PREVIOUS_FAILURES = "Fallas previas de la suite"
 LABEL_RED_GREEN = "Evidencia del rojo y del verde"
 LABEL_RED_GREEN_REASON = "Motivo de la evidencia no medida"
 LABEL_EXPLORER_PROBLEMS = "Problemas del informe"
@@ -127,6 +129,7 @@ FACT_COVERAGE_REFERENCE = "Cobertura global de referencia"
 FACT_SUITE = "Suite en HEAD medida por el coordinador"
 FACT_GLOBAL_COVERAGE = "Cobertura global en HEAD"
 FACT_DIFF_COVERAGE = "Cobertura sobre el diff"
+PREVIOUS_FAILURES_FACT = "Fallas de la suite que ya estaban en la base"
 FACT_RED_GREEN = "Evidencia del rojo y del verde medida por el coordinador"
 FACT_ROUND = "Ronda de corrección"
 FACT_COMMIT_FORM = "Forma de los commits"
@@ -426,12 +429,25 @@ def planner_fix_brief(plan_path: str, schema_path: str, validator_path: str, err
     return _render(PLANNER_FIX_TITLE, facts, [_list_block(LABEL_PLAN_ERRORS, errors)], PLANNER_CLOSING)
 
 
+def _previous_failures_parts(previous_failures: Sequence[str]) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """Return the fact and the data block of the failures the base already had; both empty without failures.
+
+    Test ids come from agent code, so each one goes on a single line inside the block.
+    """
+    if not previous_failures:
+        return [], []
+    lines = LINE_BREAK.join(run_log.one_line(item, PREVIOUS_FAILURES_LIMIT) for item in previous_failures)
+    block = data_block(LABEL_PREVIOUS_FAILURES, lines, PREVIOUS_FAILURES_LIMIT)
+    return [(PREVIOUS_FAILURES_FACT, str(len(previous_failures)))], [block]
+
+
 def implementer_brief(
     request: request_module.Request,
     plan_path: Optional[str],
     base_sha: str,
     tdd: Optional[bool],
     log: run_log.RunLog,
+    previous_failures: Sequence[str] = (),
 ) -> str:
     """Return the brief of the ``implementer``, for the complete path (with plan) or the direct one.
 
@@ -441,6 +457,8 @@ def implementer_brief(
         base_sha: ``HEAD`` before starting the work.
         tdd: ``True``/``False`` from the validated plan in the complete path; ``None`` in the direct one.
         log: Log of the run so far.
+        previous_failures: Tests that already failed in the base commit (not the stage's to fix); empty to
+            leave the brief as it was.
 
     Returns:
         The brief. The direct one carries the request, the criteria and the direct-path thresholds.
@@ -468,6 +486,9 @@ def implementer_brief(
     else:
         facts = [(FACT_PLAN_PATH, plan_path)] + common + [(FACT_TDD, _flag(tdd))]
         blocks = []
+    previous_facts, previous_blocks = _previous_failures_parts(previous_failures)
+    facts.extend(previous_facts)
+    blocks.extend(previous_blocks)
     blocks.extend(_log_blocks(log))
     return _render(IMPLEMENTER_TITLE, facts, blocks, IMPLEMENTER_CLOSING)
 
@@ -729,6 +750,7 @@ def test_reviewer_brief(
     agent: str = TEST_REVIEWER_AGENT,
     suite: Optional[evidence.SuiteReport] = None,
     red_green: Optional[evidence.RedGreenReport] = None,
+    previous_failures: Sequence[str] = (),
 ) -> str:
     """Return the brief of the ``test-reviewer`` (complete path only).
 
@@ -750,6 +772,8 @@ def test_reviewer_brief(
         red_green: The red/green evidence measured by the coordinator (``evidence.red_green_evidence``), or
             ``None`` to leave it to the ``test-reviewer`` as before. Test ids, messages and reasons come from
             agent code or git, so they go into a single data block.
+        previous_failures: Tests that already failed in the base commit (not the stage's); empty to leave the
+            brief as it was.
 
     Returns:
         The brief.
@@ -770,7 +794,10 @@ def test_reviewer_brief(
         facts.extend(_suite_facts(suite))
     if red_green is not None:
         facts.extend(_red_green_facts(red_green))
+    previous_facts, previous_blocks = _previous_failures_parts(previous_failures)
+    facts.extend(previous_facts)
     blocks = _review_blocks(request, implementer_text, log, review_round)
+    blocks.extend(previous_blocks)
     if suite is not None:
         blocks.extend(_suite_blocks(suite))
     if red_green is not None:
