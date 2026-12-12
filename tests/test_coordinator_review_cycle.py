@@ -1172,7 +1172,7 @@ def test_the_texts_a_person_reads_have_their_literal_value(tmp_path):
     )
     assert review_cycle.DIFF_CHECK_FAILED_MESSAGE == "No se pudo medir el tamaño del cambio con board.py."
     timeout = Cycle(tmp_path / "a", [process_outcome("", returncode=1, timed_out=True)])
-    assert timeout.run().detail == ("El implementer no entregó una respuesta usable: timeout",)
+    assert timeout.run().detail == ("El implementer no entregó una respuesta usable: cortado por el tope de tiempo del agente",)
     failure = Cycle(tmp_path / "b", [], launcher_override=FakeLauncher([launcher.Launch(None, None, None, "no vale")]))
     assert failure.run().detail == ("El implementer no entregó una respuesta usable: no vale",)
     session = Cycle(tmp_path / "c", [], launcher_override=FakeLauncher([launcher.Launch(agent_run_without_session(), None, None, None)]))
@@ -1233,7 +1233,15 @@ def test_unusable_gives_the_failure_of_the_launcher_first():
 
 
 def test_unusable_gives_the_error_of_the_run():
-    assert review_cycle.unusable(make_launch(agent_run(error=agent_runner.ERROR_TIMEOUT, with_session=False))) == agent_runner.ERROR_TIMEOUT
+    run = agent_run(error=agent_runner.ERROR_UNREADABLE_OUTPUT, with_session=False)
+
+    assert review_cycle.unusable(make_launch(run)) == agent_runner.ERROR_UNREADABLE_OUTPUT
+
+
+def test_unusable_says_a_timeout_in_plain_words():
+    run = agent_run(error=agent_runner.ERROR_TIMEOUT, with_session=False)
+
+    assert review_cycle.unusable(make_launch(run)) == "cortado por el tope de tiempo del agente"
 
 
 def test_unusable_says_there_is_no_session_to_resume():
