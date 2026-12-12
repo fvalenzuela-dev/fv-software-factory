@@ -1085,7 +1085,7 @@ function renderCascade(entry) {
   tracesElements.chart.appendChild(chart);
 }
 
-/** Draws the job heading with its status, duration, tokens and the note about shared numbers. */
+/** Draws the job heading with its status, duration, tokens, cost and the Python/agents time split. */
 function renderSummary(summary, entry) {
   tracesElements.summary.replaceChildren();
   if (!summary) {
