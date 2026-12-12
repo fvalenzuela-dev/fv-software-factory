@@ -20,6 +20,8 @@ from sandbox_config import (
     check_positive_number,
 )
 
+import traces_context
+
 PLUGIN_NAME = "fabrica"
 PLUGIN_AGENT_FORMAT = PLUGIN_NAME + ":{name}"
 KILL_AFTER_S = 30
@@ -39,7 +41,6 @@ SESSION_ID_WITH_RESUME_MESSAGE = "session_id cannot be used together with resume
 MISSING_SESSION_MESSAGE = "Claude output has no session_id"
 MODEL_USAGE_KEY = "modelUsage"
 NO_COST_RANK = -1.0
-MAX_CONTEXT_WINDOW = 10_000_000
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ class ModelUsage:
         cache_write_tokens: Cache creation tokens, or ``None`` if not a number.
         cost_usd: Cost reported for this model, or ``None`` if not a number.
         context_window: Context window reported for this model, or ``None`` if it is not a
-            positive integer up to ``MAX_CONTEXT_WINDOW``.
+            positive integer up to ``traces_context.MAX_CONTEXT_WINDOW``.
     """
 
     model: str
@@ -140,13 +141,6 @@ def _number_or_none(value: Any) -> Optional[float]:
     return value
 
 
-def _window_or_none(value: Any) -> Optional[int]:
-    """Return ``value`` if it is a positive integer (not a ``bool``) up to the cap, else ``None``."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value if 0 < value <= MAX_CONTEXT_WINDOW else None
-
-
 def parse_model_usage(data: Dict[str, Any]) -> Tuple[ModelUsage, ...]:
     """Read the ``modelUsage`` block of a Claude output, never raising.
 
@@ -178,7 +172,7 @@ def parse_model_usage(data: Dict[str, Any]) -> Tuple[ModelUsage, ...]:
                     entry.get("cacheCreationInputTokens")
                 ),
                 cost_usd=_number_or_none(entry.get("costUSD")),
-                context_window=_window_or_none(entry.get("contextWindow")),
+                context_window=traces_context.valid_window(entry.get("contextWindow")),
             )
         )
     return tuple(sorted(usages, key=lambda usage: usage.model))
