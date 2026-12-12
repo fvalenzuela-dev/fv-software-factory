@@ -124,6 +124,7 @@ const KIND_LABELS = {
   "phase": "Fase del coordinador",
   "gate": "Compuerta del coordinador",
   "step": "Paso del coordinador",
+  "agent_start": "Agente del coordinador arrancó",
   "agent_run": "Agente del coordinador terminó",
   "run_totals": "Totales de la corrida",
   "run_end": "Fin de la corrida"

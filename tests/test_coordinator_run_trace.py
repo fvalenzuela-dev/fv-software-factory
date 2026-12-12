@@ -549,3 +549,26 @@ def test_launcher_step_with_a_corrupt_database_does_not_raise(root, trace):
     (root / ".harness" / "traces.db").write_bytes(b"this is not a sqlite database" * 100)
 
     trace.launcher_step("clone", "2026-12-12T09:59:00.000Z", "2026-12-12T09:59:03.500Z", 3.5, "ok")
+
+
+def test_agent_start_records_the_session_agent_stage_and_iteration(root, trace):
+    trace.agent_start("fabrica:implementer", SESSION, stage=1, iteration=2)
+
+    event = only_event(root, board.TRACE_KIND_AGENT_START)
+    assert board.TRACE_KIND_AGENT_START == "agent_start"
+    assert run_trace.KIND_AGENT_START == board.TRACE_KIND_AGENT_START
+    assert event["actor"] == "orchestrator"
+    assert event["session_id"] == SESSION
+    assert event["agent_id"] == "main:" + SESSION
+    assert (event["stage"], event["iteration"]) == (1, 2)
+    assert event["detail"]["agent"] == "fabrica:implementer"
+    assert event["detail"]["session_id"] == SESSION
+
+
+def test_agent_start_masks_secrets_in_the_detail(root, trace):
+    secret = "ghp_" + "a" * 36
+
+    trace.agent_start("fabrica:implementer", secret)
+
+    event = only_event(root, board.TRACE_KIND_AGENT_START)
+    assert secret not in json.dumps(event["detail"])

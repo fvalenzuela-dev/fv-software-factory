@@ -116,6 +116,7 @@ def run_agent(
     timeout_s: float,
     json_schema: Optional[Dict[str, Any]] = None,
     resume: Optional[str] = None,
+    session_id: Optional[str] = None,
     runner: process_runner.ProcessRunner = process_runner.run_process,
     on_start: Optional[Callable[[int], None]] = None,
 ) -> AgentRun:
@@ -133,6 +134,7 @@ def run_agent(
         timeout_s: Inner timeout of the call; the host waits ``host_timeout``.
         json_schema: Optional JSON schema for a structured output.
         resume: Optional session id to resume.
+        session_id: Optional UUID for a new session (``--session-id``); excludes ``resume``.
         runner: Process runner, injected so tests can fake it.
         on_start: Called with the pid as soon as the process starts.
 
@@ -144,7 +146,7 @@ def run_agent(
             option-like text, non-positive budget or timeout).
     """
     args = claude_command.claude_args(
-        agent, plugin_dir, budget_usd, timeout_s, json_schema, resume
+        agent, plugin_dir, budget_usd, timeout_s, json_schema, resume, session_id
     )
     outcome = runner(
         args,

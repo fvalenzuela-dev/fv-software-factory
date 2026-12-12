@@ -9,6 +9,7 @@ Spanish; internal ``ValueError`` messages stay in English.
 """
 
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -72,6 +73,8 @@ class Launcher:
         wall_clock: UTC time as ISO 8601 text, taken before each agent to find its session in the traces.
         read_usage: Reader of the tokens of a session (``session_usage.read_session_usage``), used
             only for an agent that left no readable output.
+        new_session_id: Factory of the UUID of a new session, so ``agent_start`` can name it
+            before the agent ends.
     """
 
     def __init__(
@@ -88,6 +91,7 @@ class Launcher:
         read_usage: Callable[
             [str, Optional[str], str], Optional[session_usage.SessionUsage]
         ] = session_usage.read_session_usage,
+        new_session_id: Callable[[], str] = lambda: str(uuid.uuid4()),
     ) -> None:
         self._meter = meter
         self._control = control
@@ -99,11 +103,18 @@ class Launcher:
         self._clock = clock
         self._wall_clock = wall_clock
         self._read_usage = read_usage
+        self._new_session_id = new_session_id
 
     def _not_launched(self, agent: str, reason: str) -> Launch:
         """Note that ``agent`` was not launched and return the stop."""
         self._log.add(agent, NOT_LAUNCHED_TEXT.format(reason=reason))
         return Launch(None, None, reason, None)
+
+    def _launch_failed(self, agent: str, error: ValueError) -> Launch:
+        """Note that ``claude_args`` rejected an argument and return the failure."""
+        failure = run_log.clean_text(str(error), FAILURE_LIMIT)
+        self._log.add(agent, LAUNCH_FAILED_TEXT.format(reason=failure))
+        return Launch(None, None, None, failure)
 
     def _lost_usage(
         self, run: agent_runner.AgentRun, resume: Optional[str], started_at: str
@@ -146,6 +157,8 @@ class Launcher:
             return self._not_launched(agent, str(decision.stop_reason))
         started = self._clock()
         started_at = self._wall_clock()
+        session_id = resume if resume is not None else self._new_session_id()
+        self._trace.agent_start(agent, session_id, stage=stage, iteration=iteration)
         try:
             run = agent_runner.run_agent(
                 agent=agent,
@@ -155,13 +168,12 @@ class Launcher:
                 budget_usd=allowance.budget_usd,
                 timeout_s=allowance.timeout_s,
                 resume=resume,
+                session_id=None if resume is not None else session_id,
                 runner=self._runner,
                 on_start=self._control.on_start(agent),
             )
         except ValueError as error:
-            failure = run_log.clean_text(str(error), FAILURE_LIMIT)
-            self._log.add(agent, LAUNCH_FAILED_TEXT.format(reason=failure))
-            return Launch(None, None, None, failure)
+            return self._launch_failed(agent, error)
         finally:
             self._control.agent_finished()
         stop = self._meter.charge(run, allowance, self._lost_usage(run, resume, started_at))
