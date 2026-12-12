@@ -4,6 +4,12 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.28.0] - 2026-12-12
+
+### Cambiado
+
+- Visor de trazas más limpio: la cascada ya no dibuja la fila de bloques por fase ni su detalle, la fila de código se rotula «Código» con el subtítulo «orquestador», el hash de la selección queda como `#<corrida>` y se quitan el botón «Activar avisos», las notificaciones del navegador y la hora de actualización. Los eventos `phase` se siguen guardando y la API no cambia.
+
 ## [0.27.0] - 2026-12-12
 
 ## [0.26.1] - 2026-12-12

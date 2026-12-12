@@ -451,76 +451,6 @@ def test_run_end_events_have_a_spanish_kind_label():
     assert board.TRACE_KIND_RUN_END in label_map_keys(read_traces(), "KIND_LABELS")
 
 
-NOTIFICATION_TITLE_TEXT = "Corrida terminada"
-
-
-def test_notify_run_end_builds_a_notification_with_title_tag_and_result_body():
-    text = read_traces()
-    body = function_body(text, "notifyRunEnd")
-
-    assert f'const TEXT_NOTIFICATION_TITLE = "{NOTIFICATION_TITLE_TEXT}";' in text
-    assert "new Notification(" in body
-    assert "TEXT_NOTIFICATION_TITLE" in body
-    assert "tag: summary.job_id" in body
-    assert "body: endSummaryText(summary)" in body
-    shared = function_body(text, "endSummaryText")
-    assert "END_RESULT_LABELS" in shared and "summary.branch" in shared
-    assert "endSummaryText(summary)" in function_body(text, "paintRunEnd")
-
-
-def test_notify_run_end_checks_support_and_permission_before_notifying_once_per_job():
-    body = function_body(read_traces(), "notifyRunEnd")
-
-    created = body.index("new Notification(")
-    assert 0 <= body.index("window.Notification") < created
-    assert 0 <= body.index("NOTIFICATION_GRANTED") < created
-    assert "notifiedJobs" in body
-
-
-def test_notify_run_end_is_safe_and_focuses_the_page_on_click():
-    body = function_body(read_traces(), "notifyRunEnd")
-
-    assert all(api not in body for api in HTML_INJECTION_APIS)
-    assert "icon" not in body
-    assert ABSOLUTE_URL.search(body) is None
-    assert "onclick" in body and "window.focus()" in body
-    assert "try" in body and "catch" in body
-
-
-def test_refresh_jobs_notifies_only_after_seeing_the_job_running():
-    body = function_body(read_traces(), "refreshJobs")
-
-    assert "state.runningSeen = true" in body
-    assert re.search(r"if \([^)]*state\.runningSeen[^)]*\)\s*\{[^}]*notifyRunEnd\(", body) is not None
-
-
-def test_select_job_resets_running_seen_and_never_notifies():
-    body = function_body(read_traces(), "selectJob")
-
-    assert "state.runningSeen" in body
-    assert "notifyRunEnd(" not in body
-
-
-def test_paint_run_end_never_notifies():
-    assert "notifyRunEnd(" not in function_body(read_traces(), "paintRunEnd")
-
-
-def test_request_permission_is_called_only_from_the_button_click_handler():
-    text = read_traces()
-    body = function_body(text, "setupNotifyButton")
-
-    assert text.count("Notification.requestPermission(") == 1
-    assert re.search(r'addEventListener\("click",[\s\S]*Notification\.requestPermission\(', body) is not None
-
-
-def test_setup_notify_button_hides_on_grant_or_no_support_and_shows_denied_text():
-    body = function_body(read_traces(), "setupNotifyButton")
-
-    assert "window.Notification" in body
-    assert "NOTIFICATION_GRANTED" in body and "NOTIFICATION_DENIED" in body
-    assert "hidden" in body
-
-
 def test_code_and_explorer_have_labels_and_bar_classes():
     text = read_traces()
     dashboard = read_source(DASHBOARD_PATH)
@@ -707,7 +637,6 @@ def test_main_flow_starts_polling_on_load_without_tabs():
 
     assert body != ""
     assert "startPolling(" in body
-    assert "setupNotifyButton(" in body
     assert "applyHash(" in body
 
 
@@ -742,18 +671,99 @@ def test_closed_runs_are_cached_after_one_load():
     assert "refreshAgentTools(" in body
 
 
-def test_selection_lives_in_the_hash_as_run_slash_phase():
-    text = read_traces()
-    read = function_body(text, "readHash")
-    write = function_body(text, "writeHash")
+HASH_CONSTANTS = ("HASH_PREFIX", "HASH_SEPARATOR")
+REMOVED_VIEWER_NAMES = (
+    "notifyRunEnd", "setupNotifyButton", "traces-notify", "notifiedJobs", "runningSeen", "Notification",
+    "buildPhaseBlock", "selectPhase", "phaseId", "TEXT_GROUP_PHASES", "TEXT_STATUS_ONLINE", "GROUP_HEIGHT",
+    "eventsInBlock", "costsOfBlock", "selectedBlock", "phaseStatus",
+)
+CODE_ROW_TITLE = "Código"
+CODE_ROW_SUBTITLE = "orquestador"
 
-    assert 'const HASH_SEPARATOR = "/";' in text
-    assert "location.hash" in read and "location.hash" in write
-    assert "decodeURIComponent" in read and "try" in read and "catch" in read
-    assert "encodeURIComponent" in write and "HASH_SEPARATOR" in write
+
+def run_hash(expression: str, location_hash: str):
+    """Evaluate an expression with ``readHash`` and ``writeHash`` loaded and a fake ``location``; return its JSON."""
+    text = read_traces()
+    constants = [re.search(rf"^const {name} = .*?;$", text, re.MULTILINE).group(0) for name in HASH_CONSTANTS]
+    functions = [function_body(text, name) for name in ("readHash", "writeHash")]
+    script = "\n".join(
+        ["const location = { hash: " + json.dumps(location_hash) + " };", "const state = { jobId: 'LLT-1-algo' };"]
+        + constants + functions + [f"console.log(JSON.stringify({expression}));"]
+    )
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(done.stdout)
+
+
+def test_the_cascade_has_no_phase_row_and_the_code_row_starts_below_the_axis():
+    body = function_body(read_traces(), "renderCascade")
+
+    assert "buildPhaseBlock" not in body
+    assert "TEXT_GROUP_PHASES" not in body
+    assert "GROUP_HEIGHT" not in body
+    assert "phaseHeight" not in body
+    assert "buildCodeRow(entry, y, scale, codeSpan)" in body
+    assert "let y = AXIS_HEIGHT;" in body
+
+
+def test_the_scale_no_longer_counts_phase_blocks():
+    body = function_body(read_traces(), "renderCascade")
+
+    assert "concat(stepSpans, run === null" in body
+
+
+def test_traces_js_has_no_dead_notification_or_phase_row_code():
+    text = read_traces()
+
+    found = [name for name in REMOVED_VIEWER_NAMES if name in text]
+
+    assert found == []
+
+
+def test_the_header_keeps_the_phase_labels_of_the_last_phase_event():
+    text = read_traces()
+
+    assert label_map_keys(text, "PHASE_LABELS") == ["planning", "implementing", "reviewing", "returned", "closing"]
+    assert "phaseBlocks(" in function_body(text, "renderCascade")
+    assert "PHASE_LABELS" in function_body(text, "buildCascadeHeader")
+
+
+def test_the_code_row_is_titled_code_with_the_subtitle_orchestrator():
+    text = read_traces()
+    body = function_body(text, "buildCodeRow")
+
+    assert f'const TEXT_CODE_TITLE = "{CODE_ROW_TITLE}";' in text
+    assert f'const TEXT_CODE_SUBTITLE = "{CODE_ROW_SUBTITLE}";' in text
+    assert "TEXT_CODE_TITLE" in body and "TEXT_CODE_SUBTITLE" in body
+
+
+def test_poll_traces_leaves_the_status_empty_on_an_answer_and_keeps_the_offline_text():
+    body = function_body(read_traces(), "pollTraces")
+
+    assert "toLocaleTimeString" not in body
+    assert "offlineText()" in body
+    assert 'reachable ? "" : offlineText()' in body
+
+
+def test_read_hash_returns_only_the_run_even_for_an_old_hash_with_a_phase():
+    assert run_hash("readHash()", "#LLT-1-algo/implementing-1") == {"job": "LLT-1-algo"}
+    assert run_hash("readHash()", "#LLT-1-algo") == {"job": "LLT-1-algo"}
+
+
+def test_read_hash_returns_null_for_an_empty_or_malformed_hash():
+    assert run_hash("readHash()", "") is None
+    assert run_hash("readHash()", "#%E0%A4%A") is None
+
+
+def test_write_hash_writes_only_the_run():
+    assert run_hash("(writeHash(), location.hash)", "") == "#LLT-1-algo"
+
+
+def test_the_hash_listener_and_select_job_keep_the_selection_in_the_url():
+    text = read_traces()
+
     assert 'addEventListener("hashchange"' in text
     assert "writeHash(" in function_body(text, "selectJob")
-    assert "writeHash(" in function_body(text, "selectPhase")
+    assert "phase" not in function_body(text, "writeHash").lower()
 
 
 def test_a_hash_with_an_unknown_run_or_odd_text_is_ignored():
@@ -763,20 +773,6 @@ def test_a_hash_with_an_unknown_run_or_odd_text_is_ignored():
     assert "state.jobs.find(" in body
     assert "return" in body
     assert "innerHTML" not in body and "eval(" not in body
-
-
-def test_phase_blocks_come_from_phase_events_with_status_and_duration():
-    text = read_traces()
-    blocks = function_body(text, "phaseBlocks")
-    drawn = function_body(text, "buildPhaseBlock")
-
-    assert "KIND_PHASE" in blocks
-    assert "detail.phase" in blocks
-    assert "formatDuration(" in drawn
-    assert "PHASE_STATUS_LABELS" in drawn
-    assert "phase-failed" in text
-    assert "buildPhaseBlock(" in function_body(text, "renderCascade")
-    assert label_map_keys(text, "PHASE_LABELS") == ["planning", "implementing", "reviewing", "returned", "closing"]
 
 
 def test_tool_marks_are_drawn_per_call_and_red_when_the_call_failed():
@@ -806,29 +802,15 @@ def test_each_lane_shows_the_logo_of_its_model_with_a_generic_fallback_and_no_ex
     assert "lane.model" in label_body
 
 
-def test_the_detail_lists_gates_with_checked_verdicts_costs_and_tools():
+def test_the_detail_lists_the_gates_of_the_step_or_the_code_lane_and_the_tools_of_an_agent():
     text = read_traces()
     body = function_body(text, "paintDetail")
     gates = function_body(text, "buildGateList")
-    verdicts = function_body(text, "buildVerdictList")
 
     assert body != ""
-    assert "buildGateList(" in body and "buildVerdictList(" in body
-    assert "buildCostBlock(" in body and "buildToolCall(" in text
-    assert "KIND_GATE" in body and "KIND_VERDICT" in body
+    assert "buildGateList(" in body and "buildToolList(" in body
+    assert "KIND_GATE" in body
     assert "detail.checked" in gates and "detail.passed" in gates
-    assert "detail.result" in verdicts and "detail.confidence" in verdicts
-    assert "costRows" in function_body(text, "buildCostBlock")
-
-
-def test_a_block_filters_its_gates_and_costs_by_its_window_stage_and_iteration():
-    text = read_traces()
-    body = function_body(text, "eventsInBlock")
-    costs = function_body(text, "costsOfBlock")
-
-    assert body != ""
-    assert "block.start" in body and "block.end" in body
-    assert "block.stage" in costs and "block.iteration" in costs
 
 
 def test_cards_show_the_request_a_mini_timeline_state_and_chips():
@@ -842,12 +824,12 @@ def test_cards_show_the_request_a_mini_timeline_state_and_chips():
     assert "selectJob(" in cards
 
 
-def test_costs_by_agent_come_from_the_job_stats_and_the_helper_of_stats_js():
+def test_the_cascade_no_longer_fetches_the_costs_of_the_job_stats():
     text = read_traces()
 
-    assert "SUFFIX_STATS" in text
-    assert "costRows" in function_body(text, "buildCostBlock")
-    assert "window.harnessShared" in function_body(text, "buildCostBlock")
+    assert "SUFFIX_STATS" not in text
+    assert "refreshCosts" not in text
+    assert "buildCostBlock" not in text
 
 
 def test_stats_js_no_longer_depends_on_a_tab_and_shares_its_cost_rows():

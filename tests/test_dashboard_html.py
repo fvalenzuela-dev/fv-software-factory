@@ -175,10 +175,10 @@ def test_keeps_the_ids_the_scripts_and_the_end_notice_use():
     assert missing == []
 
 
-def test_declares_the_styles_of_the_cards_phase_blocks_tool_marks_and_model_logo():
+def test_declares_the_styles_of_the_cards_tool_marks_and_model_logo():
     text = read_dashboard()
 
-    for selector in (".run-card", ".chip", ".phase-block", ".phase-failed", ".tool-mark", ".tool-mark-error", ".model-logo"):
+    for selector in (".run-card", ".chip", ".tool-mark", ".tool-mark-error", ".model-logo"):
         assert selector in text
 
 
@@ -201,26 +201,17 @@ def test_declares_the_bars_of_every_agent_type_including_explorer_and_code():
     assert ".bar-code" in text
 
 
-NOTIFY_BUTTON_ELEMENT = re.compile(r"<button[^>]*id=\"traces-notify\"[^>]*>([^<]*)</button>")
-NOTIFY_DENIED_ELEMENT = re.compile(r"<[^>]*id=\"traces-notify-denied\"[^>]*>")
-
-
-def test_traces_notify_button_is_a_hidden_button_that_activates_notices():
-    match = NOTIFY_BUTTON_ELEMENT.search(read_dashboard())
-
-    assert match is not None
-    assert 'type="button"' in match.group(0)
-    assert "hidden" in match.group(0)
-    assert match.group(1).strip() == "Activar avisos"
-
-
-def test_traces_notify_denied_text_is_hidden_and_has_no_external_resources():
+def test_the_page_has_no_notify_button_nor_phase_block_styles_and_keeps_the_status_and_end_notice():
     text = read_dashboard()
-    element = NOTIFY_DENIED_ELEMENT.search(text)
 
-    assert element is not None
-    assert "hidden" in element.group(0)
-    assert "http" not in element.group(0)
+    assert "traces-notify" not in text
+    assert ".phase-block" not in text
+    assert 'id="traces-status"' in text
+    assert 'id="traces-end"' in text
+
+
+def test_the_page_still_declares_the_online_status_text_that_stats_js_uses():
+    assert re.search(r"^const TEXT_STATUS_ONLINE = ", read_dashboard(), re.MULTILINE) is not None
 
 
 CALENDAR_SELECTORS = (
