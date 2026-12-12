@@ -14,6 +14,7 @@ import board
 import closing
 import git_client
 import pricing
+import launch_steps
 import run
 import run_flow
 import summary
@@ -98,6 +99,7 @@ def test_parse_args_has_the_options_of_the_cli_with_no_defaults_for_the_limits()
     assert args.agent_timeout is None
     assert args.total_timeout is None
     assert args.no_publish is False
+    assert args.launcher_steps is None
 
 
 def test_parse_args_reads_every_option():
@@ -294,3 +296,151 @@ def test_an_interruption_exits_with_three_and_says_so(repo, request_file, capsys
 
 def test_run_exit_codes_match_the_flow():
     assert run.EXIT_USAGE == run_flow.EXIT_USAGE
+
+
+# ---------------------------------------------------------------- steps measured by the launcher
+
+
+class TraceSpy:
+    """A trace double that records the steps of the launcher and the order against the flow."""
+
+    def __init__(self, events):
+        self.events = events
+        self.steps = []
+
+    def launcher_step(self, name, started_at, ended_at, duration_s, result):
+        self.events.append("step")
+        self.steps.append((name, started_at, ended_at, duration_s, result))
+
+
+def spy_run(spies, repo, request_file, *extra):
+    events = []
+    spy = TraceSpy(events)
+    original_flow = spies.flow
+
+    def flow(setup, tools):
+        events.append("flow")
+        return original_flow(setup, tools)
+
+    spies.flow = flow
+    factories = spies.factories()
+    factories = run.Factories(
+        board=factories.board, trace=lambda *args, **kwargs: spy, meter=factories.meter,
+        control=factories.control, launcher=factories.launcher, price_table=factories.price_table,
+        flow=factories.flow,
+    )
+    code = run.main(["--repo", str(repo), "--request", request_file, *extra], factories)
+    return code, spy, events
+
+
+def write_steps(path, *items):
+    path.write_text(json.dumps({"schema_version": 1, "steps": list(items)}), encoding="utf-8")
+    return str(path)
+
+
+def step_item(name="clone", duration=2.0, **changes):
+    item = {
+        "step": name, "started_at": "2026-12-12T10:00:00.000Z", "ended_at": "2026-12-12T10:00:02.000Z",
+        "duration_s": duration, "result": "ok",
+    }
+    item.update(changes)
+    return item
+
+
+def test_parse_args_reads_the_launcher_steps_option():
+    args = run.parse_args(["--repo", "r", "--request", "p.json", "--launcher-steps", "/w/steps.json"])
+
+    assert args.launcher_steps == "/w/steps.json"
+
+
+def test_a_valid_steps_file_records_every_step_before_the_flow_and_keeps_the_exit_code(repo, request_file, tmp_path):
+    names = launch_steps.STEP_NAMES
+    path = write_steps(tmp_path / "steps.json", *[step_item(name) for name in names])
+
+    code, spy, events = spy_run(Spies(), repo, request_file, "--launcher-steps", path)
+
+    assert code == 0
+    assert [step[0] for step in spy.steps] == list(names)
+    assert spy.steps[0] == ("snapshot", "2026-12-12T10:00:00.000Z", "2026-12-12T10:00:02.000Z", 2.0, "ok")
+    assert events == ["step"] * len(names) + ["flow"]
+
+
+def test_without_the_option_no_step_is_recorded(repo, request_file):
+    code, spy, events = spy_run(Spies(), repo, request_file)
+
+    assert code == 0 and spy.steps == [] and events == ["flow"]
+
+
+def test_an_invalid_step_is_dropped_and_the_valid_one_is_recorded(repo, request_file, tmp_path):
+    path = write_steps(
+        tmp_path / "steps.json", step_item("/home/me/path"), step_item("clone", duration=-1), step_item("mkdir")
+    )
+
+    code, spy, _ = spy_run(Spies(), repo, request_file, "--launcher-steps", path)
+
+    assert code == 0
+    assert [step[0] for step in spy.steps] == ["mkdir"]
+
+
+def test_a_missing_steps_file_records_nothing_and_the_run_continues(repo, request_file, tmp_path):
+    code, spy, events = spy_run(Spies(), repo, request_file, "--launcher-steps", str(tmp_path / "missing.json"))
+
+    assert code == 0 and spy.steps == [] and events == ["flow"]
+
+
+def test_a_symbolic_link_as_steps_file_records_nothing(repo, request_file, tmp_path):
+    real = write_steps(tmp_path / "real.json", step_item())
+    link = tmp_path / "link.json"
+    os.symlink(real, link)
+
+    code, spy, _ = spy_run(Spies(), repo, request_file, "--launcher-steps", str(link))
+
+    assert code == 0 and spy.steps == []
+
+
+def test_a_steps_file_over_the_limit_records_nothing(repo, request_file, tmp_path):
+    path = tmp_path / "big.json"
+    path.write_text(json.dumps({"schema_version": 1, "steps": [step_item()]}) + " " * launch_steps.MAX_FILE_BYTES)
+
+    code, spy, _ = spy_run(Spies(), repo, request_file, "--launcher-steps", str(path))
+
+    assert code == 0 and spy.steps == []
+
+
+@pytest.mark.parametrize("text", ["{ broken", '{"schema_version": 1, "steps": [{"duration_s": NaN}]}'])
+def test_a_broken_steps_file_records_nothing(repo, request_file, tmp_path, text):
+    path = tmp_path / "steps.json"
+    path.write_text(text, encoding="utf-8")
+
+    code, spy, _ = spy_run(Spies(), repo, request_file, "--launcher-steps", str(path))
+
+    assert code == 0 and spy.steps == []
+
+
+def test_the_exit_code_with_steps_is_the_one_of_the_flow(repo, request_file, tmp_path):
+    path = write_steps(tmp_path / "steps.json", step_item())
+    spies = Spies(outcome=make_outcome(result=summary.RESULT_NOT_ACCEPTED))
+
+    code, _, _ = spy_run(spies, repo, request_file, "--launcher-steps", path)
+
+    assert code == run_flow.EXIT_NOT_ACCEPTED
+
+
+def test_a_trace_that_raises_while_recording_a_step_does_not_stop_the_run(repo, request_file, tmp_path):
+    path = write_steps(tmp_path / "steps.json", step_item())
+    spies = Spies()
+
+    class Broken:
+        def launcher_step(self, *args):
+            raise RuntimeError("database gone")
+
+    factories = spies.factories()
+    factories = run.Factories(
+        board=factories.board, trace=lambda *args, **kwargs: Broken(), meter=factories.meter,
+        control=factories.control, launcher=factories.launcher, price_table=factories.price_table,
+        flow=factories.flow,
+    )
+
+    code = run.main(["--repo", str(repo), "--request", request_file, "--launcher-steps", path], factories)
+
+    assert code == 0

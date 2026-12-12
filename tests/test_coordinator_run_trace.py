@@ -502,3 +502,50 @@ def test_step_with_a_clock_that_raises_when_closing_still_lets_the_block_finish(
 
     assert ran == [True]
     assert [event for event in events(root) if event["kind"] == "step"] == []
+
+
+# ---------------------------------------------------------------- steps measured by the launcher
+
+
+def test_launcher_step_records_a_step_event_with_the_launcher_actor_and_the_given_times(root, trace):
+    trace.launcher_step("clone", "2026-12-12T09:59:00.000Z", "2026-12-12T09:59:03.500Z", 3.5, "ok")
+
+    event = only_event(root, "step")
+    assert event["actor"] == "launcher"
+    assert event["job_id"] == JOB
+    assert event["detail"] == {
+        "step": "clone",
+        "started_at": "2026-12-12T09:59:00.000Z",
+        "ended_at": "2026-12-12T09:59:03.500Z",
+        "duration_s": 3.5,
+        "result": "ok",
+    }
+
+
+def test_launcher_step_keeps_the_failed_result(root, trace):
+    trace.launcher_step("firewall", "2026-12-12T09:59:00.000Z", "2026-12-12T09:59:01.000Z", 1.0, "failed")
+
+    assert only_event(root, "step")["detail"]["result"] == "failed"
+
+
+def test_a_coordinator_step_keeps_the_orchestrator_actor(root):
+    clocks = FakeClocks()
+
+    with stepper(root, clocks).step("combine"):
+        pass
+
+    assert only_event(root, "step")["actor"] == "orchestrator"
+
+
+def test_launcher_step_without_a_harness_folder_does_not_raise_and_leaves_no_event(tmp_path):
+    trace = run_trace.RunTrace(str(tmp_path), JOB)
+
+    trace.launcher_step("clone", "2026-12-12T09:59:00.000Z", "2026-12-12T09:59:03.500Z", 3.5, "ok")
+
+    assert not (tmp_path / ".harness").exists()
+
+
+def test_launcher_step_with_a_corrupt_database_does_not_raise(root, trace):
+    (root / ".harness" / "traces.db").write_bytes(b"this is not a sqlite database" * 100)
+
+    trace.launcher_step("clone", "2026-12-12T09:59:00.000Z", "2026-12-12T09:59:03.500Z", 3.5, "ok")
