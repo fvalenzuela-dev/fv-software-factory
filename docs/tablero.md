@@ -18,7 +18,7 @@ Descripción del visor al día (el detalle de la API y de cada caja está en la 
 - **Una sola pantalla**, sin pestañas. Arriba, una tarjeta por corrida (con una sola, se oculta y esa corrida se elige sola); debajo, la **cascada** de la corrida elegida, con una fila fija por agente (Explorador, Planificador, Implementador, Revisor y Revisor de pruebas) y la fila «Código» del coordinador y del lanzador.
 - **Cajas en vivo:** una caja por ronda de cada agente y por paso del coordinador, que crece mientras corre; la primera línea dice si terminó bien, con error o sigue en curso, y al pasar el cursor o pulsarla se ve el detalle.
 - **«Compuertas (n)»:** el detalle de un paso del código lista sus compuertas y lo que verificó cada una, con su resultado.
-- **Cápsulas del encabezado:** título, estado (verde «aceptada» con el enlace al PR, roja «rechazada» o «cortada», azul «en curso»), inicio, costo, duración con reloj en vivo y tokens; el encabezado «título › corrida › fase actual» muestra «en vivo» solo mientras la corrida sigue.
+- **Cápsulas del encabezado:** título, estado (verde «aceptada» con el enlace al PR, que abre en una pestaña nueva (`target="_blank"`, `rel="noopener noreferrer"`, solo `https:`), roja «rechazada» o «cortada», azul «en curso»), inicio, costo, duración con reloj en vivo y tokens; el encabezado «título › corrida › fase actual» muestra «en vivo» solo mientras la corrida sigue.
 - **Cascada compacta:** se dibuja en píxeles reales y se redibuja al cambiar el tamaño de la ventana; los tramos sin agente ni paso se pintan como «Python (otro)».
 - La corrida elegida queda en la URL como `#<corrida>`; se actualiza sola cada 500 ms, solo de las corridas en curso, y se detiene con la pestaña oculta. No requiere internet.
 

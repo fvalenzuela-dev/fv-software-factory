@@ -554,6 +554,7 @@ function paintIndicators(summary) {
     if (pullRequest !== null) {
       const link = el("a", "", TEXT_PULL_REQUEST);
       link.href = pullRequest.href;
+      link.target = "_blank";
       link.rel = "noopener noreferrer";
       statusCapsule.appendChild(link);
     }
