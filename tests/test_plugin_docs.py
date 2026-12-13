@@ -10,6 +10,7 @@ import pytest
 import board
 import briefs
 import evidence
+import protect_secrets
 import schema_check
 import verdicts
 
@@ -1426,3 +1427,24 @@ def test_probar_command_never_names_a_token_with_a_dollar_sign():
     ]
 
     assert offenders == []
+
+
+PROBAR_LOCAL_REQUIRED_PHRASES = [
+    "--terminar",
+    "--aislado",
+    "árbol limpio",
+    "sin aislamiento",
+    "credenciales",
+    "misma carpeta",
+]
+
+
+@pytest.mark.parametrize("phrase", PROBAR_LOCAL_REQUIRED_PHRASES)
+def test_probar_command_describes_the_local_mode_and_its_warning(phrase: str):
+    assert phrase in read_repo_file(PROBAR_COMMAND_FILE)
+
+
+def test_probar_command_names_no_file_protected_by_s01():
+    text = read_repo_file(PROBAR_COMMAND_FILE)
+
+    assert protect_secrets.find_secret_in_command(text) is None
