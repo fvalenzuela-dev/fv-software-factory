@@ -1158,8 +1158,20 @@ README_CODE_FENCE = "```"
 README_HEADING_PREFIX = "#"
 README_SECTION_PREFIX = "## "
 MOVED_DOCS_FILES = ["docs/coordinador.md", "docs/sandbox.md"]
-STOP_EXIT_CODES_PHRASE = "no hay una corrida en curso"
-RUN_EXIT_CODES_PHRASE = "aceptada pero sin push o PR"
+STOP_EXIT_CODES_PHRASE = "no hay corrida en curso"
+RUN_EXIT_CODES_PHRASE = "`4` aceptada con problemas"
+CONTRADICTORY_RUN_CODE_PHRASE = "aceptada pero sin push o PR"
+MOVED_FROM_README_MARKER = "movido del README"
+TABLERO_DOC_FILE = "docs/tablero.md"
+TABS_PHRASE = "dos pestañas"
+TRACES_OFF_NAME = "HARNESS_TRACES"
+AUTO_UPDATE_WARNING_PHRASE = "actualización automática"
+README_CREDENTIAL_NAMES = [
+    "FABRICA_CLAUDE_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "FABRICA_GH_TOKEN",
+    "GH_TOKEN",
+]
 VIEWER_GRACE_NAME = "VIEWER_GRACE_S"
 PHASE_ZERO_EXPERIMENTS_PHRASE = "E1 a E14"
 SANDBOX_DOC_FILE = "docs/sandbox.md"
@@ -1238,10 +1250,34 @@ def test_readme_contribute_section_mentions_docs():
 
 
 @pytest.mark.parametrize("phrase", [STOP_EXIT_CODES_PHRASE, RUN_EXIT_CODES_PHRASE])
-def test_exit_codes_of_run_and_stop_live_in_the_detail_docs(phrase: str):
-    text = "\n".join(read_repo_file(path) for path in MOVED_DOCS_FILES)
+def test_exit_codes_of_run_and_stop_live_in_the_coordinator_doc(phrase: str):
+    assert phrase in read_repo_file(MOVED_DOCS_FILES[0])
 
-    assert phrase in text
+
+def test_coordinator_doc_has_a_single_description_of_the_run_exit_codes():
+    assert CONTRADICTORY_RUN_CODE_PHRASE not in read_repo_file(MOVED_DOCS_FILES[0])
+
+
+@pytest.mark.parametrize("relative", [*MOVED_DOCS_FILES, TABLERO_DOC_FILE])
+def test_detail_docs_do_not_keep_a_pasted_readme_section(relative: str):
+    assert MOVED_FROM_README_MARKER not in read_repo_file(relative)
+
+
+def test_tablero_doc_does_not_contradict_itself_about_tabs():
+    assert TABS_PHRASE not in read_repo_file(TABLERO_DOC_FILE)
+
+
+def test_tablero_doc_keeps_the_traces_switch():
+    assert TRACES_OFF_NAME in read_repo_file(TABLERO_DOC_FILE)
+
+
+def test_readme_warns_against_the_automatic_plugin_update():
+    assert AUTO_UPDATE_WARNING_PHRASE in read_repo_file(README_FILE)
+
+
+@pytest.mark.parametrize("name", README_CREDENTIAL_NAMES)
+def test_readme_credentials_section_names_each_variable(name: str):
+    assert name in readme_section(README_CREDENTIALS_HEADING)
 
 
 @pytest.mark.parametrize("phrase", [VIEWER_GRACE_NAME, PHASE_ZERO_EXPERIMENTS_PHRASE])
