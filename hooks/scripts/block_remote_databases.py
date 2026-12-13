@@ -11,6 +11,7 @@ import json
 import re
 import shlex
 import sys
+from typing import Any, Dict, Tuple
 
 BLOCK_EXIT_CODE = 2
 ALLOW_EXIT_CODE = 0
@@ -113,6 +114,14 @@ BLOCKED_TOOL_MESSAGE = (
     "Bloqueado por el harness: la herramienta '{tool}' accede a un motor de base "
     "de datos. Solo se permite SQLite local."
 )
+HOOK_ERROR_MESSAGE = (
+    "Bloqueado por el harness: el hook de seguridad no pudo evaluar la llamada "
+    "(entrada inválida o error interno), así que se bloquea por precaución. "
+    "Reintente la acción; si el problema persiste, avise al usuario."
+)
+INVALID_PAYLOAD_MESSAGE = "Hook payload must be a JSON object"
+INVALID_TOOL_INPUT_MESSAGE = "tool_input must be a JSON object"
+INVALID_TOOL_NAME_MESSAGE = "tool_name must be a string"
 
 
 def program_name(token):
@@ -185,11 +194,36 @@ def block(message):
     sys.exit(BLOCK_EXIT_CODE)
 
 
-def main():
-    """Inspect the tool call and block it if it reaches a non-local database."""
+def read_call() -> Tuple[str, Dict[str, Any]]:
+    """Read the hook payload from stdin and return the tool name and input.
+
+    Returns:
+        The tool name and the ``tool_input`` dictionary; absent or null values
+        count as an empty name and an empty input.
+
+    Raises:
+        ValueError: If the payload or ``tool_input`` is not a JSON object, or
+            ``tool_name`` is not text.
+    """
     payload = json.load(sys.stdin)
-    tool_name = payload.get("tool_name") or ""
-    tool_input = payload.get("tool_input") or {}
+    if not isinstance(payload, dict):
+        raise ValueError(INVALID_PAYLOAD_MESSAGE)
+    tool_name = payload.get("tool_name")
+    if tool_name is None:
+        tool_name = ""
+    if not isinstance(tool_name, str):
+        raise ValueError(INVALID_TOOL_NAME_MESSAGE)
+    tool_input = payload.get("tool_input")
+    if tool_input is None:
+        tool_input = {}
+    if not isinstance(tool_input, dict):
+        raise ValueError(INVALID_TOOL_INPUT_MESSAGE)
+    return tool_name, tool_input
+
+
+def evaluate_call() -> None:
+    """Inspect the tool call and block it if it reaches a non-local database."""
+    tool_name, tool_input = read_call()
 
     if is_database_tool(tool_name):
         block(BLOCKED_TOOL_MESSAGE.format(tool=tool_name))
@@ -203,6 +237,18 @@ def main():
             block(BLOCKED_CONNECTION_MESSAGE)
 
     sys.exit(ALLOW_EXIT_CODE)
+
+
+def main() -> None:
+    """Run the evaluation and fail closed: any internal error blocks the call.
+
+    ``SystemExit`` is not an ``Exception``, so the block and allow exits of
+    ``evaluate_call`` pass through untouched.
+    """
+    try:
+        evaluate_call()
+    except Exception:
+        block(HOOK_ERROR_MESSAGE)
 
 
 if __name__ == "__main__":

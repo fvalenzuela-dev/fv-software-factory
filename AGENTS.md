@@ -79,13 +79,13 @@ Las hace cumplir el harness con hooks `PreToolUse` antes de cada herramienta: si
 | **S-02** | Prohibido volcar las variables de entorno (`printenv`, `env` sin argumentos, `export -p`) y leer por nombre las variables sensibles (`CLAUDE_CODE_OAUTH_TOKEN`, `FABRICA_CLAUDE_TOKEN`, `FABRICA_GH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`): expansiones `$NOMBRE` y `${NOMBRE…}`, `printenv NOMBRE`, `os.environ`, `getenv` o `process.env` con el nombre, `/proc/<pid>/environ` y `docker inspect` (entero). Se permite pasar la variable solo por nombre (`docker run -e NOMBRE`, `docker exec -e NOMBRE`) | [`protect_secrets.py`](./hooks/scripts/protect_secrets.py) |
 | **S-03** | Prohibido acceder a bases de datos con credenciales o remotas: clientes (`psql`, `mysql`, `mongosh`, `sqlcmd`, `redis-cli`, `bq`…), cadenas de conexión (`postgresql://`, `jdbc:`…, `Server=…;Password=`), CLIs de nube (`aws rds`, `gcloud sql`, `az sql`…) y herramientas MCP de bases de datos. **Solo se permite SQLite local.** Excepción: las bases **temporales** que levantan las pruebas de integración con **Testcontainers** (locales, desechables y con credenciales de prueba), siempre a través de la suite de pruebas y nunca con un cliente directo | [`block_remote_databases.py`](./hooks/scripts/block_remote_databases.py) |
 
-Para ampliar la lista, agrega el patrón en el script correspondiente y documéntalo en esta tabla.
+Para ampliar la lista, agrega el patrón en el script y documéntalo aquí. Los hooks `S-XX` fallan cerrado: ante un error interno o una entrada inválida bloquean la llamada (código 2).
 
 **Trazas (`S-01`):** nada llega a `.harness/traces.db` sin pasar por [`board/traces_redact.py`](./board/traces_redact.py), que recorta y enmascara secretos y nunca guarda el contenido de `Write`/`Edit`/`Read`; detalle en [`docs/trazas.md`](./docs/trazas.md#trazas-y-secretos-s-01).
 
-**Límites conocidos** (los hooks son una barrera fuerte, no perfecta):
-- Una búsqueda amplia con `Grep` sobre una carpeta podría incluir un `.env` si no está en `.gitignore`. Complemento recomendado en cada proyecto: reglas `deny` en `.claude/settings.json` (por ejemplo `Read(**/.env*)`).
-- Un script del proyecto que se conecte por su cuenta a una base (por ejemplo, ejecutando la aplicación) no se puede detectar desde el comando.
+**Límites conocidos** (barrera fuerte, no perfecta):
+- Una búsqueda amplia con `Grep` sobre una carpeta podría incluir un `.env` si no está en `.gitignore`. Complemento: reglas `deny` en `.claude/settings.json` (por ejemplo `Read(**/.env*)`).
+- Un script del proyecto que se conecte por su cuenta a una base no se puede detectar desde el comando.
 
 ## Variables de entorno
 
