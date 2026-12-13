@@ -1783,7 +1783,8 @@ def test_gap_boxes_start_at_their_real_start_and_the_gap_does_not_cover_the_prev
     assert "buildBoxCaption(" in function_body(text, "buildStepBox")
 
 
-def chart_width_of(content_width: float):
+def chart_width_of(content_width: float) -> float:
+    """Return ``chartWidthOf`` of traces.js for a measured content width."""
     return run_pure(f"chartWidthOf({content_width})", BOX_CONSTANTS, ("chartWidthOf",))
 
 
