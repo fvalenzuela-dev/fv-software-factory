@@ -1364,7 +1364,7 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
     names = (
         "ROW_BOX_HEIGHT", "ROUND_HEIGHT", "ROUND_PADDING", "ROUND_LINE_TITLE", "ROUND_LINE_PHRASE",
         "ROUND_MARKS_Y", "BAR_HEIGHT", "HEADER_NAME_Y", "HEADER_MODEL_Y",
-        "HEADER_CONTEXT_Y", "HEADER_BAR_Y", "CONTEXT_BAR_HEIGHT", "CODE_ROW_HEIGHT",
+        "HEADER_CONTEXT_Y", "HEADER_BAR_Y", "CONTEXT_BAR_HEIGHT", "CODE_ROW_HEIGHT", "STEP_PADDING", "STEP_BOX_HEIGHT",
     )
     c = number_constants(text, names)
 
