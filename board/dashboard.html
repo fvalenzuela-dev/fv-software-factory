@@ -12,6 +12,7 @@
   --ok-bg: #dcf3e3; --ok-fg: #0d5a26;
   --bad-bg: #fbe0e0; --bad-fg: #8f1d1d;
   --warn-bg: #fdecc8; --warn-fg: #6b4700;
+  --info-bg: #dcebfb; --info-fg: #0b4f94;
   --idle-bg: #e8ebef; --idle-fg: #4a5560;
   --trace-orchestrator: #6b7a8c; --trace-implementer: #0b5cad; --trace-reviewer: #2e8b57;
   --trace-test-reviewer: #1a8a8a; --trace-planner: #8a5cc2;
@@ -27,6 +28,7 @@
     --ok-bg: #173a24; --ok-fg: #8fe0aa;
     --bad-bg: #4a1c1c; --bad-fg: #ffb1b1;
     --warn-bg: #4a3a12; --warn-fg: #ffd98a;
+    --info-bg: #12304f; --info-fg: #8cc4ff;
     --idle-bg: #2a323c; --idle-fg: #aab4bf;
     --trace-orchestrator: #93a1b3; --trace-implementer: #6cb2ff; --trace-reviewer: #6fcf97;
     --trace-test-reviewer: #5fd0d0; --trace-planner: #c4a0f0;
@@ -41,11 +43,16 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 sys
 header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
 h1 { margin: 0; font-size: 1.15rem; }
 #traces-notice, #stats-notice { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--warn-fg); border-radius: 8px; background: var(--warn-bg); color: var(--warn-fg); }
-#traces-end { display: inline-block; margin: 12px 16px 0; padding: 4px 10px; border: 1px solid; border-radius: 6px; font-size: 0.85rem; }
-#traces-end[hidden] { display: none; }
-#traces-end.end-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-fg); }
-#traces-end.end-failed { background: var(--bad-bg); color: var(--bad-fg); border-color: var(--bad-fg); }
-#traces-end a { color: inherit; font-weight: 600; }
+#run-indicators { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.indicator { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.8rem; color: var(--text); background: var(--bg); white-space: nowrap; }
+.indicator svg { flex: none; }
+.indicator-title { max-width: 28ch; }
+.indicator-title .indicator-value { overflow: hidden; text-overflow: ellipsis; }
+.indicator-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.indicator a { color: inherit; font-weight: 600; }
+.indicator-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-fg); }
+.indicator-bad { background: var(--bad-bg); color: var(--bad-fg); border-color: var(--bad-fg); }
+.indicator-info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-fg); }
 #traces-notice.busy::before { content: ""; display: inline-block; width: 0.8em; height: 0.8em; margin-right: 8px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -0.1em; animation: busy-spin 1s linear infinite; }
 @keyframes busy-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #traces-notice.busy::before { animation: none; } }
@@ -157,9 +164,9 @@ pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: 
 <body>
 <header>
   <h1>Tablero del harness</h1>
+  <div id="run-indicators" aria-label="Indicadores de la corrida"></div>
 </header>
 <div id="traces-notice" role="alert" hidden></div>
-<div id="traces-end" role="status" hidden></div>
 <span id="traces-status" role="status"></span>
 <section id="runs-cards" aria-label="Corridas"></section>
 <section id="run-cascade" aria-label="Cascada de la corrida" aria-live="polite">

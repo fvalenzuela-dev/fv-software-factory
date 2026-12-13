@@ -397,6 +397,23 @@ def consumed_tokens(tokens: Dict[str, Optional[int]]) -> int:
     return sum(tokens[key] or 0 for key in CONSUMED_TOKEN_KEYS)
 
 
+def token_detail(agents: Sequence[Row]) -> Dict[str, Optional[int]]:
+    """Sum the consumed token counters by key over the agents.
+
+    Args:
+        agents: Agent rows of one job.
+
+    Returns:
+        ``{key: total}`` for each of ``CONSUMED_TOKEN_KEYS``; a key no agent measured stays ``None``.
+    """
+    totals: Dict[str, Optional[int]] = {key: None for key in CONSUMED_TOKEN_KEYS}
+    for agent in agents:
+        for key, value in agent_tokens(agent).items():
+            if key in totals and value is not None:
+                totals[key] = (totals[key] or 0) + value
+    return totals
+
+
 def session_agents(events: Sequence[Row]) -> Dict[str, SessionAgent]:
     """Map each coordinator session to ``(agent, stage, iteration, model, window)`` from the launch events.
 
@@ -673,6 +690,7 @@ def job_summary(conn: sqlite3.Connection, job_id: str, now: str, costs: Optional
         "ended_at": ended_at,
         "duration_seconds": span["duration_seconds"],
         "tokens": sum(consumed_tokens(agent_tokens(agent)) for agent in agents),
+        "tokens_detail": token_detail(agents),
         "agent_count": len(agents),
         "cost_usd": (costs or run_cost(events, agent_costs(events)))["cost_usd"],
     }
@@ -688,7 +706,8 @@ def list_jobs(conn: sqlite3.Connection, now: Optional[str] = None) -> List[Row]:
     Returns:
         One dictionary per job with ``job_id``, ``title``, ``branch``, ``status``
         (``running`` or the closing result), ``started_at``, ``ended_at``,
-        ``duration_seconds``, ``tokens`` (consumed, ``None`` counted as 0), ``agent_count`` and
+        ``duration_seconds``, ``tokens`` (consumed, ``None`` counted as 0), ``tokens_detail`` (``input``, ``output``,
+        ``cache_read`` and ``cache_creation`` summed over the agents; ``None`` for a key nobody measured), ``agent_count`` and
         ``cost_usd`` (``None`` when the job has no cost events), and ``run_id`` and ``pr_url`` (from the
         latest ``run_end`` event; ``None`` when there is none or the value is not text).
     """
