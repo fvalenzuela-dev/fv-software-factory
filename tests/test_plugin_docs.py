@@ -1119,3 +1119,131 @@ def test_test_reviewer_prompt_drops_the_retired_phrases(phrase):
 @pytest.mark.parametrize("phrase", MANUAL_MEASUREMENT_REQUIRED_PHRASES)
 def test_manual_measurement_reference_has_the_procedure(phrase):
     assert phrase in read_repo_file(MANUAL_MEASUREMENT_FILE)
+
+
+README_MAX_BYTES = 15000
+README_FORBIDDEN_TITLE_WORD = "Harness"
+README_FORBIDDEN_PATH = "harness/"
+README_STALE_PHRASES = [
+    "falta la coordinación",
+    "todavía no existe",
+    "clasifica el pedido",
+    "0.1.0 → 0.2.0",
+    "pruebas del hook de actualización",
+]
+README_CREDENTIALS_HEADING = "## Credenciales"
+README_CREDENTIALS_PHRASES = [
+    "Claude",
+    "GitHub",
+    "Jira",
+    "GitLab",
+    "no soportado",
+    "claude setup-token",
+    "Contents",
+    "Pull requests",
+    "macOS",
+    "security add-generic-password",
+    "Linux",
+    "secret-tool",
+    "Windows",
+    "WSL2",
+    "Microsoft.PowerShell.SecretManagement",
+    "no probado",
+]
+README_FORBIDDEN_CODE_PREFIX = "setx"
+README_REAL_TOKEN_PATTERNS = ["ghp_", "github_pat_", "sk-ant-"]
+README_LOCAL_TESTING_HEADING = "Probar cambios locales"
+README_CONTRIBUTE_HEADING = "## Contribuir"
+README_CODE_FENCE = "```"
+README_HEADING_PREFIX = "#"
+README_SECTION_PREFIX = "## "
+MOVED_DOCS_FILES = ["docs/coordinador.md", "docs/sandbox.md"]
+STOP_EXIT_CODES_PHRASE = "no hay una corrida en curso"
+RUN_EXIT_CODES_PHRASE = "aceptada pero sin push o PR"
+VIEWER_GRACE_NAME = "VIEWER_GRACE_S"
+PHASE_ZERO_EXPERIMENTS_PHRASE = "E1 a E14"
+SANDBOX_DOC_FILE = "docs/sandbox.md"
+
+
+def readme_section(heading: str) -> str:
+    """Return the README text from a level-2 heading up to the next one (empty if absent)."""
+    text = read_repo_file(README_FILE)
+    start = text.find(heading)
+    if start == -1:
+        return ""
+    end = text.find(f"\n{README_SECTION_PREFIX}", start + len(heading))
+    return text[start:] if end == -1 else text[start:end]
+
+
+def readme_code_lines() -> list[str]:
+    """Return every stripped line that sits inside a fenced code block of the README."""
+    inside = False
+    lines = []
+    for line in read_repo_file(README_FILE).splitlines():
+        if line.strip().startswith(README_CODE_FENCE):
+            inside = not inside
+        elif inside:
+            lines.append(line.strip())
+    return lines
+
+
+def test_readme_is_a_short_guide():
+    size = len(read_repo_file(README_FILE).encode("utf-8"))
+
+    assert size < README_MAX_BYTES
+
+
+def test_readme_title_and_paths_use_the_fabrica_name():
+    text = read_repo_file(README_FILE)
+    title = text.splitlines()[0]
+
+    assert README_FORBIDDEN_TITLE_WORD not in title
+    assert README_FORBIDDEN_PATH not in text
+
+
+@pytest.mark.parametrize("phrase", README_STALE_PHRASES)
+def test_readme_has_no_stale_phrase(phrase: str):
+    assert phrase not in read_repo_file(README_FILE)
+
+
+@pytest.mark.parametrize("phrase", README_CREDENTIALS_PHRASES)
+def test_readme_credentials_section_covers_services_and_operating_systems(phrase: str):
+    assert phrase in readme_section(README_CREDENTIALS_HEADING)
+
+
+def test_readme_never_suggests_setx_in_a_code_block():
+    offenders = [line for line in readme_code_lines() if line.startswith(README_FORBIDDEN_CODE_PREFIX)]
+
+    assert offenders == []
+
+
+def test_readme_has_no_real_token_pattern():
+    text = read_repo_file(README_FILE)
+
+    assert [pattern for pattern in README_REAL_TOKEN_PATTERNS if pattern in text] == []
+
+
+def test_readme_has_a_single_local_testing_heading():
+    headings = [
+        line
+        for line in read_repo_file(README_FILE).splitlines()
+        if line.startswith(README_HEADING_PREFIX) and README_LOCAL_TESTING_HEADING in line
+    ]
+
+    assert len(headings) == 1
+
+
+def test_readme_contribute_section_mentions_docs():
+    assert "docs/" in readme_section(README_CONTRIBUTE_HEADING)
+
+
+@pytest.mark.parametrize("phrase", [STOP_EXIT_CODES_PHRASE, RUN_EXIT_CODES_PHRASE])
+def test_exit_codes_of_run_and_stop_live_in_the_detail_docs(phrase: str):
+    text = "\n".join(read_repo_file(path) for path in MOVED_DOCS_FILES)
+
+    assert phrase in text
+
+
+@pytest.mark.parametrize("phrase", [VIEWER_GRACE_NAME, PHASE_ZERO_EXPERIMENTS_PHRASE])
+def test_sandbox_doc_keeps_the_viewer_grace_and_the_phase_zero_experiments(phrase: str):
+    assert phrase in read_repo_file(SANDBOX_DOC_FILE)
