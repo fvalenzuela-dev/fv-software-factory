@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.39.0] - 2026-12-13
+
 ### Agregado
 
 - Rutas protegidas: la compuerta de rutas devuelve el trabajo al `implementer` si toca `.github/workflows/`, `pytest.ini`, `.coveragerc` o `tox.ini` sin que el pedido lo autorice con el campo nuevo `allow_protected_paths`.
