@@ -12,6 +12,7 @@ import experiments
 import factory_experiments
 import launch
 import launch_steps
+import probar
 import sandbox_config
 from launch_support import (  # noqa: F401 - ``project`` is a fixture used by name
     ALIAS_VALUE,
@@ -675,3 +676,128 @@ def test_detener_without_an_id_is_a_usage_error_of_its_own_parser(capsys):
 
     assert stop.value.code == 2
     assert "launch.py detener" in capsys.readouterr().err
+
+
+def local_mode():
+    """Return the local mode module, imported by the test that needs it."""
+    import probar_local as module
+
+    return module
+
+
+def run_probar_main(project, *arguments: str) -> int:
+    return launch.main(["probar", *arguments, "--repo", str(project)], runner=FakeRunner())
+
+
+def test_probar_by_default_runs_the_local_mode(project, monkeypatch):
+    probar_local = local_mode()
+    seen: Dict[str, Any] = {}
+
+    def fake_run_local(target, repo, contract_path, borders, run_branch_of):
+        seen.update(target=target, repo=repo, contract=contract_path)
+        return 0
+
+    monkeypatch.setattr(probar_local, "run_local", fake_run_local)
+
+    code = run_probar_main(project, "feature/x")
+
+    assert code == 0
+    assert seen == {"target": "feature/x", "repo": project.resolve(), "contract": None}
+
+
+def test_probar_local_passes_the_contract_option_and_returns_the_exit_code(project, monkeypatch):
+    probar_local = local_mode()
+    seen: Dict[str, Any] = {}
+
+    def fake_run_local(target, repo, contract_path, borders, run_branch_of):
+        seen["contract"] = contract_path
+        return 5
+
+    monkeypatch.setattr(probar_local, "run_local", fake_run_local)
+    contract = project / ".harness" / "probar" / "c.json"
+
+    code = run_probar_main(project, "feature/x", "--contract", str(contract))
+
+    assert code == 5
+    assert seen["contract"] == contract
+
+
+def test_probar_local_resolves_a_run_id_with_its_result(project, tmp_path, monkeypatch):
+    probar_local = local_mode()
+    seen: Dict[str, Any] = {}
+
+    def fake_run_local(target, repo, contract_path, borders, run_branch_of):
+        seen["branch"] = run_branch_of(target)
+        return 0
+
+    monkeypatch.setattr(probar_local, "run_local", fake_run_local)
+    probe_run_id = "mi-app-20261205-103015"
+    run_folder = project / ".harness" / "corridas" / probe_run_id
+    run_folder.mkdir(parents=True)
+    (run_folder / "resultado.json").write_text(json.dumps({"job_id": "mi-app", "branch": "feature/mi-app"}), encoding="utf-8")
+
+    run_probar_main(project, probe_run_id)
+
+    assert seen["branch"] == "feature/mi-app"
+
+
+def test_probar_local_without_a_result_gives_no_run_branch(project, monkeypatch):
+    probar_local = local_mode()
+    seen: Dict[str, Any] = {}
+
+    def fake_run_local(target, repo, contract_path, borders, run_branch_of):
+        seen["branch"] = run_branch_of(target)
+        return 0
+
+    monkeypatch.setattr(probar_local, "run_local", fake_run_local)
+
+    run_probar_main(project, "feature/x")
+
+    assert seen["branch"] is None
+
+
+def test_probar_aislado_runs_the_docker_flow_as_before(project, monkeypatch):
+    probar_local = local_mode()
+    git_in(project, "branch", "feature/x")
+    seen: Dict[str, Any] = {}
+
+    def fake_run_probe(branch, repo, output_dir, context_for, git, now, pick_port, contract_path=None):
+        seen.update(branch=branch, contract=contract_path)
+        return 0
+
+    monkeypatch.setattr(probar, "run_probe", fake_run_probe)
+    monkeypatch.setattr(probar_local, "run_local", lambda *args: pytest.fail("local mode must not run"))
+
+    code = run_probar_main(project, "feature/x", "--aislado")
+
+    assert code == 0
+    assert seen == {"branch": "feature/x", "contract": None}
+
+
+def test_probar_terminar_runs_the_local_termination_without_a_target(project, monkeypatch):
+    probar_local = local_mode()
+    seen: Dict[str, Any] = {}
+
+    def fake_terminate(repo, borders):
+        seen["repo"] = repo
+        return 0
+
+    monkeypatch.setattr(probar_local, "run_terminate", fake_terminate)
+
+    code = run_probar_main(project, "--terminar")
+
+    assert code == 0
+    assert seen["repo"] == project.resolve()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["feature/x", "--terminar"], ["--terminar", "--aislado"], ["--aislado"]],
+    ids=["terminar-with-target", "terminar-with-aislado", "aislado-without-target"],
+)
+def test_probar_invalid_combinations_are_usage_errors(project, arguments, capsys):
+    with pytest.raises(SystemExit) as stop:
+        run_probar_main(project, *arguments)
+
+    assert stop.value.code == 2
+    assert "launch.py probar" in capsys.readouterr().err

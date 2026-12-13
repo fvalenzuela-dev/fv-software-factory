@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Contrato de .fabrica/probar.json",
-  "description": "Cómo levantar la aplicación de una rama para verla funcionando con `launch.py probar`. Lo valida sandbox/probar.py con board/schema_check.py y suma una regla de código: ready_path, si está, empieza por /. La aplicación debe escuchar en 0.0.0.0 dentro del contenedor y en el puerto declarado.",
+  "description": "Cómo levantar la aplicación de una rama para verla funcionando con `launch.py probar`. Lo valida sandbox/probar.py con board/schema_check.py y suma una regla de código: ready_path, si está, empieza por /. Por defecto la aplicación corre en la carpeta de la persona y debe escuchar en 127.0.0.1 en el puerto declarado; con --aislado debe escuchar en 0.0.0.0 dentro del contenedor.",
   "type": "object",
   "additionalProperties": false,
   "required": ["command", "port"],
   "properties": {
-    "install": {"type": "string", "minLength": 1, "description": "Comando opcional que instala las dependencias; corre una vez, en la raíz del repo clonado, antes de command."},
-    "command": {"type": "string", "minLength": 1, "description": "Comando que levanta la aplicación; corre en la raíz del repo clonado y queda en segundo plano."},
-    "port": {"type": "integer", "minimum": 1024, "maximum": 65535, "description": "Puerto en el que escucha la aplicación dentro del contenedor (0.0.0.0)."},
+    "install": {"type": "string", "minLength": 1, "description": "Comando opcional que instala las dependencias; corre una vez, en la raíz de la carpeta de la persona (o del repo clonado con --aislado), antes de command."},
+    "command": {"type": "string", "minLength": 1, "description": "Comando que levanta la aplicación; corre en la raíz de la carpeta de la persona (o del repo clonado con --aislado) y queda en segundo plano; en local escucha en 127.0.0.1 en port."},
+    "port": {"type": "integer", "minimum": 1024, "maximum": 65535, "description": "Puerto en el que escucha la aplicación: en 127.0.0.1 en local y en 0.0.0.0 dentro del contenedor con --aislado."},
     "ready_path": {"type": "string", "minLength": 1, "description": "Ruta HTTP, con / inicial, que se consulta hasta que la aplicación responde; por defecto /."}
   }
 }

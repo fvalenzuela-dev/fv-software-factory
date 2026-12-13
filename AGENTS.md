@@ -194,4 +194,4 @@ Devuelve un resumen con: hallazgos, archivos relevantes (ruta:línea) y dudas ab
 | `board.json`, `board.py`, planes, veredictos, cola de trabajo | [`docs/estado-de-trabajos.md`](./docs/estado-de-trabajos.md) |
 | `traces.db`, consultas, enmascarado de secretos y `capture_trace.py` | [`docs/trazas.md`](./docs/trazas.md) |
 | `/fabrica:lanzar`, `/fabrica:tablero` y `trace_server.py` | [`docs/tablero.md`](./docs/tablero.md) |
-| `sandbox/`, `/fabrica:probar` | [`docs/sandbox.md`](./docs/sandbox.md) |
+| `sandbox/`, `/fabrica:probar --terminar --aislado` | [`docs/sandbox.md`](./docs/sandbox.md) |
