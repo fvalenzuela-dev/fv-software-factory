@@ -14,6 +14,7 @@ import datetime
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Tuple
 
+import base_suite
 import board
 import closing
 import evidence
@@ -28,6 +29,7 @@ import run_log
 import summary
 
 STEP_CREATE_BRANCH = "create_branch"
+FIRST_STAGE = 1
 EXIT_OK = 0
 EXIT_NOT_ACCEPTED = 1
 EXIT_USAGE = 2
@@ -136,8 +138,12 @@ def _conduct(setup: FlowSetup, tools: FlowTools, base_sha: str) -> _Conducted:
     if request.path == request_module.PATH_DIRECT:
         review = review_round.ReviewSetup(request, None, base_sha, request.branch, False, False, None)
         cycle_setup = review_cycle.CycleSetup(review, None, None, request.limits.agent_timeout_s)
-        verification = request.acceptance
-    else:
+        return _run_cycle(tools, round_tools, cycle_setup, request.acceptance, None)
+    background = base_suite.BackgroundSuite(
+        setup.root, base_sha, request.limits.agent_timeout_s, tools.measure_suite, tools.trace, FIRST_STAGE
+    )
+    background.start()
+    try:
         planned = tools.planning(request, base_sha, round_tools, tools.today())
         if planned.ending is not None:
             return _Conducted(planned.ending, request.acceptance)
@@ -146,8 +152,28 @@ def _conduct(setup: FlowSetup, tools: FlowTools, base_sha: str) -> _Conducted:
             request, planned.plan_path, base_sha, request.branch, plan.critical, plan.tdd, None
         )
         cycle_setup = review_cycle.CycleSetup(review, plan.tdd, plan.files, request.limits.agent_timeout_s)
-        verification = plan.verification
-    cycle_tools = review_cycle.CycleTools(round_tools, tools.measure_suite, tools.red_green_evidence)
+        return _run_cycle(tools, round_tools, cycle_setup, plan.verification, background)
+    finally:
+        background.cancel()
+
+
+def _run_cycle(
+    tools: FlowTools,
+    round_tools: review_round.RoundTools,
+    cycle_setup: review_cycle.CycleSetup,
+    verification: Tuple[str, ...],
+    background: Optional[base_suite.BackgroundSuite],
+) -> _Conducted:
+    """Run the review cycle with the suite of the base started in the background, if any."""
+    limits = cycle_setup.review.request.limits
+    cycle_tools = review_cycle.CycleTools(
+        round_tools,
+        tools.measure_suite,
+        tools.red_green_evidence,
+        base_suite=background,
+        wait_limit=lambda: limits.total_timeout_s - tools.meter.elapsed_s,
+        stop_requested=tools.control.stop_requested,
+    )
     outcome = tools.cycle(cycle_setup, cycle_tools)
     return _Conducted(summary.ending_from_cycle(outcome), verification)
 

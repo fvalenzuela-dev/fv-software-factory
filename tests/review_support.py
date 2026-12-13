@@ -437,7 +437,9 @@ class FakeMeasures:
         self.suite_calls: List[Tuple[str, str, Optional[str], float]] = []
         self.red_green_calls: List[Tuple[str, Any, float]] = []
 
-    def measure_suite(self, root: str, sha: str, base: Optional[str], timeout_s: float) -> evidence.SuiteReport:
+    def measure_suite(
+        self, root: str, sha: str, base: Optional[str], timeout_s: float, runner: Any = None
+    ) -> evidence.SuiteReport:
         self.suite_calls.append((root, sha, base, timeout_s))
         if "measure_suite" in self.errors:
             raise self.errors["measure_suite"]
@@ -450,3 +452,38 @@ class FakeMeasures:
         if "red_green_evidence" in self.errors:
             raise self.errors["red_green_evidence"]
         return self.red_green
+
+
+class FakeBackgroundSuite:
+    """Double of ``base_suite.BackgroundSuite`` that records ``start``, ``wait`` and ``cancel``.
+
+    Attributes:
+        result: What ``wait`` gives: a ``SuiteReport``, a stop reason (``str``) or an ``Exception`` to raise.
+        events: ``start``, ``wait`` and ``cancel`` in the order they were called.
+        wait_calls: ``(limit_s, should_stop)`` of each ``wait``.
+        journal: Optional shared list that also gets ``base_suite_start`` and ``base_suite_cancel``.
+    """
+
+    def __init__(self, result: Any = None, journal: Optional[List[str]] = None) -> None:
+        self.result = result if result is not None else green_suite()
+        self.events: List[str] = []
+        self.wait_calls: List[Tuple[float, Callable[[], bool]]] = []
+        self.journal = journal
+
+    def _note(self, event: str) -> None:
+        self.events.append(event)
+        if self.journal is not None and event != "wait":
+            self.journal.append("base_suite_" + event)
+
+    def start(self) -> None:
+        self._note("start")
+
+    def wait(self, limit_s: float, should_stop: Callable[[], bool]) -> Any:
+        self._note("wait")
+        self.wait_calls.append((limit_s, should_stop))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    def cancel(self) -> None:
+        self._note("cancel")

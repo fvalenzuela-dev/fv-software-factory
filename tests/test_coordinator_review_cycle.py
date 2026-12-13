@@ -28,6 +28,7 @@ import run_log
 import spending
 from review_support import (
     FakeBoard,
+    FakeBackgroundSuite,
     FakeClock,
     FakeControl,
     FakeGit,
@@ -1434,3 +1435,88 @@ def test_a_red_suite_in_head_leaves_the_suite_head_step_failed(tmp_path):
 
     [first] = [step for step in cycle.trace.steps if step["name"] == "suite_head"][:1]
     assert first["result"] == "failed"
+
+
+# ---------------------------------------------------------------- base suite measured in the background
+
+
+def background_cycle(tmp_path, result=None, outputs=("Informe", APPROVED), **kwargs):
+    cycle = Cycle(tmp_path, list(outputs), **kwargs)
+    fake = FakeBackgroundSuite(result)
+    cycle.tools = dataclasses.replace(
+        cycle.tools, base_suite=fake, wait_limit=lambda: 1000.0, stop_requested=cycle.control.stop_requested
+    )
+    return cycle, fake
+
+
+def test_cycle_tools_have_no_base_suite_by_default():
+    tools = review_cycle.CycleTools(None)
+
+    assert tools.base_suite is None
+    assert tools.wait_limit is None
+    assert tools.stop_requested is None
+
+
+def test_step_suite_base_is_the_one_of_the_base_suite_module():
+    assert review_cycle.STEP_SUITE_BASE == "suite_base"
+
+
+def test_the_background_report_is_awaited_before_the_first_implementer(tmp_path):
+    seen = []
+    fake = FakeBackgroundSuite()
+    cycle = Cycle(tmp_path, ["Informe", APPROVED], hooks=[lambda c: seen.append(list(fake.events))])
+    cycle.tools = dataclasses.replace(
+        cycle.tools, base_suite=fake, wait_limit=lambda: 1000.0, stop_requested=cycle.control.stop_requested
+    )
+
+    outcome = cycle.run()
+
+    assert outcome.result == board.RESULT_APPROVED
+    assert seen == [["wait"]]
+    assert fake.wait_calls[0][0] == 1000.0
+    assert fake.wait_calls[0][1] == cycle.control.stop_requested
+
+
+def test_the_background_report_gives_the_previous_failures_and_the_coverage_reference(tmp_path):
+    report = evidence.SuiteReport(
+        evidence.STATUS_RED, None, evidence.Coverage(96.5, 90.0), None, ("tests.t::test_a",)
+    )
+    cycle, fake = background_cycle(tmp_path, report, outputs=("Informe", APPROVED, TEST_APPROVED), with_test_reviewer=True)
+
+    outcome = cycle.run()
+
+    assert outcome.previous_failures == ("tests.t::test_a",)
+    assert fact(cycle.prompt(0), briefs.PREVIOUS_FAILURES_FACT) == "1"
+    assert fact(cycle.prompt(2), briefs.FACT_COVERAGE_REFERENCE) == briefs.COVERAGE_FORMAT.format(value=96.5)
+    assert [call[2] for call in cycle.measures.suite_calls] == [BASE_SHA]
+
+
+@pytest.mark.parametrize("reason", [spending.STOP_TIME, run_control.STOP_EXTERNAL])
+def test_a_stop_while_waiting_ends_stopped_cancels_and_launches_nothing(tmp_path, reason):
+    cycle, fake = background_cycle(tmp_path, reason, outputs=())
+
+    outcome = cycle.run()
+
+    assert outcome.result == board.RESULT_STOPPED
+    assert outcome.reason == reason
+    assert cycle.runner.calls == []
+    assert fake.events == ["wait", "cancel"]
+
+
+def test_a_git_error_of_the_background_suite_is_a_failed_gate(tmp_path):
+    cycle, fake = background_cycle(tmp_path, git_client.GitError("sin worktree"), outputs=())
+
+    outcome = cycle.run()
+
+    assert outcome.result == review_cycle.RESULT_NOT_ACCEPTED
+    assert outcome.reason == review_cycle.REASON_GATE_FAILED
+    assert cycle.runner.calls == []
+
+
+def test_without_a_background_suite_the_base_is_measured_in_a_step_as_before(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED], path="directo")
+
+    cycle.run()
+
+    assert cycle.measures.suite_calls[0] == (cycle.root, BASE_SHA, None, MEASURE_TIMEOUT)
+    assert cycle.trace.steps[0]["name"] == "suite_base"
