@@ -165,6 +165,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 
 El último comando exige al menos 80 % de cobertura sobre las líneas cambiadas respecto a `main`.
 
+La prueba de punta a punta (`tests/test_coordinator_end_to_end.py`) corre `coordinator/run.py` completo, como subproceso, sobre un repositorio git temporal y con un `claude` simulado (`tests/fake_claude.py`) que se encuentra por `PATH`: sin red, Docker, tokens ni publicación. Cubre el camino directo, el completo y un rechazo repetido (`three_rejections`). Para correrla sola: `.venv/bin/python -m pytest tests/test_coordinator_end_to_end.py -v`. Detalle en [`docs/coordinador.md`](./docs/coordinador.md#pruebas-del-coordinador-punta-a-punta).
+
 El CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) corre esto mismo en cada PR y en cada push a `main`, con Python 3.9 y 3.12.
 
 ### Versión y CHANGELOG

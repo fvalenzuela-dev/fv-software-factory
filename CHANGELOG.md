@@ -4,6 +4,10 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Agregado
+
+- Prueba de punta a punta del coordinador (`tests/test_coordinator_end_to_end.py`): corre `coordinator/run.py` como subproceso con un `claude` simulado en `PATH` (`tests/fake_claude.py` y `tests/e2e_support.py`) y cubre el camino directo, el completo y el rechazo repetido (`three_rejections`), sin red, Docker, tokens ni publicación. No cambia `coordinator/`.
+
 ### Cambiado
 
 - `tests/test_plugin_docs.py` deja de exigir 15 frases de prosa en los prompts del `planner`, `explorer`, `implementer`, `reviewer` y `test-reviewer`, en `medicion-manual.md` y en el README: reescribir un prompt con otras palabras ya no rompe la suite. Se conservan las comprobaciones de estructura, las frases retiradas (prohibidas) y las que nombran algo que el código lee (constantes de `briefs`, rutas, comandos, códigos de regla y el contrato de veredicto).
