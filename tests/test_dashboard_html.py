@@ -360,6 +360,20 @@ def test_no_cascade_font_is_smaller_than_ten_pixels_and_the_main_text_is_at_leas
     assert sizes[".round-box .round-title"] >= MIN_MAIN_TEXT_FONT_PX
 
 
+CASCADE_FONT_SIZES = {
+    ".cascade text": 12, ".cascade .axis text": 11, ".cascade .agent-name": 13,
+    ".cascade .row-model, .cascade .row-context, .cascade .round-phrase": 11,
+    ".round-box .round-title": 12, ".round-box .round-clock": 11, ".step-box .step-caption, .step-other .step-caption": 11,
+}
+
+
+def test_the_cascade_fonts_are_ten_percent_bigger():
+    rules = dict(css_rules(read_dashboard()))
+
+    for selector, size in CASCADE_FONT_SIZES.items():
+        assert f"font-size: {size}px" in rules[selector], selector
+
+
 def test_the_mini_timeline_rule_does_not_change():
     assert MINI_TIMELINE_RULE in read_dashboard()
 
