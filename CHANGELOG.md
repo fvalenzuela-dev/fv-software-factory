@@ -4,6 +4,12 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.0.0] - 2026-12-13
+
+### Cambiado
+
+- El repo se trasladó a `fvalenzuela-dev/fv-software-factory` y el comando de instalación del marketplace usa la ruta nueva (`/plugin marketplace add fvalenzuela-dev/fv-software-factory`).
+
 ## [0.39.0] - 2026-12-13
 
 ### Agregado
