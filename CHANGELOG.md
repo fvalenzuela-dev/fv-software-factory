@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.0.1] - 2026-12-13
+
 ### Corregido
 
 - Trazas: `traces_redact` enmascara también los JWT, los tokens de Slack, Stripe, Google, npm y GitLab y la credencial de `Authorization: Basic`, y `board.record_trace_event` enmascara todo `detail` de los eventos de `board.py` (por ejemplo el título de `job-start`); `RunTrace` ya no enmascara por su cuenta.
