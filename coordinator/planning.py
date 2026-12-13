@@ -292,7 +292,7 @@ def _explorer_report(phase: _Phase, launch: launcher_module.Launch) -> Tuple[ver
 
 def _explore(phase: _Phase) -> Optional[str]:
     """Run the ``explorer`` (one retry if its report is unreadable) and return its findings, or ``None`` (D70)."""
-    launch = _launch(phase, EXPLORER_AGENT, briefs.explorer_brief(phase.request, briefs.DEPTH_MEDIUM))
+    launch = _launch(phase, EXPLORER_AGENT, briefs.explorer_brief(phase.request))
     report, usable = _explorer_report(phase, launch)
     if report.text is not None or not usable:
         return report.text
