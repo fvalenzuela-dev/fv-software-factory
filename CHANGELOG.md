@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.38.1] - 2026-12-13
+
 ### Agregado
 
 - Integración continua con GitHub Actions (`.github/workflows/ci.yml`): corre la suite con cobertura en cada PR y en cada push a `main` (Python 3.9 y 3.12) y, en los PR, exige 80 % de cobertura sobre las líneas cambiadas con `diff-cover`.
