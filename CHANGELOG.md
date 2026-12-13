@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.33.0] - 2026-12-13
+
 ### Cambiado
 
 - El encabezado del visor muestra cápsulas de la corrida (título, estado, inicio, costo, duración con reloj en vivo y tokens de caché leída, entrada y salida) y reemplaza el recuadro de fin `#traces-end`; `/api/jobs` suma `tokens_detail`.
