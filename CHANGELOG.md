@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.35.0] - 2026-12-13
+
 ### Cambiado
 
 - El README pasa a ser una guía de uso de la fábrica, con «Credenciales» por servicio y por sistema operativo (macOS, Linux y Windows); el detalle del coordinador, del lanzador y del visor pasa a `docs/`.
