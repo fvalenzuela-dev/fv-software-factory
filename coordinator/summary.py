@@ -98,6 +98,7 @@ HEADING_VERIFY = "Cómo verificarlo"
 HEADING_WHY_NOT = "Por qué no se aceptó"
 HEADING_MINOR = "Observaciones menores"
 HEADING_PREVIOUS_FAILURES = "Fallas previas, no atribuibles a la etapa"
+HEADING_MODIFIED_TESTS = "Pruebas existentes modificadas o borradas"
 HEADING_COST = "Costo"
 HEADING_CLOSING_PROBLEMS = "Problemas del cierre"
 PROBLEM_BULLET = "- {problem}"
@@ -368,6 +369,14 @@ def _previous_failures(ending: RunEnding) -> List[str]:
     return _heading(HEADING_PREVIOUS_FAILURES) + _limited_items(items, MAX_PREVIOUS_FAILURES)
 
 
+def _modified_tests(modified_tests: Optional[Sequence[str]]) -> List[str]:
+    """Return the section of the existing tests modified or deleted, or nothing if there are none."""
+    if not modified_tests:
+        return []
+    items = [inline_code(item, FIELD_LIMIT) for item in modified_tests]
+    return _heading(HEADING_MODIFIED_TESTS) + _limited_items(items, MAX_FILES)
+
+
 def _cost(request: request_module.Request, meter: spending.RunMeter) -> List[str]:
     """Return the section of what the run cost: money, time, agents and how each unreported cost was calculated."""
     spent = SPENT_FORMAT.format(spent=meter.spent_usd, budget=request.limits.budget_usd)
@@ -407,6 +416,7 @@ def render_summary(
     verification: Sequence[str],
     meter: spending.RunMeter,
     closing_problems: Sequence[str] = (),
+    modified_tests: Optional[Sequence[str]] = None,
 ) -> str:
     """Return the Markdown summary of a run.
 
@@ -420,6 +430,7 @@ def render_summary(
         meter: The ``RunMeter`` of the run (money, time and agents).
         closing_problems: What went wrong in the closing before the summary was written (for example, a
             version that was not bumped); a section lists them only if there are any.
+        modified_tests: Existing test files modified or deleted in the run; a section lists them only if any.
 
     Returns:
         The document, never longer than ``SUMMARY_LIMIT`` characters. Every value that is not a
@@ -436,6 +447,7 @@ def render_summary(
         lines += _heading(HEADING_CLOSING_PROBLEMS)
         lines += [PROBLEM_BULLET.format(problem=inline_code(item, FIELD_LIMIT)) for item in closing_problems]
     lines += _previous_failures(ending)
+    lines += _modified_tests(modified_tests)
     lines += _cost(request, meter)
     return _fit(lines)
 

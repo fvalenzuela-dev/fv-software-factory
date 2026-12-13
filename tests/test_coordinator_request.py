@@ -561,7 +561,7 @@ def test_the_message_of_an_invalid_allowed_path_is_in_spanish_and_names_the_valu
 
     errors = errors_of(data)
 
-    assert errors == [request.INVALID_ALLOWED_PATH_MESSAGE.format(value=value)]
+    assert list(errors) == [request.INVALID_ALLOWED_PATH_MESSAGE.format(value=value)]
     assert "no puede" in errors[0]
 
 

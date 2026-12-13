@@ -28,6 +28,7 @@ Arma un objeto JSON con las claves de `schemas/request.schema.json` (la fuente d
 - `acceptance`: criterios de aceptación concretos y verificables, uno por elemento.
 - `issue`: número entero (por ejemplo `123`) de la issue de GitHub del mismo repo que origina el pedido; `null` o ausente si no hay. Nunca la inventes.
 - `path`: `directo` (cambio chico y claro) o `completo` (con plan y etapas); si no se sabe, déjalo ausente o `null` (va por `completo`).
+- `allow_protected_paths`: lista de rutas o carpetas protegidas (`.github/workflows/`, `pytest.ini`, `.coveragerc`, `tox.ini`) que el implementer puede cambiar. Llénala solo cuando el texto del pedido pide explícitamente cambiar el CI o la configuración de pruebas; si no, déjala ausente.
 - `limits`: topes opcionales (`budget_usd`, `agent_timeout_s`, `total_timeout_s`); si la persona no los pide, no los incluyas.
 
 No preguntes nada: esta fábrica no tiene a una persona en el ciclo. Si faltan criterios de aceptación, el `kind` o el `path`, infiérelos del pedido con criterio razonable: criterios concretos y verificables (nunca vagos como «que funcione»), `kind` `feature` por defecto y `path` `directo` si el cambio es chico y claro, si no `completo`.

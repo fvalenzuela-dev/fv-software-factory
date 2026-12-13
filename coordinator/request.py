@@ -32,6 +32,7 @@ DIFF_MODE_STAGE = "stage"
 TICKET_PATTERN = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+$")
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 MAX_SLUG_LENGTH = 60
+PARENT_COMPONENT = ".."
 
 FIELD_TICKET = "ticket"
 FIELD_SLUG = "slug"
@@ -41,6 +42,7 @@ FIELD_DESCRIPTION = "description"
 FIELD_ACCEPTANCE = "acceptance"
 FIELD_PATH = "path"
 FIELD_ISSUE = "issue"
+FIELD_ALLOW_PROTECTED_PATHS = "allow_protected_paths"
 FIELD_LIMITS = "limits"
 FIELD_BUDGET = "budget_usd"
 FIELD_AGENT_TIMEOUT = "agent_timeout_s"
@@ -52,6 +54,9 @@ INVALID_TICKET_MESSAGE = "ticket: debe tener la forma LLT-101 (letras mayúscula
 INVALID_SLUG_MESSAGE = (
     "slug: debe estar en kebab-case ASCII (minúsculas, números y guiones simples) "
     "y tener como máximo {limit} caracteres, no '{value}'"
+)
+INVALID_ALLOWED_PATH_MESSAGE = (
+    "allow_protected_paths: '{value}' no puede estar en blanco, ser una ruta absoluta ni tener un componente '..'"
 )
 INVALID_LIMIT_MESSAGE = "limits.{name}: debe ser un número finito mayor que 0"
 AGENT_TIMEOUT_TOO_LONG_MESSAGE = (
@@ -105,6 +110,7 @@ class Request:
         path_declared: Whether the request declared the path itself.
         limits: Caps, with the defaults applied.
         issue: Number of the GitHub issue that originated the request, or ``None``.
+        allow_protected_paths: Protected paths or folders the request allows to change; empty if none.
     """
 
     id: str
@@ -119,6 +125,7 @@ class Request:
     path_declared: bool
     limits: Limits
     issue: Optional[int] = None
+    allow_protected_paths: Tuple[str, ...] = ()
 
     @property
     def diff_mode(self) -> str:
@@ -153,6 +160,24 @@ def check_names(data: Dict[str, Any]) -> List[str]:
     slug = data.get(FIELD_SLUG)
     if isinstance(slug, str) and (len(slug) > MAX_SLUG_LENGTH or not SLUG_PATTERN.fullmatch(slug)):
         errors.append(INVALID_SLUG_MESSAGE.format(limit=MAX_SLUG_LENGTH, value=slug))
+    return errors
+
+
+def check_allowed_paths(data: Dict[str, Any]) -> List[str]:
+    """Check each text of ``allow_protected_paths``: not blank, not absolute and without a ``..`` component.
+
+    Values that are not text, or a field that is not a list, are the schema's to report.
+    """
+    given = data.get(FIELD_ALLOW_PROTECTED_PATHS)
+    if not isinstance(given, list):
+        return []
+    errors = []
+    for value in given:
+        if not isinstance(value, str):
+            continue
+        parts = value.split(board.PATH_SEPARATOR)
+        if not value.strip() or value.startswith(board.PATH_SEPARATOR) or PARENT_COMPONENT in parts:
+            errors.append(INVALID_ALLOWED_PATH_MESSAGE.format(value=value))
     return errors
 
 
@@ -222,6 +247,7 @@ def parse_request(data: Any, schema: Optional[Any] = None) -> Request:
     if isinstance(data, dict):
         errors.extend(check_texts(data))
         errors.extend(check_names(data))
+        errors.extend(check_allowed_paths(data))
         limits = resolve_limits(data, errors)
     if errors:
         raise RequestError(errors)
@@ -240,6 +266,7 @@ def parse_request(data: Any, schema: Optional[Any] = None) -> Request:
         path_declared=declared is not None,
         limits=limits,
         issue=data.get(FIELD_ISSUE),
+        allow_protected_paths=tuple(data.get(FIELD_ALLOW_PROTECTED_PATHS) or ()),
     )
 
 

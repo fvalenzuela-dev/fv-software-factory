@@ -57,6 +57,7 @@ LABEL_COMBINED = "Observaciones combinadas de todos los revisores"
 LABEL_UNCOVERED = "Líneas sin cubrir sobre el diff"
 LABEL_SUITE_REASON = "Motivo de la suite no medida"
 LABEL_PREVIOUS_FAILURES = "Fallas previas de la suite"
+LABEL_MODIFIED_TESTS = "Pruebas existentes modificadas o borradas"
 LABEL_RED_GREEN = "Evidencia del rojo y del verde"
 LABEL_RED_GREEN_REASON = "Motivo de la evidencia no medida"
 LABEL_EXPLORER_PROBLEMS = "Problemas del informe"
@@ -120,6 +121,11 @@ FACT_WITH_TEST_REVIEWER = "Participa el `test-reviewer`"
 FACT_CRITICAL = "Crítico"
 FACT_LAST_REVIEWED_SHA = "Último SHA revisado"
 FACT_PLAN_CHANGED = "Plan cambió"
+FACT_MODIFIED_TESTS = "Pruebas existentes modificadas o borradas (indicación)"
+MODIFIED_TESTS_INSTRUCTION = (
+    "juzga cada archivo de la lista: si el cambio corresponde al comportamiento pedido o debilita la prueba; "
+    "una prueba debilitada sin que el pedido lo justifique es [bloqueante]"
+)
 FACT_COVERAGE_REFERENCE = "Cobertura global de referencia"
 FACT_SUITE = "Suite en HEAD medida por el coordinador"
 FACT_GLOBAL_COVERAGE = "Cobertura global en HEAD"
@@ -311,6 +317,13 @@ def _list_block(label: str, items: Sequence[str]) -> str:
         ITEM_FORMAT.format(text=run_log.clean_text(item, GATE_REASONS_LIMIT)) for item in items
     )
     return data_block(label, lines, GATE_REASONS_LIMIT)
+
+
+def _modified_tests_parts(modified_tests: Sequence[str]) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """Return the instruction fact and the list block of the existing tests changed; both empty without any."""
+    if not modified_tests:
+        return [], []
+    return [(FACT_MODIFIED_TESTS, MODIFIED_TESTS_INSTRUCTION)], [_list_block(LABEL_MODIFIED_TESTS, modified_tests)]
 
 
 def _flag(value: bool) -> str:
@@ -590,6 +603,7 @@ def reviewer_brief(
     log: run_log.RunLog,
     review_round: Optional[ReviewRound] = None,
     agent: str = REVIEWER_AGENT,
+    modified_tests: Sequence[str] = (),
 ) -> str:
     """Return the brief of the ``reviewer`` (first round, or re-review if ``review_round`` is given).
 
@@ -605,6 +619,7 @@ def reviewer_brief(
         log: Log of the run so far.
         review_round: Data of the previous round, if this is a re-review.
         agent: Name the reviewer must write in ``Revisor:``.
+        modified_tests: Existing test files modified or deleted since the base; empty to leave the brief as it was.
 
     Returns:
         The brief.
@@ -618,7 +633,9 @@ def reviewer_brief(
         raise ValueError(DIRECT_WITH_TEST_REVIEWER_ERROR)
     facts = _review_facts(request, plan_path, base_sha, head_sha, diff, critical, review_round)
     facts.append((FACT_WITH_TEST_REVIEWER, _flag(with_test_reviewer)))
-    blocks = _review_blocks(request, implementer_text, log, review_round)
+    modified_facts, modified_blocks = _modified_tests_parts(modified_tests)
+    facts.extend(modified_facts)
+    blocks = _review_blocks(request, implementer_text, log, review_round) + modified_blocks
     return _render(REVIEWER_TITLE, facts, blocks, REVIEW_CLOSING.format(agent=agent))
 
 
@@ -745,6 +762,7 @@ def test_reviewer_brief(
     suite: Optional[evidence.SuiteReport] = None,
     red_green: Optional[evidence.RedGreenReport] = None,
     previous_failures: Sequence[str] = (),
+    modified_tests: Sequence[str] = (),
 ) -> str:
     """Return the brief of the ``test-reviewer`` (complete path only).
 
@@ -768,6 +786,7 @@ def test_reviewer_brief(
             agent code or git, so they go into a single data block.
         previous_failures: Tests that already failed in the base commit (not the stage's); empty to leave the
             brief as it was.
+        modified_tests: Existing test files modified or deleted since the base; empty to leave the brief as it was.
 
     Returns:
         The brief.
@@ -790,8 +809,11 @@ def test_reviewer_brief(
         facts.extend(_red_green_facts(red_green))
     previous_facts, previous_blocks = _previous_failures_parts(previous_failures)
     facts.extend(previous_facts)
+    modified_facts, modified_blocks = _modified_tests_parts(modified_tests)
+    facts.extend(modified_facts)
     blocks = _review_blocks(request, implementer_text, log, review_round)
     blocks.extend(previous_blocks)
+    blocks.extend(modified_blocks)
     if suite is not None:
         blocks.extend(_suite_blocks(suite))
     if red_green is not None:

@@ -315,6 +315,19 @@ def changed_paths(root: str, base: str) -> List[ChangedPath]:
     return parse_raw_diff(output)
 
 
+def modified_existing_tests(root: str, base: str) -> List[str]:
+    """Return the test files that existed in ``base`` and were modified or deleted in ``<base>..HEAD``.
+
+    A new test file never appears; with ``--no-renames`` a renamed test shows as its old path (deleted).
+    Test files are the ones ``board.classify_path`` calls ``test``.
+    """
+    base_sha = _resolve(root, base)
+    output = _git(
+        root, ["diff", "--name-only", "-z", "--diff-filter=MD", *board.DIFF_SAFE_ARGUMENTS, base_sha, "HEAD"],
+    )
+    return [path for path in board.split_nul(output) if board.classify_path(path) == board.KIND_TEST]
+
+
 def commit_files(root: str, relative_paths: Sequence[str], message: str) -> str:
     """Commit the given files, and only them, in one commit on the current branch.
 
