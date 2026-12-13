@@ -1368,13 +1368,51 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
     )
     c = number_constants(text, names)
 
-    assert (c["ROW_BOX_HEIGHT"], c["ROUND_HEIGHT"]) == (62, 56)
+    assert (c["ROW_BOX_HEIGHT"], c["ROUND_HEIGHT"]) == (46, 42)
     assert c["ROUND_PADDING"] + c["ROUND_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
     assert c["ROUND_LINE_TITLE"] < c["ROUND_LINE_PHRASE"] < c["ROUND_HEIGHT"]
     assert c["ROUND_MARKS_Y"] - 2 + c["BAR_HEIGHT"] + 4 <= c["ROUND_HEIGHT"]
     assert c["HEADER_NAME_Y"] < c["HEADER_MODEL_Y"] < c["HEADER_CONTEXT_Y"] < c["HEADER_BAR_Y"]
     assert c["HEADER_BAR_Y"] + c["CONTEXT_BAR_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
-    assert c["CODE_ROW_HEIGHT"] == 44
+    assert c["CODE_ROW_HEIGHT"] == 33
+    assert c["STEP_PADDING"] + c["STEP_BOX_HEIGHT"] <= c["CODE_ROW_HEIGHT"]
+
+
+PREVIOUS_MEASURES = {
+    "ROW_BOX_HEIGHT": 62, "ROUND_HEIGHT": 56, "CODE_ROW_HEIGHT": 44, "ROW_HEIGHT": 26, "AXIS_HEIGHT": 26,
+    "LABEL_WIDTH": 230, "LOGO_SIZE": 16, "CONTEXT_BAR_WIDTH": 150,
+}
+COMPACT_MEASURES = {
+    "ROW_BOX_HEIGHT": 46, "ROUND_HEIGHT": 42, "CODE_ROW_HEIGHT": 33, "ROW_HEIGHT": 20, "AXIS_HEIGHT": 20,
+    "LABEL_WIDTH": 172, "LOGO_SIZE": 12, "CONTEXT_BAR_WIDTH": 112,
+}
+
+
+def test_the_cascade_measures_are_about_a_quarter_smaller_than_before():
+    c = number_constants(read_traces(), tuple(COMPACT_MEASURES) + ("STEP_PADDING", "STEP_BOX_HEIGHT"))
+
+    for name, expected in COMPACT_MEASURES.items():
+        assert c[name] == expected, name
+        assert 0.70 <= c[name] / PREVIOUS_MEASURES[name] <= 0.80, name
+
+
+def test_the_cascade_has_no_fixed_logical_width_and_draws_the_svg_in_real_pixels():
+    text = read_traces()
+    body = function_body(text, "renderCascade")
+
+    assert "CHART_WIDTH" not in text
+    assert "state.chartWidth" in body
+    assert re.search(r'width: state\.chartWidth, height: \w+', body) is not None
+    assert 'viewBox: "0 0 " + state.chartWidth + " " + ' in body
+
+
+def test_the_robot_and_the_model_logo_shrink_with_the_logo_size():
+    text = read_traces()
+
+    assert "AGENT_ICON_UNITS" in text
+    for name in ("buildAgentIcon", "buildModelLogo"):
+        assert "scale(" in function_body(text, name), name
+        assert "LOGO_SIZE / AGENT_ICON_UNITS" in function_body(text, name), name
 
 
 def test_cascade_header_does_not_use_the_shared_session_note():
@@ -1529,7 +1567,7 @@ def test_agent_color_class_names_the_class_of_each_agent_type(agent):
     assert result == f"agent-{agent}"
 
 
-BOX_CONSTANTS = ("LABEL_WIDTH", "CHART_WIDTH", "CHART_PADDING")
+BOX_CONSTANTS = ("LABEL_WIDTH", "CHART_PADDING", "CHART_MIN_WIDTH", "TEXT_EDGE_SPACE", "SECOND_MS")
 CAPTION_CONSTANTS = ("ROUND_CHAR_WIDTH", "ELLIPSIS", "ROUND_TEXT_X", "CAPTION_SEPARATOR_WIDTH", "CAPTION_MIN_CUT")
 GROUP_CONSTANTS = (
     "STEP_ID_PREFIX", "GROUP_ID_PREFIX", "GROUP_ID_SEPARATOR", "GROUP_MIN_STEPS", "GAP_MIN_MS", "STEP_GROUP_MIN_WIDTH",
@@ -1541,8 +1579,8 @@ SHORT_MS = 20
 LONG_MS = 20000
 
 
-def box_rect(start: int, end: int, scale_start: int = 0, per_ms: float = 0.005) -> dict:
-    scale = json.dumps({"start": scale_start, "perMs": per_ms})
+def box_rect(start: int, end: int, scale_start: int = 0, per_ms: float = 0.005, width: int = 1000) -> dict:
+    scale = json.dumps({"start": scale_start, "perMs": per_ms, "width": width})
     return run_pure(f"boxRect({start}, {end}, {scale})", BOX_CONSTANTS, ("boxRect",))
 
 
@@ -1560,10 +1598,10 @@ def test_a_box_starts_at_its_real_start_and_is_as_wide_as_its_real_duration_with
 
 @needs_node
 def test_a_box_near_the_right_edge_keeps_its_start_and_clips_its_width_to_the_edge():
-    right = chart_constant("CHART_WIDTH") - chart_constant("CHART_PADDING")
+    right = 900 - chart_constant("CHART_PADDING")
     start = int((right - 3 - chart_constant("LABEL_WIDTH")) / 0.005)
 
-    rect = box_rect(start, start + 100000)
+    rect = box_rect(start, start + 100000, width=900)
 
     assert rect["x"] == chart_constant("LABEL_WIDTH") + start * 0.005
     assert rect["width"] == pytest.approx(3)
@@ -1743,3 +1781,65 @@ def test_gap_boxes_start_at_their_real_start_and_the_gap_does_not_cover_the_prev
     assert "captionParts(" in function_body(text, "buildBoxCaption")
     assert "buildBoxCaption(" in function_body(text, "buildGapBox")
     assert "buildBoxCaption(" in function_body(text, "buildStepBox")
+
+
+def chart_width_of(content_width: float):
+    return run_pure(f"chartWidthOf({content_width})", BOX_CONSTANTS, ("chartWidthOf",))
+
+
+@needs_node
+def test_chart_width_of_uses_the_real_container_width_with_no_fixed_size():
+    assert chart_width_of(1800) == 1800
+
+
+@needs_node
+@pytest.mark.parametrize("content_width", [0, -5, 100])
+def test_chart_width_of_falls_back_to_the_minimum_width_for_a_hidden_or_tiny_container(content_width):
+    assert chart_width_of(content_width) == chart_constant("CHART_MIN_WIDTH")
+
+
+@needs_node
+def test_build_scale_spreads_the_time_over_the_received_width_and_returns_it():
+    spans = json.dumps([{"start": 0, "end": 10000}])
+    narrow = run_pure(f"buildScale({spans}, 800)", BOX_CONSTANTS, ("buildScale",))
+    wide = run_pure(f"buildScale({spans}, 1600)", BOX_CONSTANTS, ("buildScale",))
+    fixed = chart_constant("LABEL_WIDTH") + chart_constant("CHART_PADDING") + chart_constant("TEXT_EDGE_SPACE")
+
+    assert (narrow["width"], wide["width"]) == (800, 1600)
+    assert narrow["perMs"] == pytest.approx((800 - fixed) / 10000)
+    assert wide["perMs"] == pytest.approx((1600 - fixed) / 10000)
+
+
+def run_resize_scenario(measured: int, last: int, job_id: str | None) -> dict:
+    """Run ``onResize`` with node over a fake page; return how many times the selection was repainted."""
+    text = read_traces()
+    stubs = f"""
+const state = {{jobId: {json.dumps(job_id)}, chartWidth: {last}}};
+const calls = {{paint: 0}};
+function measureChartWidth() {{ return {measured}; }}
+function paintSelection() {{ calls.paint += 1; }}
+function requestAnimationFrame(callback) {{ callback(); }}
+"""
+    script = "\n".join([stubs, function_body(text, "onResize"), "onResize();",
+                        "console.log(JSON.stringify({paint: calls.paint, jobId: state.jobId}));"])
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(done.stdout)
+
+
+@needs_node
+def test_a_resize_that_changes_the_width_repaints_the_selected_run_once():
+    assert run_resize_scenario(1400, 1000, "job") == {"paint": 1, "jobId": "job"}
+
+
+@needs_node
+def test_a_resize_that_keeps_the_width_does_not_repaint():
+    assert run_resize_scenario(1000, 1000, "job")["paint"] == 0
+
+
+@needs_node
+def test_a_resize_without_a_selected_run_draws_nothing_and_does_not_fail():
+    assert run_resize_scenario(1400, 1000, None)["paint"] == 0
+
+
+def test_init_listens_to_resize():
+    assert 'addEventListener("resize", onResize)' in function_body(read_traces(), "init")
