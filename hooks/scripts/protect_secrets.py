@@ -12,6 +12,7 @@ stderr when the call is blocked; exits with code 0 otherwise.
 import json
 import re
 import sys
+from typing import Any, Dict
 
 BLOCK_EXIT_CODE = 2
 ALLOW_EXIT_CODE = 0
@@ -126,6 +127,13 @@ BLOCKED_SENSITIVE_VARIABLE_MESSAGE = (
     "solo su nombre (docker run -e NOMBRE o docker exec -e NOMBRE), sin expandir "
     "su valor."
 )
+HOOK_ERROR_MESSAGE = (
+    "Bloqueado por el harness: el hook de seguridad no pudo evaluar la llamada "
+    "(entrada inválida o error interno), así que se bloquea por precaución. "
+    "Reintente la acción; si el problema persiste, avise al usuario."
+)
+INVALID_PAYLOAD_MESSAGE = "Hook payload must be a JSON object"
+INVALID_TOOL_INPUT_MESSAGE = "tool_input must be a JSON object"
 
 
 def expand_glob_variants(path):
@@ -203,10 +211,29 @@ def block(message):
     sys.exit(BLOCK_EXIT_CODE)
 
 
-def main():
-    """Inspect the tool call and block it if it touches secrets."""
+def read_tool_input() -> Dict[str, Any]:
+    """Read the hook payload from stdin and return its ``tool_input`` object.
+
+    Returns:
+        The ``tool_input`` dictionary; an absent or null value counts as empty.
+
+    Raises:
+        ValueError: If the payload or ``tool_input`` is not a JSON object.
+    """
     payload = json.load(sys.stdin)
-    tool_input = payload.get("tool_input") or {}
+    if not isinstance(payload, dict):
+        raise ValueError(INVALID_PAYLOAD_MESSAGE)
+    tool_input = payload.get("tool_input")
+    if tool_input is None:
+        return {}
+    if not isinstance(tool_input, dict):
+        raise ValueError(INVALID_TOOL_INPUT_MESSAGE)
+    return tool_input
+
+
+def evaluate_call() -> None:
+    """Inspect the tool call and block it if it touches secrets."""
+    tool_input = read_tool_input()
 
     for key in PATH_INPUT_KEYS:
         value = tool_input.get(key)
@@ -224,6 +251,18 @@ def main():
             block(BLOCKED_SENSITIVE_VARIABLE_MESSAGE)
 
     sys.exit(ALLOW_EXIT_CODE)
+
+
+def main() -> None:
+    """Run the evaluation and fail closed: any internal error blocks the call.
+
+    ``SystemExit`` is not an ``Exception``, so the block and allow exits of
+    ``evaluate_call`` pass through untouched.
+    """
+    try:
+        evaluate_call()
+    except Exception:
+        block(HOOK_ERROR_MESSAGE)
 
 
 if __name__ == "__main__":
