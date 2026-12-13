@@ -8,6 +8,10 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 - Integración continua con GitHub Actions (`.github/workflows/ci.yml`): corre la suite con cobertura en cada PR y en cada push a `main` (Python 3.9 y 3.12) y, en los PR, exige 80 % de cobertura sobre las líneas cambiadas con `diff-cover`.
 
+### Corregido
+
+- Los hooks de seguridad `protect_secrets.py` y `block_remote_databases.py` fallan cerrado: ante un error interno o una entrada inválida bloquean la llamada con código 2 y un mensaje claro, en vez de salir con código 1 y dejar pasar la herramienta. Se suman pruebas de fallo cerrado y las primeras pruebas de `block_remote_databases.py`.
+
 ## [0.38.0] - 2026-12-13
 
 ### Cambiado
