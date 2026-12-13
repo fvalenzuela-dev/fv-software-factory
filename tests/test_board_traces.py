@@ -21,6 +21,7 @@ BRANCH_JOB_ID = "abc"
 ISO_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 ACTOR_ORCHESTRATOR = "orchestrator"
 REVIEWER_NAME = "reviewer"
+GITLAB_TOKEN = "glpat-" + "aB3dE5gH7jK9mN1pQ3sT"
 CORRUPT_DB_BYTES = b"this is not a sqlite database" * 50
 
 
@@ -307,3 +308,15 @@ def test_run_end_does_not_create_the_database_when_it_does_not_exist(tmp_path):
 
     assert exit_code == SUCCESS_EXIT_CODE
     assert not (tmp_path / ".harness" / "traces.db").exists()
+
+
+def test_job_start_masks_a_token_in_the_title(harness_root):
+    exit_code = run(
+        harness_root, "job-start", "--id", JOB_ID, "--title", "Fix " + GITLAB_TOKEN,
+        "--path", "completo", "--branch", "feature/demo", "--stage", "1|One",
+    )
+
+    events = events_of(harness_root, "job_start")
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert GITLAB_TOKEN not in json.dumps(events)
+    assert "[REDACTADO]" in events[0]["detail"]["title"]

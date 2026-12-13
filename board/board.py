@@ -31,6 +31,7 @@ BOARD_DIR = os.path.dirname(os.path.abspath(__file__))
 if BOARD_DIR not in sys.path:
     sys.path.insert(0, BOARD_DIR)
 
+import traces_redact  # noqa: E402
 import traces_store  # noqa: E402
 
 SCHEMA_VERSION = 3
@@ -693,8 +694,11 @@ def record_trace_event(root: str, kind: str, create_store: bool = False, **field
         create_store: Whether the database may be created when it does not exist yet.
         **fields: ``job_id``, ``batch``, ``stage``, ``iteration``, ``actor`` and ``detail``
             as accepted by ``traces_store.append_event``; ``actor`` defaults to the orchestrator.
+            Every ``detail`` is masked here with ``traces_redact.redact_detail`` (rule ``S-01``).
     """
     fields.setdefault("actor", TRACE_ACTOR_ORCHESTRATOR)
+    if fields.get("detail") is not None:
+        fields["detail"] = traces_redact.redact_detail(fields["detail"])
     store_path = os.path.join(root, HARNESS_DIR_NAME, traces_store.DB_FILE_NAME)
     if not create_store and not os.path.exists(store_path):
         return

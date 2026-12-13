@@ -3,7 +3,7 @@
 ``RunTrace`` writes six kinds of event (``phase``, ``gate``, ``step``, ``agent_run``,
 ``run_totals`` and ``board_error``) with the actor ``orchestrator``. It is visibility, not a control: a missing,
 corrupt or busy database loses the event and never raises. The database is created when
-``.harness/`` exists. Every ``detail`` goes through ``traces_redact.redact_detail`` (rule
+``.harness/`` exists. Every ``detail`` is masked by ``board.record_trace_event`` (rule
 ``S-01``); the prompt and the ``structured_output`` of an agent are never stored, only its final
 text, masked and trimmed, and its tokens go nested in ``usage`` because ``traces_redact`` masks
 the value of any key that contains ``token``.
@@ -118,7 +118,7 @@ class RunTrace:
             agent_id=agent_id,
             stage=_valid_number(stage),
             iteration=_valid_number(iteration),
-            detail=traces_redact.redact_detail(detail),
+            detail=detail,
         )
 
     def phase(self, name: str, stage: Optional[int] = None, iteration: Optional[int] = None) -> None:
