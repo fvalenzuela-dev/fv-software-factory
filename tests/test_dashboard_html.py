@@ -361,9 +361,9 @@ def test_no_cascade_font_is_smaller_than_ten_pixels_and_the_main_text_is_at_leas
 
 
 CASCADE_FONT_SIZES = {
-    ".cascade text": 12, ".cascade .axis text": 11, ".cascade .agent-name": 13,
-    ".cascade .row-model, .cascade .row-context, .cascade .round-phrase": 11,
-    ".round-box .round-title": 12, ".round-box .round-clock": 11, ".step-box .step-caption, .step-other .step-caption": 11,
+    ".cascade text": 13, ".cascade .axis text": 12, ".cascade .agent-name": 14,
+    ".cascade .row-model, .cascade .row-context, .cascade .round-phrase": 12,
+    ".round-box .round-title": 13, ".round-box .round-clock": 12, ".step-box .step-caption, .step-other .step-caption": 12,
 }
 
 
