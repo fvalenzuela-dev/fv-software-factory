@@ -157,6 +157,45 @@ def test_release_changelog_does_not_confuse_the_version_with_a_prefix():
     assert "## [0.16.1] - 2026-12-12" in versioning.release_changelog(text, "0.16.1", DATE)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "# C\n\n## [Sin publicar]\n\n## [0.16.0] - 2026-12-11\n\n### Agregado\n- Viejo.\n",
+        "# C\n\n## [Sin publicar]\n\n### Agregado\n\n### Corregido\n\n## [0.16.0] - 2026-12-11\n- Viejo.\n",
+        "# C\n\n## [Sin publicar]\n",
+        "# C\n\n## [Sin publicar]\n\n### Agregado\n",
+    ],
+    ids=["nothing-below", "only-subtitles", "empty-at-end", "subtitle-at-end"],
+)
+def test_release_changelog_rejects_an_unreleased_section_without_entries(text):
+    with pytest.raises(versioning.VersionError, match="no tiene entradas bajo '## \\[Sin publicar\\]'"):
+        versioning.release_changelog(text, "0.16.1", DATE)
+
+
+@pytest.mark.parametrize("bullet", ["- x", "* x", "  - x", "\t* x"])
+def test_release_changelog_accepts_any_bullet_style_as_an_entry(bullet):
+    text = f"## [Sin publicar]\n\n### Agregado\n{bullet}\n"
+
+    assert "## [1.0.1] - 2026-12-12" in versioning.release_changelog(text, "1.0.1", DATE)
+
+
+def test_plan_bump_with_an_empty_unreleased_section_returns_a_problem_naming_the_file():
+    text = "# C\n\n## [Sin publicar]\n\n## [0.16.0] - 2026-12-11\n- Viejo.\n"
+
+    result = versioning.plan_bump({PLUGIN: PLUGIN_TEXT, CHANGELOG: text}, "fix", DATE)
+
+    reason = problem_of(result)
+    assert reason.startswith(CHANGELOG + ": ")
+    assert "no tiene entradas" in reason
+
+
+def test_plan_bump_with_an_unreleased_entry_bumps_manifest_and_changelog():
+    result = versioning.plan_bump({PLUGIN: PLUGIN_TEXT, CHANGELOG: CHANGELOG_TEXT}, "fix", DATE)
+
+    assert result.version == "0.16.1"
+    assert "## [0.16.1] - 2026-12-12\n\n### Agregado\n- Algo nuevo." in result.files[CHANGELOG]
+
+
 # ---------------------------------------------------------------- plan_bump
 
 

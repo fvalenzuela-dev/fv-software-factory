@@ -23,6 +23,8 @@ BUMP_BY_KIND = {KIND_FIX: BUMP_PATCH, KIND_FEATURE: BUMP_MINOR}
 VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z")
 VERSION_KEY = "version"
 UNRELEASED_PATTERN = re.compile(r"^## \[Sin publicar\][ \t]*\r?$", re.MULTILINE)
+NEXT_HEADING_PATTERN = re.compile(r"^## ", re.MULTILINE)
+ENTRY_PATTERN = re.compile(r"^[ \t]*[-*] ", re.MULTILINE)
 RELEASED_TEMPLATE = r"^## \[{version}\]"
 RELEASE_HEADING_TEMPLATE = "\n## [{version}] - {date}\n"
 TABLE_PATTERN = re.compile(r"^\s*\[+[^\]\n]+\]+\s*(#.*)?$")
@@ -49,6 +51,7 @@ VERSION_NOT_FOUND_MESSAGE = "no se encontró la clave version"
 PYPROJECT_FORM_MESSAGE = "la clave version de [project] no es un texto entre comillas"
 NO_UNRELEASED_MESSAGE = "no tiene exactamente un encabezado '## [Sin publicar]'"
 ALREADY_RELEASED_MESSAGE = "ya tiene una sección '## [{version}]'"
+NO_ENTRIES_MESSAGE = "no tiene entradas bajo '## [Sin publicar]'"
 
 
 class VersionError(ValueError):
@@ -232,7 +235,8 @@ def release_changelog(text: str, version: str, date: str) -> str:
         The text with an empty ``## [Sin publicar]`` followed by the new section.
 
     Raises:
-        VersionError: If there is not exactly one ``## [Sin publicar]`` or the version is already released.
+        VersionError: If there is not exactly one ``## [Sin publicar]``, it has no bullet entry or the version
+            is already released.
     """
     headings = list(UNRELEASED_PATTERN.finditer(text))
     if len(headings) != 1:
@@ -241,6 +245,9 @@ def release_changelog(text: str, version: str, date: str) -> str:
     if released.search(text):
         raise VersionError(ALREADY_RELEASED_MESSAGE.format(version=version))
     end = headings[0].end()
+    next_heading = NEXT_HEADING_PATTERN.search(text, end)
+    if ENTRY_PATTERN.search(text[end : next_heading.start() if next_heading else len(text)]) is None:
+        raise VersionError(NO_ENTRIES_MESSAGE)
     if text[end : end + len(NEWLINE)] == NEWLINE:
         end += len(NEWLINE)
     heading = RELEASE_HEADING_TEMPLATE.format(version=version, date=date)
@@ -282,7 +289,7 @@ def plan_bump(files: Mapping[str, Optional[str]], kind: str, date: str) -> Union
 
     Returns:
         A ``VersionBump``, or a ``VersionProblem`` when there is no version, the manifests disagree, a version
-        is not ``MAJOR.MINOR.PATCH`` or ``CHANGELOG.md`` exists without exactly one ``## [Sin publicar]``.
+        is not ``MAJOR.MINOR.PATCH`` or ``CHANGELOG.md`` exists without exactly one ``## [Sin publicar]`` or with no entries in it.
         Nothing is changed in that case.
     """
     versions = _read_manifests(files)

@@ -12,6 +12,7 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ### Corregido
 
+- El coordinador ya no sube la versión si `## [Sin publicar]` de `CHANGELOG.md` no tiene ninguna entrada (viñeta): antes dejaba una sección de versión vacía; ahora lo trata como los demás problemas de versión (`coordinator/versioning.py`, `NO_ENTRIES_MESSAGE`).
 - Los hooks de seguridad `protect_secrets.py` y `block_remote_databases.py` fallan cerrado: ante un error interno o una entrada inválida bloquean la llamada con código 2 y un mensaje claro, en vez de salir con código 1 y dejar pasar la herramienta. Se suman pruebas de fallo cerrado y las primeras pruebas de `block_remote_databases.py`.
 
 ## [0.38.0] - 2026-12-13
