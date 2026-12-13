@@ -10,6 +10,7 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 - Rutas protegidas: la compuerta de rutas devuelve el trabajo al `implementer` si toca `.github/workflows/`, `pytest.ini`, `.coveragerc` o `tox.ini` sin que el pedido lo autorice con el campo nuevo `allow_protected_paths`.
 - Los revisores y el resumen de la corrida reciben la lista de pruebas existentes modificadas o borradas (`git_client.modified_existing_tests`).
+- Prueba de punta a punta del coordinador (`tests/test_coordinator_end_to_end.py`): corre `coordinator/run.py` como subproceso con un `claude` simulado en `PATH` (`tests/fake_claude.py` y `tests/e2e_support.py`) y cubre el camino directo, el completo y el rechazo repetido (`three_rejections`), sin red, Docker, tokens ni publicación. No cambia `coordinator/`.
 
 ### Cambiado
 
