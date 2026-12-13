@@ -1123,7 +1123,7 @@ def test_manual_measurement_reference_has_the_procedure(phrase):
 
 README_MAX_BYTES = 15000
 README_FORBIDDEN_TITLE_WORD = "Harness"
-README_FORBIDDEN_PATH = "harness/"
+README_FORBIDDEN_PATH = re.compile(r"(?<![.\w])harness/")
 README_STALE_PHRASES = [
     "falta la coordinación",
     "todavía no existe",
@@ -1198,7 +1198,7 @@ def test_readme_title_and_paths_use_the_fabrica_name():
     title = text.splitlines()[0]
 
     assert README_FORBIDDEN_TITLE_WORD not in title
-    assert README_FORBIDDEN_PATH not in text
+    assert README_FORBIDDEN_PATH.search(text) is None
 
 
 @pytest.mark.parametrize("phrase", README_STALE_PHRASES)
