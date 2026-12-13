@@ -63,6 +63,7 @@ import git_client  # noqa: E402
 import infra_experiments  # noqa: E402
 import launch_steps  # noqa: E402
 import plugin_snapshot  # noqa: E402
+import probar  # noqa: E402
 import publish as publish_module  # noqa: E402
 import rescue  # noqa: E402
 import run_flow  # noqa: E402
@@ -81,12 +82,16 @@ LAUNCH_SCRIPT = Path(__file__).resolve()
 
 EXIT_USAGE = experiments.USAGE_ERROR_CODE
 EXIT_STOPPED = run_flow.EXIT_STOPPED
-EXIT_INFRA = 5
+EXIT_INFRA = probar.EXIT_INFRA
 MAX_RUN_EXIT_CODE = run_flow.EXIT_PROBLEMS
 RESCUE_COMMAND = "rescatar"
 STATUS_COMMAND = "estado"
+PROBE_COMMAND = "probar"
+STOP_PROBE_COMMAND = "detener"
 RESCUE_DESCRIPTION = "Rescue the branch and traces of a run that stayed alive."
 STATUS_DESCRIPTION = "Show the state of a run, without Docker or a token."
+PROBE_DESCRIPTION = "Start the application of a run or branch in an isolated container and print its URL."
+STOP_PROBE_DESCRIPTION = "Stop and remove a probe container started by probar."
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
 RUN_ID_SEPARATOR = "-"
 RESULT_FILE_NAME = "resultado.json"
@@ -212,6 +217,8 @@ REQUEST_NAME_MESSAGE = (
 LOG_EXISTS_MESSAGE = "ya existe {path}; la corrida ya fue lanzada o el registro quedó de otra"
 DETACH_FAILED_MESSAGE = "no se pudo lanzar el proceso en segundo plano: {detail}"
 RUN_NOT_FOUND_MESSAGE = "no hay ninguna corrida {run_id} en {path}"
+PROBE_BRANCH_MISSING_MESSAGE = "la rama {branch} no existe en {path}"
+PROBE_TARGET_MESSAGE = "{target} no es una corrida con resultado en {path} ni una rama que exista en {repo}"
 
 CHECK_OK_LINE = "Pedido válido: {id} (rama {branch}, camino {path})"
 DETACHED_LINE = "Corrida {run_id} lanzada en segundo plano."
@@ -1402,6 +1409,22 @@ def parse_status_arguments(argv: Sequence[str]) -> argparse.Namespace:
     return parse_run_arguments(STATUS_COMMAND, STATUS_DESCRIPTION, argv)
 
 
+def parse_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line of ``probar`` (arguments after the ``probar`` word)."""
+    parser = argparse.ArgumentParser(prog="launch.py " + PROBE_COMMAND, description=PROBE_DESCRIPTION)
+    parser.add_argument("target", help="run id (its folder under .harness/corridas) or a branch of the host repo")
+    add_repo_option(parser)
+    return parser.parse_args(argv)
+
+
+def parse_stop_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line of ``detener`` (arguments after the ``detener`` word)."""
+    parser = argparse.ArgumentParser(prog="launch.py " + STOP_PROBE_COMMAND, description=STOP_PROBE_DESCRIPTION)
+    parser.add_argument("container", help="name of the probe container printed by probar (fabrica-probar-...)")
+    add_repo_option(parser)
+    return parser.parse_args(argv)
+
+
 def conclude(record: RunRecord, finish: Finish, code: int, headline: str, rescued_by: Optional[str]) -> List[str]:
     """Write the final ``resultado.json`` and clean the plugin snapshot of a closed container.
 
@@ -2129,6 +2152,71 @@ def status_run(options: argparse.Namespace, services: Services) -> int:
     return 0
 
 
+def resolve_probe_branch(options: argparse.Namespace, services: Services) -> str:
+    """Turn the target of ``probar`` into a branch that exists in the host repo.
+
+    A run id with a ``resultado.json`` gives the branch of that run; anything else is taken as a
+    branch name.
+
+    Args:
+        options: Parsed options of ``probar`` (``target``, ``repo``, ``output_dir``).
+        services: Borders of the launcher.
+
+    Returns:
+        The branch.
+
+    Raises:
+        LaunchError: If the result is invalid or the branch does not exist in the host repo.
+    """
+    target = options.target
+    repo = options.repo.resolve()
+    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    branch = target
+    result_path = output_dir / target / RESULT_FILE_NAME
+    if board.is_safe_run_id(target) and os.path.lexists(result_path):
+        branch = read_stored_result(result_path, target)[2]
+    elif board.is_safe_run_id(target) and not branch_exists(repo, target, services.git):
+        raise LaunchError(PROBE_TARGET_MESSAGE.format(target=target, path=output_dir, repo=repo))
+    if not branch_exists(repo, branch, services.git):
+        raise LaunchError(PROBE_BRANCH_MISSING_MESSAGE.format(branch=branch, path=repo))
+    return branch
+
+
+def probe_run(options: argparse.Namespace, services: Services) -> int:
+    """Run ``probar``: start the app of a run or branch and print its URL.
+
+    Args:
+        options: Parsed options of ``probar``.
+        services: Borders of the launcher.
+
+    Returns:
+        The exit code of ``probar.run_probe`` (``2`` also if the target cannot be resolved).
+    """
+    try:
+        branch = resolve_probe_branch(options, services)
+    except LaunchError as error:
+        print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
+        return EXIT_USAGE
+    repo = options.repo.resolve()
+    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    return probar.run_probe(branch, repo, output_dir, services.context, services.git, services.now, services.pick_port)
+
+
+def probe_stop(options: argparse.Namespace, services: Services) -> int:
+    """Run ``detener``: stop and remove one probe container.
+
+    Args:
+        options: Parsed options of ``detener``.
+        services: Borders of the launcher.
+
+    Returns:
+        The exit code of ``probar.run_stop``.
+    """
+    repo = options.repo.resolve()
+    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    return probar.run_stop(options.container, repo, output_dir, services.context)
+
+
 def main(
     argv: Optional[Sequence[str]] = None,
     runner: Optional[experiments.CommandRunner] = None,
@@ -2142,7 +2230,7 @@ def main(
     spawn: SpawnFunction = spawn_detached,
     read_start_token: TokenReader = run_control.read_start_token,
 ) -> int:
-    """Run ``launch.py [rescatar|estado <run_id>] ...``: a launch by default, a rescue or the state of a run.
+    """Run ``launch.py [rescatar|estado <run_id>|probar <target>|detener <id>] ...``: a launch by default, a rescue, the state of a run or a probe.
 
     Args:
         argv: Command-line arguments, or ``None`` for ``sys.argv``.
@@ -2177,6 +2265,10 @@ def main(
         return rescue_run(parse_rescue_arguments(arguments[1:]), services)
     if arguments and arguments[0] == STATUS_COMMAND:
         return status_run(parse_status_arguments(arguments[1:]), services)
+    if arguments and arguments[0] == PROBE_COMMAND:
+        return probe_run(parse_probe_arguments(arguments[1:]), services)
+    if arguments and arguments[0] == STOP_PROBE_COMMAND:
+        return probe_stop(parse_stop_probe_arguments(arguments[1:]), services)
     options = parse_arguments(arguments)
     if options.check:
         return check_request(options, services)
