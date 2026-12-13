@@ -91,7 +91,7 @@ def divide(dividend: float, divisor: float) -> float:
 ## PY-04 · Versión mínima de Python
 
 - Los proyectos **nuevos** declaran Python 3.15 o superior (`requires-python = ">=3.15"` en `pyproject.toml`).
-- En proyectos **existentes** se respeta la versión que declara el proyecto y no se usan características de versiones posteriores.
+- En proyectos **existentes** se respeta la versión que declara el proyecto y no se usan características de versiones posteriores (por ejemplo, en el harness, que promete Python 3.9, las anotaciones evaluadas usan `Optional[X]` y no `X | None`).
 
 ## PY-05 · Pruebas y cobertura sobre el diff
 

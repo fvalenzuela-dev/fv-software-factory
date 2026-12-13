@@ -4,6 +4,10 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Corregido
+
+- Compatibilidad con Python 3.9: `review_cycle` ya no falla al importarse (el campo `base_suite` ocultaba el módulo del mismo nombre) y las pruebas usan `Optional[X]` en vez de `X | None`.
+
 ## [0.37.0] - 2026-12-13
 
 ## [0.36.0] - 2026-12-13

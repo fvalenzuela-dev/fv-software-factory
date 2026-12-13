@@ -14,6 +14,7 @@ import subprocess
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 import board
 import capture_trace
@@ -1815,7 +1816,7 @@ def test_build_scale_spreads_the_time_over_the_received_width_and_returns_it():
     assert wide["perMs"] == pytest.approx((1600 - fixed) / 10000)
 
 
-def run_resize_scenario(measured: int, last: int, job_id: str | None) -> dict:
+def run_resize_scenario(measured: int, last: int, job_id: Optional[str]) -> dict:
     """Run ``onResize`` with node over a fake page; return how many times the selection was repainted."""
     text = read_traces()
     stubs = f"""

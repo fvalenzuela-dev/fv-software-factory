@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import agent_runner
-import base_suite
+import base_suite as base_suite_module
 import board
 import board_client
 import briefs
@@ -31,7 +31,7 @@ import launcher as launcher_module
 import review_round
 
 IMPLEMENTER_AGENT = "implementer"
-STEP_SUITE_BASE = base_suite.STEP_SUITE_BASE
+STEP_SUITE_BASE = base_suite_module.STEP_SUITE_BASE
 STEP_SUITE_HEAD = "suite_head"
 STEP_RED_GREEN = "red_green"
 RESULT_NOT_ACCEPTED = "not_accepted"
@@ -89,7 +89,7 @@ class CycleTools:
     round: review_round.RoundTools
     measure_suite: Callable[..., evidence.SuiteReport] = evidence.measure_suite
     red_green_evidence: Callable[..., evidence.RedGreenReport] = evidence.red_green_evidence
-    base_suite: Optional[base_suite.BackgroundSuite] = None
+    base_suite: Optional[base_suite_module.BackgroundSuite] = None
     wait_limit: Optional[Callable[[], float]] = None
     stop_requested: Optional[Callable[[], bool]] = None
 
