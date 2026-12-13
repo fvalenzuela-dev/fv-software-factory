@@ -154,20 +154,21 @@ def test_render_puts_the_notice_once_before_the_first_block():
 # ---------------------------------------------------------------- explorer_brief
 
 
-def test_explorer_brief_has_depth_request_and_the_required_sections():
+def test_explorer_brief_has_the_request_and_the_required_sections_without_depth():
     req = make_request()
 
     text = briefs.explorer_brief(req)
 
-    assert "- Profundidad: media" in text
+    assert "Profundidad" not in text
     assert f"{briefs.LABEL_REQUEST}:\n```\n{req.title}\n```" in text
     assert f"{briefs.LABEL_DESCRIPTION}:\n```\n{req.description}\n```" in text
     assert "## Respuesta corta" in text
     assert "## Hallazgos" in text
 
 
-def test_explorer_brief_uses_the_given_depth():
-    assert "- Profundidad: exhaustiva" in briefs.explorer_brief(make_request(), briefs.DEPTH_THOROUGH)
+def test_briefs_no_longer_exposes_the_explorer_depth():
+    assert not hasattr(briefs, "DEPTH_MEDIUM")
+    assert not hasattr(briefs, "FACT_DEPTH")
 
 
 def test_explorer_brief_has_the_notice_once_and_no_log():

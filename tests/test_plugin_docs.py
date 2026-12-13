@@ -694,6 +694,44 @@ def test_explorer_prompt_does_not_make_every_section_optional():
     assert EXPLORER_OPTIONAL_PHRASE not in read_repo_file(EXPLORER_FILE)
 
 
+EXPLORER_NEW_SECTIONS = ["Archivos a tocar", "Pruebas existentes", "Documentación", "Riesgos y bloqueos"]
+EXPLORER_SIZE_CAP = "5 000"
+EXPLORER_FORBIDDEN_WORDS = ["`rg`", "`tree`", "rápida", "exhaustiva"]
+EXPLORER_BASH_LINE_PREFIX = "- Usa `Bash` solo"
+SANDBOX_COMMANDS = {
+    "ls", "find", "cat", "head", "tail", "wc", "grep", "git log", "git show", "git diff", "git blame",
+}
+BACKTICKED_COMMAND = re.compile(r"`([^`]+)`")
+
+
+def test_explorer_prompt_names_the_planner_sections():
+    text = read_repo_file(EXPLORER_FILE)
+
+    for title in EXPLORER_NEW_SECTIONS:
+        assert f"`## {title}`" in text
+    assert "planner" in text
+
+
+def test_explorer_prompt_states_the_size_cap():
+    assert EXPLORER_SIZE_CAP in read_repo_file(EXPLORER_FILE)
+
+
+def test_explorer_prompt_has_no_depth_levels_nor_missing_commands():
+    text = read_repo_file(EXPLORER_FILE)
+
+    for word in EXPLORER_FORBIDDEN_WORDS:
+        assert word not in text
+
+
+def test_explorer_bash_commands_are_the_ones_the_sandbox_image_has():
+    lines = [x for x in read_repo_file(EXPLORER_FILE).splitlines() if x.startswith(EXPLORER_BASH_LINE_PREFIX)]
+
+    assert len(lines) == 1
+    commands = set(BACKTICKED_COMMAND.findall(lines[0].split(":", 1)[1]))
+    assert commands
+    assert commands <= SANDBOX_COMMANDS
+
+
 REVIEWER_FILE = "agents/reviewer.md"
 TEST_REVIEWER_FILE = "agents/test-reviewer.md"
 IMPLEMENTER_FILE = "agents/implementer.md"
