@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.3.0] - 2026-12-13
+
 ### Agregado
 
 - `launch.py probar --terminar` (y `/fabrica:probar --terminar`): apaga solo el grupo de procesos de la prueba local, tras verificar la huella de arranque del PID, y vuelve a la rama anterior. Módulo nuevo `sandbox/probar_local.py`, que guarda el estado en `.harness/probar/local.json`.
