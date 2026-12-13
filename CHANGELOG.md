@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [0.39.0] - 2026-12-13
+
 ### Agregado
 
 - Prueba de punta a punta del coordinador (`tests/test_coordinator_end_to_end.py`): corre `coordinator/run.py` como subproceso con un `claude` simulado en `PATH` (`tests/fake_claude.py` y `tests/e2e_support.py`) y cubre el camino directo, el completo y el rechazo repetido (`three_rejections`), sin red, Docker, tokens ni publicación. No cambia `coordinator/`.
