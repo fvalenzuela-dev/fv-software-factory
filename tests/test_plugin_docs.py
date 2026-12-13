@@ -1116,6 +1116,55 @@ def test_test_reviewer_prompt_drops_the_retired_phrases(phrase):
     assert phrase not in read_repo_file(TEST_REVIEWER_FILE)
 
 
+REVIEWER_MIN_LINES = 80
+REVIEWER_MAX_LINES = 105
+REVIEWER_REQUIRED_PHRASES = [
+    "stage.acceptance",
+    "No confíes en el reporte del implementer",
+    "R-09",
+    "README.md",
+    "AGENTS.md",
+    "docs/",
+    "T-02",
+    "<ultimo>..HEAD",
+    "Migraciones de base de datos",
+    "autenticación",
+    "contratos públicos",
+    "0.90 – 1.00",
+    "## Veredicto",
+    "- Resultado: APROBADA | RECHAZADA | REVISIÓN MANUAL",
+    "- Confianza:",
+    "- Revisor: reviewer",
+    "manual_review",
+    "no duplicar",
+]
+REVIEWER_FORBIDDEN_PHRASES = [
+    "chocarían",
+    "pídelo",
+    "Si el proyecto no usa git",
+    "«D8»",
+    "Si el coordinador no indica",
+    "merge-base --is-ancestor",
+    "4 controles",
+]
+
+
+def test_reviewer_prompt_is_short():
+    lines = read_repo_file(REVIEWER_FILE).splitlines()
+
+    assert REVIEWER_MIN_LINES <= len(lines) <= REVIEWER_MAX_LINES
+
+
+@pytest.mark.parametrize("phrase", REVIEWER_REQUIRED_PHRASES)
+def test_reviewer_prompt_keeps_the_required_phrases(phrase):
+    assert phrase in read_repo_file(REVIEWER_FILE)
+
+
+@pytest.mark.parametrize("phrase", REVIEWER_FORBIDDEN_PHRASES)
+def test_reviewer_prompt_drops_the_retired_phrases(phrase):
+    assert phrase not in read_repo_file(REVIEWER_FILE)
+
+
 @pytest.mark.parametrize("phrase", MANUAL_MEASUREMENT_REQUIRED_PHRASES)
 def test_manual_measurement_reference_has_the_procedure(phrase):
     assert phrase in read_repo_file(MANUAL_MEASUREMENT_FILE)
