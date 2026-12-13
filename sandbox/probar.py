@@ -13,12 +13,14 @@ infrastructure failure or the app never answered (the container is removed).
 """
 
 import json
+import os
 import re
 import shutil
+import stat
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 import board
 import docker_command
@@ -36,6 +38,7 @@ EXIT_USAGE = experiments.USAGE_ERROR_CODE
 EXIT_INFRA = 5
 PROBE_CONTAINER_PREFIX = "fabrica-probar-"
 PROBE_DIR_NAME = "probar"
+LOCAL_CONTRACT_DIR = f"{board.HARNESS_DIR_NAME}/{PROBE_DIR_NAME}/"
 SNAPSHOT_DIR_NAME = experiments.SNAPSHOT_DIR_NAME
 CONTRACT_PATH = ".fabrica/probar.json"
 CONTRACT_SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "probar.schema.json"
@@ -66,6 +69,12 @@ CONTRACT_MISSING_MESSAGE = (
 )
 CONTRACT_NOT_JSON_MESSAGE = "{path} de la rama {branch} no es JSON válido: {detail}"
 CONTRACT_INVALID_MESSAGE = "{path} de la rama {branch} es inválido: {errors}"
+LOCAL_CONTRACT_SYMLINK_MESSAGE = "{path} es un enlace simbólico; --contract solo acepta archivos regulares"
+LOCAL_CONTRACT_NOT_FILE_MESSAGE = "{path} no existe o no es un archivo regular"
+LOCAL_CONTRACT_OUTSIDE_MESSAGE = "{path} debe estar dentro de {folder}"
+LOCAL_CONTRACT_NOT_JSON_MESSAGE = "{path} no es JSON válido: {detail}"
+LOCAL_CONTRACT_INVALID_MESSAGE = "{path} es inválido: {errors}"
+LOCAL_CONTRACT_UNREADABLE_MESSAGE = "no se pudo leer {path}: {detail}"
 READY_PATH_MESSAGE = "ready_path debe empezar por /"
 INVALID_CONFIG_MESSAGE = "configuración inválida: {detail}"
 INVALID_NAME_MESSAGE = "{name} no es un contenedor de prueba (debe empezar por {prefix} y ser un nombre válido)"
@@ -108,14 +117,65 @@ def read_contract(repo: Path, branch: str, git: GitRunner) -> Dict[str, Any]:
         contract = json.loads(text)
     except ValueError as error:
         raise ProbeError(CONTRACT_NOT_JSON_MESSAGE.format(path=CONTRACT_PATH, branch=branch, detail=error)) from error
-    errors = schema_check.check_json(schema_check.read_json(str(CONTRACT_SCHEMA)), contract)
-    ready_path = contract.get("ready_path") if isinstance(contract, dict) else None
-    if not errors and ready_path is not None and not ready_path.startswith(READY_PATH_PREFIX):
-        errors = [READY_PATH_MESSAGE]
+    errors = validate_contract(contract)
     if errors:
         raise ProbeError(
             CONTRACT_INVALID_MESSAGE.format(path=CONTRACT_PATH, branch=branch, errors="; ".join(errors))
         )
+    return contract
+
+
+def validate_contract(contract: Any) -> List[str]:
+    """Validate a decoded contract with the schema and the ``ready_path`` rule.
+
+    Args:
+        contract: Decoded JSON of a probe contract.
+
+    Returns:
+        The reasons it is invalid, or an empty list.
+    """
+    errors = schema_check.check_json(schema_check.read_json(str(CONTRACT_SCHEMA)), contract)
+    ready_path = contract.get("ready_path") if isinstance(contract, dict) else None
+    if not errors and ready_path is not None and not ready_path.startswith(READY_PATH_PREFIX):
+        errors = [READY_PATH_MESSAGE]
+    return errors
+
+
+def read_local_contract(repo: Path, path: Path) -> Dict[str, Any]:
+    """Read and validate a contract file that lives in ``<repo>/.harness/probar/`` (no Docker).
+
+    Only a regular file is accepted: not a symbolic link, not a directory and not a path that
+    leaves the folder (for example with ``..``).
+
+    Args:
+        repo: Project folder on the host.
+        path: Path given to ``--contract``.
+
+    Returns:
+        The decoded contract.
+
+    Raises:
+        ProbeError: If the path is not an allowed regular file, is not JSON or is invalid.
+    """
+    if os.path.islink(path):
+        raise ProbeError(LOCAL_CONTRACT_SYMLINK_MESSAGE.format(path=path))
+    folder = os.path.realpath(repo / board.HARNESS_DIR_NAME / PROBE_DIR_NAME)
+    real = os.path.realpath(path)
+    if os.path.commonpath([folder, real]) != folder or real == folder:
+        raise ProbeError(LOCAL_CONTRACT_OUTSIDE_MESSAGE.format(path=path, folder=LOCAL_CONTRACT_DIR))
+    try:
+        if not stat.S_ISREG(os.lstat(real).st_mode):
+            raise ProbeError(LOCAL_CONTRACT_NOT_FILE_MESSAGE.format(path=path))
+        text = Path(real).read_text(encoding="utf-8")
+    except OSError as error:
+        raise ProbeError(LOCAL_CONTRACT_UNREADABLE_MESSAGE.format(path=path, detail=error)) from error
+    try:
+        contract = json.loads(text)
+    except ValueError as error:
+        raise ProbeError(LOCAL_CONTRACT_NOT_JSON_MESSAGE.format(path=path, detail=error)) from error
+    errors = validate_contract(contract)
+    if errors:
+        raise ProbeError(LOCAL_CONTRACT_INVALID_MESSAGE.format(path=path, errors="; ".join(errors)))
     return contract
 
 
@@ -234,6 +294,7 @@ def run_probe(
     git: GitRunner,
     now: Callable[[], datetime],
     pick_port: Callable[[], int],
+    contract_path: Optional[Path] = None,
 ) -> int:
     """Start the app of ``branch`` in an isolated container and print its URL.
 
@@ -245,13 +306,18 @@ def run_probe(
         git: Git runner of the host.
         now: Wall clock, for the container name.
         pick_port: Chooses the free host port.
+        contract_path: Contract file inside ``<repo>/.harness/probar/`` that replaces the
+            ``.fabrica/probar.json`` of the branch; ``None`` reads the one of the branch.
 
     Returns:
         ``0`` if the app answered, ``2`` for a usage or contract error (nothing started), ``5``
         for an infrastructure failure or an app that never answered (the container is removed).
     """
     try:
-        contract = read_contract(repo, branch, git)
+        if contract_path is None:
+            contract = read_contract(repo, branch, git)
+        else:
+            contract = read_local_contract(repo, contract_path)
     except ProbeError as error:
         print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
         return EXIT_USAGE
