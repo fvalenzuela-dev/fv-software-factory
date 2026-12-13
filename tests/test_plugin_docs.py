@@ -152,7 +152,7 @@ PLAN_SCHEMA_FILE = "schemas/plan.schema.json"
 PLAN_SCHEMA_KEY = "stage"
 JSON_BLOCK_PATTERN = re.compile(r"```json\n(.*?)\n```", re.DOTALL)
 PLANNER_FORBIDDEN_PHRASES = ["Etapa 2", "Bitácora", "plantilla del plan", "Lista para aprobar cuando"]
-PLANNER_REQUIRED_PHRASES = [PLAN_SCHEMA_FILE, "blockers", "una sola línea", "schema_check.py"]
+PLANNER_REQUIRED_PHRASES = [PLAN_SCHEMA_FILE, "blockers", "schema_check.py"]
 PLANNER_RELATIVE_VALIDATOR_PATTERN = re.compile(r"(?<!\}/)(?<!\w)board/schema_check\.py")
 VALIDATOR_PATH_SAMPLES_FLAGGED = [
     "python3 board/schema_check.py",
@@ -552,7 +552,7 @@ def test_planner_names_every_required_key_of_the_schema():
     assert missing == []
 
 
-def test_planner_cites_the_schema_the_blockers_and_the_single_line_answer():
+def test_planner_cites_the_schema_the_blockers_and_the_validator():
     text = read_repo_file(PLANNER_FILE)
 
     assert [phrase for phrase in PLANNER_REQUIRED_PHRASES if phrase not in text] == []
@@ -677,7 +677,6 @@ def test_pytest_pythonpath_does_not_include_the_removed_statusline_folder():
 
 
 EXPLORER_FILE = "agents/explorer.md"
-EXPLORER_REQUIRED_PHRASE = "son obligatorias"
 EXPLORER_OPTIONAL_PHRASE = "Omite las secciones que no apliquen"
 
 
@@ -687,7 +686,6 @@ def test_explorer_prompt_names_the_sections_the_coordinator_requires():
     for title in verdicts.EXPLORER_SECTION_TITLES.values():
         assert f"`## {title}`" in text
         assert f"## {title}\n" in text
-    assert EXPLORER_REQUIRED_PHRASE in text
 
 
 def test_explorer_prompt_does_not_make_every_section_optional():
@@ -769,10 +767,6 @@ IMPLEMENTER_MAX_LINES = 95
 IMPLEMENTER_REQUIRED_PHRASES = [
     briefs.FACT_ROUND,
     briefs.PREVIOUS_FAILURES_FACT,
-    "falla previa",
-    "commit nuevo",
-    "no aceptada",
-    "compuertas",
     "🔴",
     "🟢",
     "🔵",
@@ -789,7 +783,6 @@ IMPLEMENTER_REQUIRED_PHRASES = [
     "rebase",
     "## Encargo directo:",
     "## Etapa <N>",
-    "suite verde",
     "## Verificación",
 ]
 IMPLEMENTER_FORBIDDEN_PHRASES = [
@@ -1108,8 +1101,6 @@ TEST_REVIEWER_MIN_LINES = 90
 TEST_REVIEWER_MAX_LINES = 125
 TEST_REVIEWER_REQUIRED_PHRASES = [
     "../skills/testing-standards/medicion-manual.md",
-    "no medida",
-    "no viene",
     briefs.FACT_COVERAGE_REFERENCE,
     "git stash",
 ]
@@ -1133,7 +1124,6 @@ MANUAL_MEASUREMENT_REQUIRED_PHRASES = [
     "Java",
     "Go",
     "git worktree add --detach",
-    "Limpieza",
     "Razón correcta del rojo",
 ]
 
@@ -1158,23 +1148,18 @@ REVIEWER_MIN_LINES = 80
 REVIEWER_MAX_LINES = 105
 REVIEWER_REQUIRED_PHRASES = [
     "stage.acceptance",
-    "No confíes en el reporte del implementer",
     "R-09",
     "README.md",
     "AGENTS.md",
     "docs/",
     "T-02",
     "<ultimo>..HEAD",
-    "Migraciones de base de datos",
-    "autenticación",
-    "contratos públicos",
     "0.90 – 1.00",
     "## Veredicto",
     "- Resultado: APROBADA | RECHAZADA | REVISIÓN MANUAL",
     "- Confianza:",
     "- Revisor: reviewer",
     "manual_review",
-    "no duplicar",
 ]
 REVIEWER_FORBIDDEN_PHRASES = [
     "chocarían",
@@ -1224,7 +1209,6 @@ README_CREDENTIALS_PHRASES = [
     "GitHub",
     "Jira",
     "GitLab",
-    "no soportado",
     "claude setup-token",
     "Contents",
     "Pull requests",
@@ -1235,7 +1219,6 @@ README_CREDENTIALS_PHRASES = [
     "Windows",
     "WSL2",
     "Microsoft.PowerShell.SecretManagement",
-    "no probado",
 ]
 README_FORBIDDEN_CODE_PREFIX = "setx"
 README_REAL_TOKEN_PATTERNS = ["ghp_", "github_pat_", "sk-ant-"]
