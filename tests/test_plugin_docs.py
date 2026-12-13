@@ -24,8 +24,10 @@ LIVE_DOC_SOURCES = ["AGENTS.md", "README.md", "docs/*.md", "agents/*.md", "skill
 PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
 AGENTS_FILE = "AGENTS.md"
 CHANGELOG_FILE = "CHANGELOG.md"
+OLD_NAME_DESCRIPTION_PREFIX = "Harness de desarrollo"
+OLD_NAME_KEYWORD = "harness"
 CITATION_SAMPLE = "Cargue fabrica:coding-standards y no harness:coding-standards."
-RENAMED_PLUGIN_FORBIDDEN_PHRASES = ["harness" + ":tablero", "harness" + "@harness-marketplace", "--agent harness" + ":"]
+RENAMED_PLUGIN_FORBIDDEN_PHRASES = ["harness" + ":tablero", "harness" + "@harness-marketplace", "--agent harness" + ":", "harness" + ":planner"]
 RENAMED_PLUGIN_SOURCES = [
     "AGENTS.md",
     "README.md",
@@ -293,6 +295,13 @@ def test_plugin_description_does_not_name_the_removed_agents():
     description = json.loads(read_repo_file(PLUGIN_MANIFEST))["description"]
 
     assert [word for word in RETIRED_DESCRIPTION_WORDS if word in description] == []
+
+
+def test_plugin_manifest_describes_the_factory_and_not_the_old_name():
+    manifest = json.loads(read_repo_file(PLUGIN_MANIFEST))
+
+    assert not manifest["description"].startswith(OLD_NAME_DESCRIPTION_PREFIX)
+    assert OLD_NAME_KEYWORD not in manifest["keywords"]
 
 
 @pytest.mark.parametrize("name", EXISTING_SKILLS)
