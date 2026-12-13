@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import base_suite
 import board
 import closing
 import evidence
@@ -26,7 +27,7 @@ import run_flow
 import run_log
 import spending
 import summary
-from review_support import FakeBoard, FakeClock, FakeControl, FakeGit, FakeTrace, PublishRunner, board_error
+from review_support import FakeBackgroundSuite, FakeBoard, FakeClock, FakeControl, FakeGit, FakeTrace, PublishRunner, board_error
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUEST_FIXTURE = ROOT / "tests" / "fixtures" / "request_valid.json"
@@ -612,3 +613,91 @@ def test_a_failing_start_branch_records_no_step(tmp_path):
         flow.run()
 
     assert flow.trace.steps == []
+
+
+# ---------------------------------------------------------------- suite of the base in the background
+
+
+@pytest.fixture
+def background(monkeypatch):
+    """Replace ``base_suite.BackgroundSuite`` with a double and record how it was built."""
+    holder = {"args": [], "fake": None}
+
+    def build(*args):
+        holder["args"].append(args)
+        return holder["fake"]
+
+    monkeypatch.setattr(base_suite, "BackgroundSuite", build)
+    return holder
+
+
+def background_flow(tmp_path, background, **kwargs):
+    flow = Flow(tmp_path, **kwargs)
+    background["fake"] = FakeBackgroundSuite(journal=flow.journal)
+    return flow
+
+
+def test_the_base_suite_starts_after_begin_and_before_planning(tmp_path, background):
+    flow = background_flow(tmp_path, background)
+
+    flow.run()
+
+    assert flow.journal == [
+        "snapshot", "start_branch", "job_start", "begin", "base_suite_start", "planning", "cycle",
+        "base_suite_cancel", "close", "end",
+    ]
+
+
+def test_the_base_suite_is_built_with_the_run_data_and_given_to_the_cycle(tmp_path, background):
+    flow = background_flow(tmp_path, background)
+
+    flow.run()
+
+    root, sha, timeout_s, measure, trace, stage = background["args"][0]
+    assert (root, sha, timeout_s) == (flow.root, BASE_SHA, flow.request.limits.agent_timeout_s)
+    assert (measure, trace, stage) == (flow.suite, flow.trace, 1)
+    cycle_tools = flow.cycle_calls[0][1]
+    assert cycle_tools.base_suite is background["fake"]
+    assert cycle_tools.stop_requested == flow.control.stop_requested
+    assert cycle_tools.wait_limit() == flow.request.limits.total_timeout_s - flow.meter.elapsed_s
+
+
+def test_the_base_suite_is_cancelled_when_planning_ends_the_run(tmp_path, background):
+    ending = summary.early_ending(summary.RESULT_NOT_ACCEPTED, "plan_invalid", ("mal",), BASE_SHA)
+    flow = background_flow(tmp_path, background, planning_ending=ending)
+
+    flow.run()
+
+    assert flow.journal.index("base_suite_cancel") < flow.journal.index("close")
+    assert "cycle" not in flow.journal
+
+
+def test_the_base_suite_is_cancelled_when_planning_raises(tmp_path, background):
+    flow = background_flow(tmp_path, background)
+    flow.planning_error = RuntimeError("boom")
+
+    flow.run()
+
+    assert flow.close_ending().reason == summary.REASON_FLOW_ERROR
+    assert flow.journal.index("base_suite_cancel") < flow.journal.index("close")
+
+
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt(), SystemExit(3)])
+def test_the_base_suite_is_cancelled_on_an_interruption(tmp_path, background, interruption):
+    flow = background_flow(tmp_path, background)
+    flow.planning_error = interruption
+
+    with pytest.raises(type(interruption)):
+        flow.run()
+
+    assert flow.journal.index("base_suite_cancel") < flow.journal.index("close")
+
+
+def test_the_direct_path_creates_no_base_suite(tmp_path, background):
+    flow = background_flow(tmp_path, background, path="directo")
+
+    flow.run()
+
+    assert background["args"] == []
+    assert "base_suite_start" not in flow.journal
+    assert flow.cycle_calls[0][1].base_suite is None
