@@ -4,7 +4,9 @@ The host repository is a real temporary git repo whose branch carries ``.fabrica
 """
 
 import json
-from typing import Any, Dict, List, Optional
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
@@ -105,9 +107,11 @@ def make_valid_branch(project, **overrides: Any) -> None:
     make_branch(project, json.dumps({key: value for key, value in contract.items() if value is not None}))
 
 
-def run_probar(project, runner, target: str = BRANCH, fetch: Optional[Fetch] = None, sleeps=None) -> int:
+def run_probar(
+    project, runner, target: str = BRANCH, fetch: Optional[Fetch] = None, sleeps=None, extra: Sequence[str] = ()
+) -> int:
     return launch.main(
-        ["probar", target, "--repo", str(project)],
+        ["probar", target, "--repo", str(project), *extra],
         runner=runner,
         environ=ENVIRON,
         now=lambda: FIXED_NOW,
@@ -320,3 +324,155 @@ def test_detener_rejects_any_name_that_is_not_a_probe_container_without_docker(p
     assert code == USAGE
     assert runner.argument_lists == []
     assert capsys.readouterr().err != ""
+
+
+LOCAL_CONTRACT = {"install": "make deps", "command": "node server.js", "port": 3000}
+LOCAL_DIR_PARTS = (".harness", "probar")
+
+
+def write_local_contract(project, text: str, name: str = "x.json", parts=LOCAL_DIR_PARTS) -> Path:
+    folder = Path(project).joinpath(*parts)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_local_contract_starts_a_branch_that_has_no_contract(project):
+    make_branch(project, None)
+    path = write_local_contract(project, json.dumps(LOCAL_CONTRACT))
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(path)])
+
+    run_call = next(args for args in runner.argument_lists if is_run(args))
+    install, command = shell_steps(runner)
+    assert code == 0
+    assert f"127.0.0.1:{HOST_PORT}:3000" in run_call
+    assert LOCAL_CONTRACT["install"] in install[-1]
+    assert LOCAL_CONTRACT["command"] in command[-1]
+
+
+def test_a_local_contract_wins_over_the_contract_of_the_branch(project):
+    make_valid_branch(project)
+    path = write_local_contract(project, json.dumps(LOCAL_CONTRACT))
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(path)])
+
+    command = shell_steps(runner)[-1]
+    assert code == 0
+    assert LOCAL_CONTRACT["command"] in command[-1]
+    assert CONTRACT["command"] not in command[-1]
+
+
+def test_a_relative_local_contract_is_resolved_against_the_current_directory(project, monkeypatch):
+    make_branch(project, None)
+    write_local_contract(project, json.dumps(LOCAL_CONTRACT))
+    monkeypatch.chdir(project)
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", ".harness/probar/x.json"])
+
+    assert code == 0
+    assert any(is_run(args) for args in runner.argument_lists)
+
+
+def test_a_local_contract_outside_the_folder_exits_2_naming_the_folder_without_docker(project, capsys):
+    make_valid_branch(project)
+    path = project / "x.json"
+    path.write_text(json.dumps(LOCAL_CONTRACT), encoding="utf-8")
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(path)])
+
+    assert code == USAGE
+    assert runner.argument_lists == []
+    assert ".harness/probar/" in capsys.readouterr().err
+
+
+def test_a_local_contract_that_leaves_the_folder_with_dots_exits_2_without_docker(project, capsys):
+    make_valid_branch(project)
+    write_local_contract(project, json.dumps(LOCAL_CONTRACT), name="ok.json", parts=())
+    escaping = project / ".harness" / "probar" / ".." / "ok.json"
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(escaping)])
+
+    assert code == USAGE
+    assert runner.argument_lists == []
+    assert ".harness/probar/" in capsys.readouterr().err
+
+
+def test_a_symbolic_link_inside_the_folder_exits_2_naming_the_link_without_docker(project, capsys):
+    make_valid_branch(project)
+    target = project / "outside.json"
+    target.write_text(json.dumps(LOCAL_CONTRACT), encoding="utf-8")
+    folder = project / ".harness" / "probar"
+    folder.mkdir(parents=True)
+    link = folder / "link.json"
+    os.symlink(target, link)
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(link)])
+
+    assert code == USAGE
+    assert runner.argument_lists == []
+    assert str(link) in capsys.readouterr().err
+
+
+def test_a_directory_as_local_contract_exits_2_without_docker(project, capsys):
+    make_valid_branch(project)
+    folder = project / ".harness" / "probar" / "sub.json"
+    folder.mkdir(parents=True)
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(folder)])
+
+    assert code == USAGE
+    assert runner.argument_lists == []
+    assert str(folder) in capsys.readouterr().err
+
+
+def test_a_missing_local_contract_exits_2_without_docker(project, capsys):
+    make_valid_branch(project)
+    missing = project / ".harness" / "probar" / "nada.json"
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(missing)])
+
+    assert code == USAGE
+    assert runner.argument_lists == []
+    assert str(missing) in capsys.readouterr().err
+
+
+def test_a_broken_local_contract_exits_2_naming_the_path_without_docker(project, capsys):
+    make_valid_branch(project)
+    path = write_local_contract(project, "{not json")
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(path)])
+
+    assert code == USAGE
+    assert runner.argument_lists == []
+    assert str(path) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "contract, field",
+    [
+        ({"command": "python app.py"}, "port"),
+        ({"command": "python app.py", "port": APP_PORT, "extra": 1}, "extra"),
+        ({"command": "python app.py", "port": APP_PORT, "ready_path": "salud"}, "ready_path"),
+    ],
+)
+def test_an_invalid_local_contract_exits_2_naming_the_failing_field_without_docker(project, capsys, contract, field):
+    make_valid_branch(project)
+    path = write_local_contract(project, json.dumps(contract))
+    runner = ProbeRunner()
+
+    code = run_probar(project, runner, extra=["--contract", str(path)])
+
+    assert code == USAGE
+    assert runner.argument_lists == []
+    assert field in capsys.readouterr().err
