@@ -1368,32 +1368,36 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
     )
     c = number_constants(text, names)
 
-    assert (c["ROW_BOX_HEIGHT"], c["ROUND_HEIGHT"]) == (51, 46)
+    assert (c["ROW_BOX_HEIGHT"], c["ROUND_HEIGHT"]) == (56, 51)
     assert c["ROUND_PADDING"] + c["ROUND_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
     assert c["ROUND_LINE_TITLE"] < c["ROUND_LINE_PHRASE"] < c["ROUND_HEIGHT"]
     assert c["ROUND_MARKS_Y"] - 2 + c["BAR_HEIGHT"] + 4 <= c["ROUND_HEIGHT"]
     assert c["HEADER_NAME_Y"] < c["HEADER_MODEL_Y"] < c["HEADER_CONTEXT_Y"] < c["HEADER_BAR_Y"]
     assert c["HEADER_BAR_Y"] + c["CONTEXT_BAR_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
-    assert c["CODE_ROW_HEIGHT"] == 36
+    assert c["CODE_ROW_HEIGHT"] == 40
     assert c["STEP_PADDING"] + c["STEP_BOX_HEIGHT"] <= c["CODE_ROW_HEIGHT"]
 
 
 PREVIOUS_MEASURES = {
-    "ROW_BOX_HEIGHT": 46, "ROUND_HEIGHT": 42, "CODE_ROW_HEIGHT": 33, "ROW_HEIGHT": 20, "AXIS_HEIGHT": 20,
-    "LABEL_WIDTH": 172, "LOGO_SIZE": 12, "CONTEXT_BAR_WIDTH": 112, "CONTEXT_BAR_HEIGHT": 5,
-}
-COMPACT_MEASURES = {
     "ROW_BOX_HEIGHT": 51, "ROUND_HEIGHT": 46, "CODE_ROW_HEIGHT": 36, "ROW_HEIGHT": 22, "AXIS_HEIGHT": 22,
     "LABEL_WIDTH": 189, "LOGO_SIZE": 13, "CONTEXT_BAR_WIDTH": 123, "CONTEXT_BAR_HEIGHT": 6,
+}
+COMPACT_MEASURES = {
+    "ROW_BOX_HEIGHT": 56, "ROUND_HEIGHT": 51, "CODE_ROW_HEIGHT": 40, "ROW_HEIGHT": 24, "AXIS_HEIGHT": 24,
+    "LABEL_WIDTH": 208, "LOGO_SIZE": 14, "CONTEXT_BAR_WIDTH": 135, "CONTEXT_BAR_HEIGHT": 7,
+    "ROUND_LINE_TITLE": 13, "ROUND_LINE_PHRASE": 24, "ROUND_MARKS_Y": 34, "BAR_HEIGHT": 14,
+    "HEADER_NAME_Y": 14, "HEADER_MODEL_Y": 28, "HEADER_CONTEXT_Y": 40, "HEADER_BAR_Y": 45,
+    "STEP_PADDING": 6, "STEP_BOX_HEIGHT": 29, "STEP_TEXT_Y": 19, "ROUND_CHAR_WIDTH": 8,
 }
 
 
 def test_the_cascade_measures_are_about_ten_percent_bigger_than_before():
-    c = number_constants(read_traces(), tuple(COMPACT_MEASURES) + ("STEP_PADDING", "STEP_BOX_HEIGHT"))
+    c = number_constants(read_traces(), tuple(COMPACT_MEASURES))
 
     for name, expected in COMPACT_MEASURES.items():
         assert c[name] == expected, name
-        assert 1.05 <= c[name] / PREVIOUS_MEASURES[name] <= 1.2, name
+    for name, previous in PREVIOUS_MEASURES.items():
+        assert 1.05 <= c[name] / previous <= 1.2, name
 
 
 def test_the_cascade_has_no_fixed_logical_width_and_draws_the_svg_in_real_pixels():
