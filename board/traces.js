@@ -45,48 +45,51 @@ const MAIN_AGENT_PREFIX = "main:";
 const MODEL_FAMILIES = ["opus", "sonnet", "haiku"];
 const MODEL_FAMILY_GENERIC = "generic";
 
-const CHART_WIDTH = 1000;
-const LABEL_WIDTH = 230;
+const CHART_MIN_WIDTH = 480;
+const LABEL_WIDTH = 172;
 const CHART_PADDING = 16;
-const AXIS_HEIGHT = 26;
-const ROW_HEIGHT = 26;
-const BAR_HEIGHT = 16;
+const AXIS_HEIGHT = 20;
+const ROW_HEIGHT = 20;
+const BAR_HEIGHT = 12;
 const BAR_MIN_WIDTH = 3;
 const BAR_TEXT_GAP = 5;
-const TEXT_EDGE_SPACE = 90;
+const TEXT_EDGE_SPACE = 68;
 const AXIS_TICKS = 4;
 const RECENT_EVENTS = 20;
 const SECOND_MS = 1000;
 const SHORT_DURATION_SECONDS = 10;
 const MINUTE_SECONDS = 60;
 const HOUR_SECONDS = 3600;
-const LOGO_SIZE = 16;
-const LOGO_GAP = 6;
+const LOGO_SIZE = 12;
+const LOGO_GAP = 5;
 const TOOL_MARK_WIDTH = 2;
 const MINI_WIDTH = 100;
 const SINGLE_JOB_COUNT = 1;
 const MINI_HEIGHT = 10;
-const ROW_BOX_HEIGHT = 62;
-const ROUND_PADDING = 4;
-const ROUND_HEIGHT = 56;
-const ROUND_TEXT_X = 8;
-const ROUND_LINE_TITLE = 14;
-const ROUND_LINE_PHRASE = 25;
-const ROUND_MARKS_Y = 38;
-const ROUND_CHAR_WIDTH = 6.5;
+const ROW_BOX_HEIGHT = 46;
+const ROUND_PADDING = 3;
+const ROUND_HEIGHT = 42;
+const ROUND_TEXT_X = 6;
+const ROUND_LINE_TITLE = 11;
+const ROUND_LINE_PHRASE = 20;
+const ROUND_MARKS_Y = 28;
+const ROUND_CHAR_WIDTH = 6;
 const ELLIPSIS = "…";
 const AGENT_CLASS_PREFIX = "agent-";
+const AGENT_ICON_UNITS = 16;
+const AXIS_TICK_LENGTH = 5;
+const AXIS_TEXT_RISE = 8;
 const AGENT_ICON_PATH = "M7 1h2v2h4a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4z M5 7a1.3 1.3 0 1 0 0 2.6A1.3 1.3 0 0 0 5 7z M11 7a1.3 1.3 0 1 0 0 2.6A1.3 1.3 0 0 0 11 7z M5 11h6v1H5z";
 const ROUND_RADIUS = 4;
-const CODE_ROW_HEIGHT = 44;
-const STEP_PADDING = 6;
-const STEP_BOX_HEIGHT = 32;
+const CODE_ROW_HEIGHT = 33;
+const STEP_PADDING = 5;
+const STEP_BOX_HEIGHT = 24;
 const STEP_GROUP_MIN_WIDTH = 40;
 const CAPTION_SEPARATOR_WIDTH = 1;
 const CAPTION_MIN_CUT = 2;
 const STEP_MARK_WIDTH = 3;
-const STEP_TEXT_X = 6;
-const STEP_TEXT_Y = 20;
+const STEP_TEXT_X = 5;
+const STEP_TEXT_Y = 15;
 const STEP_TOLERANCE_MS = 1000;
 const GAP_MIN_MS = 500;
 const STEP_ID_PREFIX = "step-";
@@ -97,12 +100,12 @@ const GROUP_MIN_STEPS = 2;
 const COORDINATOR_ACTOR = "orchestrator";
 const STEP_RESULT_OK = "ok";
 const STEP_RESULT_FAILED = "failed";
-const HEADER_NAME_Y = 16;
-const HEADER_MODEL_Y = 30;
-const HEADER_CONTEXT_Y = 43;
-const HEADER_BAR_Y = 48;
-const CONTEXT_BAR_WIDTH = 150;
-const CONTEXT_BAR_HEIGHT = 6;
+const HEADER_NAME_Y = 12;
+const HEADER_MODEL_Y = 23;
+const HEADER_CONTEXT_Y = 33;
+const HEADER_BAR_Y = 37;
+const CONTEXT_BAR_WIDTH = 112;
+const CONTEXT_BAR_HEIGHT = 5;
 const PERCENT_MAX = 100;
 const AGENT_ROW_ORDER = ["explorer", "planner", "implementer", "reviewer", "test-reviewer"];
 
@@ -331,6 +334,8 @@ const state = {
   jobs: [],
   jobId: null,
   jobSummary: null,
+  chartWidth: 0,
+  resizePending: false,
   agentId: null,
   stepId: null,
   endSeen: false,
@@ -693,7 +698,7 @@ function modelFamily(model) {
 function buildModelLogo(model, x, y) {
   const family = modelFamily(model);
   const logo = svg("g", {
-    "class": "model-logo model-logo-" + family, transform: "translate(" + x + " " + y + ")"
+    "class": "model-logo model-logo-" + family, transform: "translate(" + x + " " + y + ") scale(" + LOGO_SIZE / AGENT_ICON_UNITS + ")"
   });
   logo.appendChild(svg("path", { d: MODEL_LOGO_PATHS[family] }));
   logo.appendChild(svg("title", {})).textContent = typeof model === "string" ? model : TEXT_MODEL_UNKNOWN;
@@ -739,7 +744,7 @@ function buildBar(item, y, scale, calls) {
       group.appendChild(mark);
     }
   });
-  const nearEdge = x + width > CHART_WIDTH - CHART_PADDING - TEXT_EDGE_SPACE;
+  const nearEdge = x + width > scale.width - CHART_PADDING - TEXT_EDGE_SPACE;
   const caption = svg("text", {
     "class": "bar-caption", x: nearEdge ? x - BAR_TEXT_GAP : x + width + BAR_TEXT_GAP, y: y + BAR_HEIGHT - 4,
     "text-anchor": nearEdge ? "end" : "start"
@@ -753,13 +758,13 @@ function buildBar(item, y, scale, calls) {
 }
 
 /** Computes the time scale from the spans of lanes, steps and the run: earliest start and pixels per millisecond. */
-function buildScale(spans) {
+function buildScale(spans, width) {
   const now = Date.now();
   const bounds = spans.length > 0 ? spans : [{ start: now, end: now }];
   const start = Math.min(...bounds.map((span) => span.start));
   const end = Math.max(...bounds.map((span) => span.end));
-  const chart = CHART_WIDTH - LABEL_WIDTH - CHART_PADDING - TEXT_EDGE_SPACE;
-  return { start, end, perMs: chart / Math.max(end - start, SECOND_MS) };
+  const chart = width - LABEL_WIDTH - CHART_PADDING - TEXT_EDGE_SPACE;
+  return { start, end, width, perMs: chart / Math.max(end - start, SECOND_MS) };
 }
 
 /** Draws the time axis with a few elapsed-time ticks and a vertical time line through the whole grid. */
@@ -768,9 +773,9 @@ function buildAxis(scale, gridHeight) {
   for (let index = 0; index <= AXIS_TICKS; index += 1) {
     const elapsed = ((scale.end - scale.start) / AXIS_TICKS) * index;
     const x = LABEL_WIDTH + elapsed * scale.perMs;
-    axis.appendChild(svg("line", { x1: x, x2: x, y1: AXIS_HEIGHT - 6, y2: AXIS_HEIGHT }));
+    axis.appendChild(svg("line", { x1: x, x2: x, y1: AXIS_HEIGHT - AXIS_TICK_LENGTH, y2: AXIS_HEIGHT }));
     axis.appendChild(svg("line", { "class": "axis-grid", x1: x, x2: x, y1: AXIS_HEIGHT, y2: AXIS_HEIGHT + gridHeight }));
-    const tick = svg("text", { x, y: AXIS_HEIGHT - 10, "text-anchor": "middle" });
+    const tick = svg("text", { x, y: AXIS_HEIGHT - AXIS_TICK_LENGTH - AXIS_TEXT_RISE, "text-anchor": "middle" });
     tick.textContent = fill(TEXT_AXIS_TICK, { time: formatDuration(elapsed / SECOND_MS) });
     axis.appendChild(tick);
   }
@@ -924,7 +929,7 @@ function agentIntervals(entry) {
 /** Returns the horizontal position and width of an interval: it starts where it really started and is as wide as it really lasted, clipped to the right edge. */
 function boxRect(start, end, scale) {
   const x = LABEL_WIDTH + (start - scale.start) * scale.perMs;
-  const room = Math.max(CHART_WIDTH - CHART_PADDING - x, 0);
+  const room = Math.max(scale.width - CHART_PADDING - x, 0);
   return { x, width: Math.min(Math.max((end - start) * scale.perMs, 0), room) };
 }
 
@@ -1091,7 +1096,7 @@ function buildCodeRow(entry, y, scale, span) {
     });
   }
   boxes.forEach((item) => row.appendChild(buildStepBox(item, y, scale)));
-  row.appendChild(svg("line", { "class": "row-separator", x1: 0, x2: CHART_WIDTH, y1: y + CODE_ROW_HEIGHT, y2: y + CODE_ROW_HEIGHT }));
+  row.appendChild(svg("line", { "class": "row-separator", x1: 0, x2: scale.width, y1: y + CODE_ROW_HEIGHT, y2: y + CODE_ROW_HEIGHT }));
   return row;
 }
 
@@ -1119,7 +1124,7 @@ function fitText(text, maxWidth) {
 
 /** Draws the robot icon of an agent type, in the color of that agent, at the given position. */
 function buildAgentIcon(type, x, y) {
-  const icon = svg("g", { "class": "agent-icon " + agentColorClass(type), transform: "translate(" + x + " " + y + ")" });
+  const icon = svg("g", { "class": "agent-icon " + agentColorClass(type), transform: "translate(" + x + " " + y + ") scale(" + LOGO_SIZE / AGENT_ICON_UNITS + ")" });
   icon.appendChild(svg("path", { d: AGENT_ICON_PATH, "fill-rule": "evenodd" }));
   return icon;
 }
@@ -1197,7 +1202,7 @@ function buildAgentRow(entry, type, items, y, scale) {
   items.forEach((item) => {
     roundsOf(entry, item.lane).forEach((round) => row.appendChild(buildRoundBox(round, item.lane, y, scale, entry)));
   });
-  row.appendChild(svg("line", { "class": "row-separator", x1: 0, x2: CHART_WIDTH, y1: y + ROW_BOX_HEIGHT, y2: y + ROW_BOX_HEIGHT }));
+  row.appendChild(svg("line", { "class": "row-separator", x1: 0, x2: scale.width, y1: y + ROW_BOX_HEIGHT, y2: y + ROW_BOX_HEIGHT }));
   return row;
 }
 
@@ -1216,6 +1221,34 @@ function buildCascadeHeader(summary, blocks) {
   return header;
 }
 
+/** Returns the usable chart width for a measured content width, never below the minimum (hidden or tiny containers measure 0). */
+function chartWidthOf(contentWidth) {
+  return Math.max(contentWidth, CHART_MIN_WIDTH);
+}
+
+/** Measures the width available to the cascade: the client width of its container minus its horizontal padding. */
+function measureChartWidth() {
+  const container = tracesElements.chart;
+  const style = window.getComputedStyle(container);
+  const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  return chartWidthOf(container.clientWidth - padding);
+}
+
+/** Redraws the selected run on the next frame when a window resize changed the available cascade width. */
+function onResize() {
+  if (state.resizePending) {
+    return;
+  }
+  state.resizePending = true;
+  requestAnimationFrame(() => {
+    state.resizePending = false;
+    if (state.jobId === null || measureChartWidth() === state.chartWidth) {
+      return;
+    }
+    paintSelection();
+  });
+}
+
 /** Draws the cascade of a run: the heading and a calendar grid with one fixed row per agent, then the other lanes. */
 function renderCascade(entry) {
   tracesElements.chart.replaceChildren();
@@ -1228,10 +1261,15 @@ function renderCascade(entry) {
   const extras = extraLanes(placed);
   const run = runSpan(state.jobSummary);
   const stepSpans = stepBoxes(entry).map((item) => ({ start: item.start, end: item.end }));
-  const scale = buildScale(placed.filter((item) => item.lane.lane_kind !== LANE_CODE).map((item) => item.span).concat(stepSpans, run === null ? [] : [run]));
+  state.chartWidth = measureChartWidth();
+  const scale = buildScale(placed.filter((item) => item.lane.lane_kind !== LANE_CODE).map((item) => item.span).concat(stepSpans, run === null ? [] : [run]), state.chartWidth);
   const codeSpan = run === null ? null : { start: Math.min(run.start, scale.start), end: run.end };
   const gridHeight = CODE_ROW_HEIGHT + AGENT_ROW_ORDER.length * ROW_BOX_HEIGHT + extras.length * ROW_HEIGHT;
-  const chart = svg("svg", { "class": "cascade", viewBox: "0 0 " + CHART_WIDTH + " " + (AXIS_HEIGHT + gridHeight), role: "group" });
+  const chartHeight = AXIS_HEIGHT + gridHeight;
+  const chart = svg("svg", {
+    "class": "cascade", width: state.chartWidth, height: chartHeight,
+    viewBox: "0 0 " + state.chartWidth + " " + chartHeight, role: "group"
+  });
   chart.appendChild(buildAxis(scale, gridHeight));
   let y = AXIS_HEIGHT;
   chart.appendChild(buildCodeRow(entry, y, scale, codeSpan));
@@ -1497,7 +1535,7 @@ function buildMiniTimeline(timeline) {
   if (placed.length === 0) {
     return chart;
   }
-  const scale = buildScale(placed.map((item) => item.span));
+  const scale = buildScale(placed.map((item) => item.span), CHART_MIN_WIDTH);
   const perMs = MINI_WIDTH / Math.max(scale.end - scale.start, SECOND_MS);
   placed.forEach((item) => {
     chart.appendChild(svg("rect", {
@@ -1791,6 +1829,7 @@ function init() {
   tracesElements.chart.appendChild(el("p", "empty", TEXT_PICK_JOB));
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("hashchange", () => applyHash());
+  window.addEventListener("resize", onResize);
   startPolling();
 }
 

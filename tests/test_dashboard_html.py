@@ -327,3 +327,44 @@ def test_the_grouped_step_box_and_the_group_detail_have_their_own_styles():
     assert ".step-group" in text
     assert re.search(r"\.step-group \.step-frame\s*\{[^}]*stroke-dasharray", text) is not None
     assert ".group-step-list" in text
+
+
+CASCADE_RULE_SELECTORS = (".cascade", ".round-box", ".step-", ".agent-name", ".row-model", ".round-title", ".round-clock")
+MIN_CASCADE_FONT_PX = 10
+MIN_MAIN_TEXT_FONT_PX = 11
+MINI_TIMELINE_RULE = ".mini-timeline { display: block; width: 100%; height: 14px; margin-top: 6px; }"
+
+
+def css_rules(text: str) -> list[tuple[str, str]]:
+    """Return the (selector, body) pairs of the single-line CSS rules of the page."""
+    return re.findall(r"^\s*([^{}\n]+?)\s*\{([^{}]*)\}", text, re.MULTILINE)
+
+
+def test_the_cascade_rule_does_not_scale_the_drawing_with_the_window():
+    rules = dict(css_rules(read_dashboard()))
+
+    assert "width: 100%" not in rules[".cascade"]
+    assert "height: auto" not in rules[".cascade"]
+
+
+def test_no_cascade_font_is_smaller_than_ten_pixels_and_the_main_text_is_at_least_eleven():
+    sizes = {}
+    for selector, body in css_rules(read_dashboard()):
+        match = re.search(r"font-size:\s*(\d+)px", body)
+        if match and any(part in selector for part in CASCADE_RULE_SELECTORS):
+            sizes[selector] = int(match.group(1))
+
+    assert sizes
+    assert all(size >= MIN_CASCADE_FONT_PX for size in sizes.values()), sizes
+    assert sizes[".cascade text"] >= MIN_MAIN_TEXT_FONT_PX
+    assert sizes[".round-box .round-title"] >= MIN_MAIN_TEXT_FONT_PX
+
+
+def test_the_mini_timeline_rule_does_not_change():
+    assert MINI_TIMELINE_RULE in read_dashboard()
+
+
+def test_the_cascade_container_scrolls_horizontally_when_the_minimum_width_does_not_fit():
+    rules = dict(css_rules(read_dashboard()))
+
+    assert "overflow-x: auto" in rules["#run-cascade"]
