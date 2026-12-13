@@ -449,6 +449,16 @@ def test_step_detail_is_trimmed(root):
     assert len(only_event(root, "step")["detail"]["detail"]) <= run_trace.STEP_DETAIL_LIMIT + 50
 
 
+def test_step_detail_keeps_a_single_trim_marker(root):
+    trace = stepper(root, FakeClocks())
+
+    with trace.step("size") as step:
+        step.fail("x" * 5000)
+
+    stored = only_event(root, "step")["detail"]["detail"]
+    assert stored == "x" * run_trace.STEP_DETAIL_LIMIT + "…[recortado 4700]"
+
+
 def test_step_without_harness_folder_runs_the_block(tmp_path):
     trace = run_trace.RunTrace(str(tmp_path), JOB)
     ran = []

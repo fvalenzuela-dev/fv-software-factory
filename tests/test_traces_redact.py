@@ -4,7 +4,10 @@ The module must never let a secret, a file body or an oversized text reach the t
 database (rule ``S-01``), and it must never raise, whatever shape the hook payload has.
 """
 
+import json
 import time
+
+import pytest
 
 import traces_redact
 
@@ -26,6 +29,24 @@ PRIVATE_KEY_BLOCK = (
 )
 TRUNCATED_KEY_BLOCK = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nzzzz"
 CONNECTION_STRING = "postgresql://appuser:s3cretpw@db.example.com/shop"
+JWT_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlRmFrZQ"
+SLACK_TOKENS = ["xoxb-1234567890-abcdefghij", "xoxp-1234567890-abcdefghij", "xoxa-1234567890-abcdefghij"]
+STRIPE_KEYS = ["sk_live_" + "aB3dE5gH7jK9mN1pQ3sT5vXy"[:24], "rk_live_" + "aB3dE5gH7jK9mN1pQ3sT5vXy"[:24]]
+GOOGLE_KEY = "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"[:35]
+NPM_TOKEN = "npm_" + "aB3dE5gH7jK9mN1pQ3sT5vXyZ0aB3dE5gH7j"[:36]
+GITLAB_TOKEN = "glpat-" + "aB3dE5gH7jK9mN1pQ3sT"
+BASIC_COMMAND = "curl -H 'Authorization: Basic dXNlcjpwYXNz' https://api.example.com"
+BENIGN_TEXTS = [
+    "npm_modules",
+    "npm install",
+    "eyJ",
+    "eyJabc.def",
+    "skip_live_tests",
+    "Authorization required",
+    "Basic usage",
+]
+HOSTILE_JWT = "eyJ" + "a." * 50_000
+HOSTILE_BASIC = "Authorization: Basic " * 5_000
 BEARER_COMMAND = "curl -H 'Authorization: Bearer abc123def456' https://api.example.com/v1"
 
 
@@ -641,3 +662,55 @@ def test_redact_detail_keeps_a_leaf_at_exactly_the_maximum_depth():
     for _ in range(traces_redact.MAX_DEPTH):
         result = result["k"]
     assert result == "end"
+
+
+def test_redact_text_masks_a_jwt_and_keeps_the_surrounding_text():
+    text = "token is " + JWT_TOKEN + " in the log"
+
+    result = traces_redact.redact_text(text, INPUT_LIMIT)
+
+    assert result == "token is " + REDACTED + " in the log"
+
+
+@pytest.mark.parametrize(
+    "secret",
+    SLACK_TOKENS + STRIPE_KEYS + [GOOGLE_KEY, NPM_TOKEN, GITLAB_TOKEN],
+)
+def test_redact_text_masks_each_new_token_format(secret):
+    result = traces_redact.redact_text("value " + secret + " end", INPUT_LIMIT)
+
+    assert secret not in result
+    assert result == "value " + REDACTED + " end"
+
+
+def test_redact_text_masks_basic_credential_and_keeps_prefix():
+    result = traces_redact.redact_text(BASIC_COMMAND, INPUT_LIMIT)
+
+    assert "dXNlcjpwYXNz" not in result
+    assert result == "curl -H 'Authorization: Basic " + REDACTED + "' https://api.example.com"
+
+
+def test_redact_text_masks_basic_credential_in_lowercase():
+    result = traces_redact.redact_text("authorization: basic dXNlcjpwYXNz", INPUT_LIMIT)
+
+    assert "dXNlcjpwYXNz" not in result
+
+
+@pytest.mark.parametrize("text", BENIGN_TEXTS)
+def test_redact_text_leaves_benign_text_unchanged(text):
+    assert traces_redact.redact_text(text, INPUT_LIMIT) == text
+
+
+@pytest.mark.parametrize("hostile", [HOSTILE_JWT, HOSTILE_BASIC])
+def test_redact_text_stays_within_budget_on_hostile_new_patterns(hostile):
+    started = time.perf_counter()
+
+    traces_redact.redact_text(hostile, INPUT_LIMIT)
+
+    assert time.perf_counter() - started < PERFORMANCE_BUDGET_SECONDS
+
+
+def test_redact_tool_input_masks_a_slack_token_in_a_bash_command():
+    result = traces_redact.redact_tool_input("Bash", {"command": "echo " + SLACK_TOKENS[0]})
+
+    assert SLACK_TOKENS[0] not in json.dumps(result)
