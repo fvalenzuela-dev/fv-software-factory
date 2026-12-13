@@ -103,7 +103,7 @@ $env:FABRICA_GH_TOKEN = Get-Secret -Name fabrica-gh-token -AsPlainText
    - Si el host se cae y el contenedor queda vivo: `python3 sandbox/launch.py rescatar <run_id>` (trae la rama y `traces.db`; no necesita token).
    - Corrida ya rescatada o tablero del proyecto: `/fabrica:tablero <run_id>` o `/fabrica:tablero`.
 
-5. Para actualizar: `/plugin update fabrica@fabrica-marketplace` y luego `/reload-plugins`. Si cambió `sandbox/Dockerfile`, reconstruya la imagen (paso 2). Al abrir Claude Code la fábrica avisa si hay versión nueva; nunca actualiza por sí sola.
+5. Para actualizar: `/plugin marketplace update fabrica-marketplace`, `/plugin update fabrica@fabrica-marketplace` y luego `/reload-plugins`. Si cambió `sandbox/Dockerfile`, reconstruya la imagen (paso 2). Al abrir Claude Code la fábrica avisa si hay versión nueva; nunca actualiza por sí sola. No active la actualización automática de Claude Code para este marketplace: con un repo privado necesitaría un token de GitHub en el entorno.
 
 ## Cómo funciona una corrida
 
