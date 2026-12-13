@@ -15,10 +15,12 @@ it returns a ``CycleOutcome`` and ``run_flow`` decides what follows. Whatever fa
 """
 
 import dataclasses
+import math
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import agent_runner
+import base_suite
 import board
 import board_client
 import briefs
@@ -29,7 +31,7 @@ import launcher as launcher_module
 import review_round
 
 IMPLEMENTER_AGENT = "implementer"
-STEP_SUITE_BASE = "suite_base"
+STEP_SUITE_BASE = base_suite.STEP_SUITE_BASE
 STEP_SUITE_HEAD = "suite_head"
 STEP_RED_GREEN = "red_green"
 RESULT_NOT_ACCEPTED = "not_accepted"
@@ -79,11 +81,17 @@ class CycleTools:
         round: Tools of the review round (board, trace, log, launcher, git and root).
         measure_suite: ``evidence.measure_suite`` or a double.
         red_green_evidence: ``evidence.red_green_evidence`` or a double.
+        base_suite: Measure of the base already started in the background, or ``None`` (the cycle measures it).
+        wait_limit: Seconds left of the total time of the run, or ``None`` for no limit.
+        stop_requested: Tells whether someone asked from outside to stop the run, or ``None``.
     """
 
     round: review_round.RoundTools
     measure_suite: Callable[..., evidence.SuiteReport] = evidence.measure_suite
     red_green_evidence: Callable[..., evidence.RedGreenReport] = evidence.red_green_evidence
+    base_suite: Optional[base_suite.BackgroundSuite] = None
+    wait_limit: Optional[Callable[[], float]] = None
+    stop_requested: Optional[Callable[[], bool]] = None
 
 
 @dataclass(frozen=True)
@@ -418,11 +426,35 @@ def _base_failures(report: evidence.SuiteReport) -> Tuple[str, ...]:
     return report.failures
 
 
+def _never_stop() -> bool:
+    """Stand-in for ``CycleTools.stop_requested`` when nobody can ask to stop."""
+    return False
+
+
+def _base_report(setup: CycleSetup, tools: CycleTools, state: _State) -> evidence.SuiteReport:
+    """Return the suite report of the base: awaited if it runs in the background, measured otherwise.
+
+    Raises:
+        _Finish: If the wait is cut by the total time or from outside; the measure is cancelled first.
+        git_client.GitError: If the measure of the base fails in git.
+    """
+    running = tools.base_suite
+    round_tools, review = tools.round, setup.review
+    if running is None:
+        with round_tools.trace.step(STEP_SUITE_BASE, review.stage):
+            return tools.measure_suite(round_tools.root, review.base_sha, None, setup.measure_timeout_s)
+    limit_s = math.inf if tools.wait_limit is None else tools.wait_limit()
+    result = running.wait(limit_s, tools.stop_requested or _never_stop)
+    if isinstance(result, str):
+        running.cancel()
+        raise _Finish(_outcome(state, board.RESULT_STOPPED, result))
+    return result
+
+
 def _run(setup: CycleSetup, tools: CycleTools, state: _State) -> CycleOutcome:
     """Run the passes of the cycle; every end of it is a ``_Finish``."""
     review, round_tools = setup.review, tools.round
-    with round_tools.trace.step(STEP_SUITE_BASE, review.stage):
-        report = tools.measure_suite(round_tools.root, review.base_sha, None, setup.measure_timeout_s)
+    report = _base_report(setup, tools, state)
     state.base_suite = report
     state.previous_failures = _base_failures(report)
     review = dataclasses.replace(
