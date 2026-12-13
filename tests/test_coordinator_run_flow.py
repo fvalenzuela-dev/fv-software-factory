@@ -47,6 +47,12 @@ CRITICAL_PLAN = planning.Plan(
 APPROVED_CYCLE = review_cycle.CycleOutcome(board.RESULT_APPROVED, None, (), 1, 0, HEAD_SHA, None)
 
 
+@pytest.fixture(autouse=True)
+def quiet_base_suite(monkeypatch):
+    """Keep the complete path from starting a real measure thread; ``background`` replaces it when a test looks at it."""
+    monkeypatch.setattr(base_suite, "BackgroundSuite", lambda *args: FakeBackgroundSuite())
+
+
 def make_request(path="completo"):
     data = json.loads(REQUEST_FIXTURE.read_text(encoding="utf-8"))
     data["path"] = path

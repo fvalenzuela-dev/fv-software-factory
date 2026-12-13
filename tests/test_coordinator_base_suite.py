@@ -167,8 +167,14 @@ def test_wait_raises_the_error_of_the_thread():
 
 def test_cancel_sends_term_and_then_kill_to_the_registered_group(monkeypatch):
     signals = []
-    monkeypatch.setattr(process_runner, "signal_group", lambda pgid, sig: signals.append((pgid, sig)))
     runner = RecordingRunner()
+
+    def record(pgid, sig):
+        signals.append((pgid, sig))
+        if sig == signal.SIGKILL:
+            runner.release.set()
+
+    monkeypatch.setattr(process_runner, "signal_group", record)
 
     def measure(root, sha, base, timeout_s, runner):
         return_value = runner(["pytest"], cwd=root, timeout_s=timeout_s)
@@ -178,7 +184,6 @@ def test_cancel_sends_term_and_then_kill_to_the_registered_group(monkeypatch):
     suite.start()
     assert runner.started.wait(JOIN_S)
 
-    threading.Timer(0.2, runner.release.set).start()
     suite.cancel()
 
     assert signals == [(FAKE_PID, signal.SIGTERM), (FAKE_PID, signal.SIGKILL)]
