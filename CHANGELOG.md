@@ -4,6 +4,10 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+### Cambiado
+
+- El prompt del `reviewer` se acota (de 141 a unas 95 líneas): quita los controles de historia y de orden rojo/verde que ya hacen las compuertas del coordinador y aclara que `REVISIÓN MANUAL` termina la corrida como no aceptada (`manual_review`); suma pruebas de longitud y de frases en `tests/test_plugin_docs.py`.
+
 ## [0.35.1] - 2026-12-13
 
 ## [0.35.0] - 2026-12-13
