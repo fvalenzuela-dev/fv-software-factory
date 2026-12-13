@@ -1167,3 +1167,37 @@ def test_previous_failures_are_trimmed_to_their_limit():
 
     assert len(text) < briefs.PREVIOUS_FAILURES_LIMIT * 2 + 3_000
     assert "test_00000" in text
+
+
+# ---------------------------------------------------------------- modified existing tests
+
+MODIFIED_TESTS = ("tests/test_a.py", "tests/test_b.py")
+
+
+def modified_tests_briefs(modified):
+    return {
+        "reviewer": reviewer_text(modified_tests=modified),
+        "test_reviewer": qa_reviewer_text(modified_tests=modified),
+    }
+
+
+@pytest.mark.parametrize("agent", ["reviewer", "test_reviewer"])
+def test_a_brief_with_modified_tests_has_the_block_with_every_path_and_the_instruction(agent):
+    text = modified_tests_briefs(MODIFIED_TESTS)[agent]
+
+    assert text.count(briefs.LABEL_MODIFIED_TESTS + ":\n") == 1
+    lines = text.split("\n")
+    label = lines.index(briefs.LABEL_MODIFIED_TESTS + ":")
+    assert lines[label + 2:label + 4] == ["- tests/test_a.py", "- tests/test_b.py"]
+    assert fact(text, briefs.FACT_MODIFIED_TESTS) == briefs.MODIFIED_TESTS_INSTRUCTION
+    assert "[bloqueante]" in briefs.MODIFIED_TESTS_INSTRUCTION
+
+
+@pytest.mark.parametrize("agent", ["reviewer", "test_reviewer"])
+def test_a_brief_without_modified_tests_is_the_same_as_before(agent):
+    without = modified_tests_briefs(())[agent]
+    default = {"reviewer": reviewer_text(), "test_reviewer": qa_reviewer_text()}[agent]
+
+    assert without == default
+    assert briefs.LABEL_MODIFIED_TESTS not in without
+    assert briefs.FACT_MODIFIED_TESTS not in without

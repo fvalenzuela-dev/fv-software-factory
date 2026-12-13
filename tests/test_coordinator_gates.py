@@ -390,6 +390,95 @@ def test_paths_plan_entry_with_leading_dot_slash_matches():
     assert result.outcome == gates.OUTCOME_PASS
 
 
+def protected(changes, allowed=(), plan_files=None):
+    return gates.check_paths(changes, plan_files, allowed)
+
+
+def test_protected_paths_are_the_ci_and_the_test_configuration():
+    assert gates.PROTECTED_PATHS == (".github/workflows/", "pytest.ini", ".coveragerc", "tox.ini")
+
+
+def test_a_modified_workflow_without_authorization_is_returned_with_its_path():
+    result = protected([change(".github/workflows/ci.yml")])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == (gates.PATHS_PROTECTED_MESSAGE.format(path=".github/workflows/ci.yml"),)
+    assert "Deshaz" in result.reasons[0]
+
+
+def test_a_created_and_a_deleted_protected_file_give_one_reason_each():
+    result = protected([change("tox.ini"), change(".coveragerc", mode="000000", deleted=True)])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert result.reasons == (
+        gates.PATHS_PROTECTED_MESSAGE.format(path="tox.ini"),
+        gates.PATHS_PROTECTED_MESSAGE.format(path=".coveragerc"),
+    )
+
+
+def test_an_exact_authorization_lets_a_protected_file_pass():
+    result = protected([change("pytest.ini")], allowed=("pytest.ini",))
+
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+
+
+@pytest.mark.parametrize("allowed", [".github/workflows", ".github/workflows/", "./.github/", ".github"])
+def test_a_folder_prefix_authorizes_what_is_inside_it(allowed):
+    result = protected([change(".github/workflows/ci.yml")], allowed=(allowed,))
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_an_authorization_for_another_protected_file_does_not_cover_this_one():
+    result = protected([change("tox.ini")], allowed=("pytest.ini",))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+@pytest.mark.parametrize("path", [".github/workflows-old/x.yml", "docs/pytest.ini", "sub/tox.ini", "tox.ini.bak"])
+def test_a_path_that_only_looks_like_a_protected_one_is_not_protected(path):
+    result = protected([change(path)])
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_a_prefix_authorization_matches_whole_components_only():
+    result = protected([change(".github/workflows/ci.yml")], allowed=(".github/work",))
+
+    assert result.outcome == gates.OUTCOME_RETURN
+
+
+def test_a_protected_path_and_a_secret_fail_and_keep_both_reasons():
+    result = protected([change("tox.ini"), change("deploy/key.pem")])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert gates.PATHS_PROTECTED_MESSAGE.format(path="tox.ini") in result.reasons
+    assert gates.PATHS_SECRET_MESSAGE.format(path="deploy/key.pem") in result.reasons
+
+
+def test_a_forbidden_protected_path_is_not_repeated_as_protected():
+    result = protected([change(".github/workflows/x.yml", mode="120000")])
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert result.reasons == (gates.PATHS_LINK_MESSAGE.format(path=".github/workflows/x.yml"),)
+
+
+def test_without_an_allowed_list_the_protected_rule_does_not_apply():
+    result = gates.check_paths([change("pytest.ini")], None, None)
+
+    assert result.outcome == gates.OUTCOME_PASS
+    assert gates.check_paths([change("pytest.ini")], None).outcome == gates.OUTCOME_PASS
+
+
+def test_a_protected_path_gets_the_return_even_with_plan_friction():
+    result = protected([change("tox.ini"), change("src/otro.py")], plan_files=["src/a.py"])
+
+    assert result.outcome == gates.OUTCOME_RETURN
+    assert gates.PATHS_PROTECTED_MESSAGE.format(path="tox.ini") in result.reasons
+    assert gates.PATHS_OUTSIDE_PLAN_MESSAGE.format(path="src/otro.py") in result.reasons
+
+
 def test_paths_direct_mode_does_not_check_the_plan():
     result = paths([change("anything/at/all.py")], plan_files=None)
 

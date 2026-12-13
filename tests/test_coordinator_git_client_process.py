@@ -579,3 +579,52 @@ def test_fetch_bundle_fails_on_a_truncated_bundle_and_creates_no_branch(repo, tm
 
     assert error.value.rejected is False
     assert git(repo, "branch", "--list", BRANCH) == ""
+
+
+# ---------------------------------------------------------------- modified_existing_tests
+
+
+def test_modified_existing_tests_lists_modified_and_deleted_tests_only(repo):
+    commit(repo, "chore: tests", {"tests/test_a.py": "a\n", "tests/test_b.py": "b\n", "app.py": "x\n"})
+    base = git(repo, "rev-parse", "HEAD")
+    (repo / "tests" / "test_a.py").write_text("changed\n", encoding="utf-8")
+    (repo / "tests" / "test_b.py").unlink()
+    (repo / "tests" / "test_c.py").write_text("new\n", encoding="utf-8")
+    (repo / "app.py").write_text("changed\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "feat: cambios")
+
+    result = git_client.modified_existing_tests(str(repo), base)
+
+    assert sorted(result) == ["tests/test_a.py", "tests/test_b.py"]
+
+
+def test_a_renamed_test_shows_the_old_path_and_not_the_new_one(repo):
+    commit(repo, "chore: tests", {"tests/test_a.py": "line one\nline two\nline three\n"})
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "mv", "tests/test_a.py", "tests/test_z.py")
+    git(repo, "commit", "-q", "-m", "refactor: renombre")
+
+    result = git_client.modified_existing_tests(str(repo), base)
+
+    assert result == ["tests/test_a.py"]
+
+
+def test_modified_existing_tests_is_empty_without_test_changes(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "feat: algo", {"src/a.py": "a = 2\n", "tests/test_new.py": "n\n"})
+
+    assert git_client.modified_existing_tests(str(repo), base) == []
+
+
+def test_modified_existing_tests_keeps_paths_with_spaces_and_non_ascii(repo):
+    commit(repo, "chore: tests", {"tests/test ñ.py": "a\n"})
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "fix: cambio", {"tests/test ñ.py": "b\n"})
+
+    assert git_client.modified_existing_tests(str(repo), base) == ["tests/test ñ.py"]
+
+
+def test_modified_existing_tests_rejects_an_invalid_base(repo):
+    with pytest.raises(git_client.GitError):
+        git_client.modified_existing_tests(str(repo), "zzzz")

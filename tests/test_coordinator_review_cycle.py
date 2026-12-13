@@ -1528,3 +1528,65 @@ def test_cycle_tools_type_hints_resolve_the_base_suite_field():
     hints = typing.get_type_hints(review_cycle.CycleTools)
 
     assert hints["base_suite"] == typing.Optional[base_suite.BackgroundSuite]
+
+
+# ---------------------------------------------------------------- protected paths
+
+PROTECTED_CHANGE = git_client.ChangedPath(".github/workflows/ci.yml", "100644", False)
+
+
+def touch_protected(cycle):
+    cycle.git.changes = [CHANGE, PROTECTED_CHANGE]
+
+
+def undo_protected(cycle):
+    cycle.git.changes = [CHANGE]
+    cycle.git.commit_list = good_commits(COMPLETE_SCOPE, 2)
+
+
+def test_a_protected_path_returns_the_work_to_the_implementer_with_the_reason(tmp_path):
+    cycle = Cycle(
+        tmp_path, ["Informe 1", "Informe 2", APPROVED, APPROVED], hooks=[touch_protected, undo_protected, None],
+    )
+    cycle.board.combine_result = dict(APPROVE)
+
+    outcome = cycle.run()
+
+    assert outcome.result == board.RESULT_APPROVED
+    assert outcome.returns == 1
+    assert cycle.agents() == [IMPLEMENTER, IMPLEMENTER, REVIEWER_AGENT]
+    assert gates.PATHS_PROTECTED_MESSAGE.format(path=".github/workflows/ci.yml") in cycle.prompt(1)
+    assert cycle.resumes()[1] is not None
+
+
+def test_a_protected_path_authorized_by_the_request_does_not_return(tmp_path):
+    cycle = Cycle(tmp_path, ["Informe", APPROVED], hooks=[touch_protected])
+    cycle.setup = dataclasses.replace(
+        cycle.setup,
+        review=dataclasses.replace(
+            cycle.setup.review,
+            request=dataclasses.replace(cycle.setup.review.request, allow_protected_paths=(".github/workflows/",)),
+        ),
+    )
+    cycle.board.combine_result = dict(APPROVE)
+
+    outcome = cycle.run()
+
+    assert outcome.result == board.RESULT_APPROVED
+    assert outcome.returns == 0
+    assert cycle.agents() == [IMPLEMENTER, REVIEWER_AGENT]
+
+
+def test_three_protected_path_returns_end_the_run_as_three_rejections(tmp_path):
+    cycle = Cycle(
+        tmp_path, ["Informe 1", "Informe 2", "Informe 3", APPROVED, APPROVED],
+        hooks=[touch_protected, touch_protected, touch_protected],
+    )
+    cycle.git.commit_list = good_commits(COMPLETE_SCOPE, 3)
+
+    outcome = cycle.run()
+
+    assert outcome.result == review_cycle.RESULT_NOT_ACCEPTED
+    assert outcome.reason == board.REASON_THREE_REJECTIONS
+    assert outcome.returns == 3
+    assert cycle.agents() == [IMPLEMENTER, IMPLEMENTER, IMPLEMENTER]

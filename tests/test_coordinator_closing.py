@@ -1480,3 +1480,49 @@ def test_the_pull_request_step_detail_is_the_reason_of_gh_and_not_an_earlier_pro
     [step] = [item for item in run.trace.steps if item["name"] == "pull_request"]
     assert step["result"] == "failed"
     assert "boom" in step["detail"]
+
+
+# ---------------------------------------------------------------- protected paths and modified tests
+
+
+def test_publish_checks_does_not_fail_for_a_protected_path():
+    git = make_git()
+    git.changes = [change("tox.ini"), change(".github/workflows/ci.yml")]
+
+    result = checks(git)
+
+    assert result.outcome == gates.OUTCOME_PASS
+    assert result.reasons == ()
+
+
+def test_close_run_passes_the_modified_existing_tests_to_the_summary(scene):
+    run = scene()
+    run.git.modified_tests = ["tests/test_a.py"]
+
+    result = run.close()
+
+    text = (Path(run.root) / TRACKED).read_text(encoding="utf-8")
+    assert "## " + summary.HEADING_MODIFIED_TESTS in text
+    assert "`tests/test_a.py`" in text
+    assert ("modified_existing_tests", (run.root, BASE_SHA)) in run.git.calls
+    assert result.problems == ()
+
+
+def test_close_run_without_modified_tests_has_no_section(scene):
+    run = scene()
+
+    run.close()
+
+    text = (Path(run.root) / TRACKED).read_text(encoding="utf-8")
+    assert summary.HEADING_MODIFIED_TESTS not in text
+
+
+def test_a_git_error_reading_the_modified_tests_is_a_problem_and_the_close_goes_on(scene):
+    run = scene()
+    run.git.errors["modified_existing_tests"] = git_client.GitError("git roto")
+
+    result = run.close()
+
+    assert any("git roto" in problem for problem in result.problems)
+    assert result.board_closed is True
+    assert (Path(run.root) / TRACKED).exists()
