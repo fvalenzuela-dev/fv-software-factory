@@ -439,6 +439,7 @@ def test_the_status_capsule_links_the_pull_request_only_through_safe_pull_reques
     assert "pr_url" in body and "safePullRequestUrl(" in body
     assert "noopener noreferrer" in body
     assert "href" in body
+    assert re.search(r'link\.target\s*=\s*"_blank"', body) is not None
 
 
 def test_end_seen_is_set_when_the_selected_job_is_not_running_and_the_indicators_are_painted_on_poll_and_select():
