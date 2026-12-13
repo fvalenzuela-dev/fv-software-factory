@@ -1413,6 +1413,12 @@ def parse_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
     """Parse the command line of ``probar`` (arguments after the ``probar`` word)."""
     parser = argparse.ArgumentParser(prog="launch.py " + PROBE_COMMAND, description=PROBE_DESCRIPTION)
     parser.add_argument("target", help="run id (its folder under .harness/corridas) or a branch of the host repo")
+    parser.add_argument(
+        "--contract",
+        type=Path,
+        default=None,
+        help="contract file inside <repo>/.harness/probar/ used instead of .fabrica/probar.json of the branch",
+    )
     add_repo_option(parser)
     return parser.parse_args(argv)
 
@@ -2199,7 +2205,9 @@ def probe_run(options: argparse.Namespace, services: Services) -> int:
         return EXIT_USAGE
     repo = options.repo.resolve()
     output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
-    return probar.run_probe(branch, repo, output_dir, services.context, services.git, services.now, services.pick_port)
+    return probar.run_probe(
+        branch, repo, output_dir, services.context, services.git, services.now, services.pick_port, options.contract
+    )
 
 
 def probe_stop(options: argparse.Namespace, services: Services) -> int:

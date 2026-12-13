@@ -4,6 +4,12 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.2.0] - 2026-12-13
+
+### Agregado
+
+- Comando `/fabrica:probar <run_id | rama>` y opción `launch.py probar --contract <ruta>`: si la rama no trae `.fabrica/probar.json`, el comando propone el contrato desde sus manifiestos, lo guarda en `.harness/probar/` y lanza con el archivo (solo archivos regulares de esa carpeta, sin enlaces). Módulo `sandbox/probar.py`: `validate_contract` y `read_local_contract`.
+
 ## [1.1.0] - 2026-12-13
 
 ### Agregado
