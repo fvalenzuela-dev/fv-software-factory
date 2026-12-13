@@ -362,3 +362,9 @@ def test_no_cascade_font_is_smaller_than_ten_pixels_and_the_main_text_is_at_leas
 
 def test_the_mini_timeline_rule_does_not_change():
     assert MINI_TIMELINE_RULE in read_dashboard()
+
+
+def test_the_cascade_container_scrolls_horizontally_when_the_minimum_width_does_not_fit():
+    rules = dict(css_rules(read_dashboard()))
+
+    assert "overflow-x: auto" in rules["#run-cascade"]
