@@ -122,7 +122,7 @@ $env:FABRICA_GH_TOKEN = Get-Secret -Name fabrica-gh-token -AsPlainText
 - [`docs/tablero.md`](./docs/tablero.md): `/fabrica:lanzar`, `/fabrica:tablero`, el visor, las estadísticas y el aviso de actualización.
 - [`docs/sandbox.md`](./docs/sandbox.md): contenedor, lanzador, experimentos de la Fase 0 y módulos de `sandbox/`.
 
-Estructura del repo: `agents/`, `skills/`, `hooks/` (`hooks.json` y `scripts/`), `commands/`, `board/`, `schemas/`, `coordinator/`, `sandbox/`, `docs/`, `.claude-plugin/` (`plugin.json` y `marketplace.json`), `AGENTS.md` y este `README.md`.
+Estructura del repo: `agents/`, `skills/`, `hooks/` (`hooks.json` y `scripts/`), `commands/`, `board/`, `schemas/`, `coordinator/`, `sandbox/`, `docs/`, `.claude-plugin/` (`plugin.json` y `marketplace.json`), `.github/` (workflow de CI), `AGENTS.md` y este `README.md`.
 
 ## Roadmap
 
@@ -164,6 +164,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ```
 
 El último comando exige al menos 80 % de cobertura sobre las líneas cambiadas respecto a `main`.
+
+El CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) corre esto mismo en cada PR y en cada push a `main`, con Python 3.9 y 3.12.
 
 ### Versión y CHANGELOG
 
