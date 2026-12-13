@@ -54,6 +54,7 @@ Lee cada prueba nueva o modificada y verifica:
 - Tiene aserciones que fallarían si el comportamiento cambia, y cubre camino feliz, errores y bordes.
 - Si es corrección de bug, existe la prueba de regresión. Es determinista (sin `sleep`, fechas reales ni servicios externos); mocks solo en las fronteras; la persistencia contra una base real.
 - Nada desactivado ni excluido de la cobertura sin justificación en el plan.
+- Si el encargo trae el dato "Pruebas existentes modificadas o borradas", juzga cada archivo de la lista desde esta calidad (`T-02`, `T-09`): aserciones quitadas, casos borrados o umbrales bajados. Una prueba debilitada que el pedido no justifica es `[bloqueante]`.
 
 Haz el ejercicio mental en al menos dos puntos clave del código: "si cambio este `>` por `>=`, o este valor de retorno, ¿qué prueba falla?". Si ninguna, es una observación.
 

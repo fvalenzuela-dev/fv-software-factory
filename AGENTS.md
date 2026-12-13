@@ -38,7 +38,7 @@ Nunca se inventa un ticket ni se detiene el trabajo por no tenerlo.
 
 ## Una etapa por corrida
 
-El plan es de **una sola etapa** y cada corrida es una ronda: la implementa un `implementer` nuevo desde el SHA base que fija el coordinador y la revisan sus revisores en una sola ronda, con un resultado y una confianza cada uno. El `test-reviewer` participa solo si la etapa tiene código. La etapa cubre la tarea completa, sin tope de archivos ni de líneas; el `planner` usa `blockers` solo por un requisito faltante o una decisión de diseño, y la corrida termina como no aceptada.
+El plan es de **una sola etapa** y cada corrida es una ronda: la implementa un `implementer` nuevo desde el SHA base que fija el coordinador y la revisan sus revisores en una sola ronda, con un resultado y una confianza cada uno. El `test-reviewer` participa solo si la etapa tiene código. La etapa cubre la tarea completa; el `planner` usa `blockers` solo por un requisito faltante o una decisión de diseño, y la corrida termina como no aceptada.
 
 - Tamaño: la etapa no tiene tope; `board.py diff-check --mode stage` mide el diff real solo como dato (sin umbrales).
 
@@ -127,7 +127,7 @@ Tope de devoluciones (D87): la tercera devolución al `implementer`, por rechazo
 Regla de omisión: un revisor que no responde o no entrega el bloque de veredicto cuenta como confianza < 0.7 en la etapa.
 
 
-Al lanzar a los revisores, el coordinador les entrega el **SHA base de la etapa** (el `HEAD` antes de empezarla) y el número de la etapa: revisan `git diff <base>..HEAD`, no el árbol de trabajo. Tras un rechazo, cada revisor recibe además sus observaciones anteriores, las observaciones combinadas de todos y el **último SHA revisado**: revisa el diff incremental `<ultimo>..HEAD` y verifica sus observaciones, y solo amplía si se tocan archivos no observados o el encargo informa `Plan cambió: sí — etapas N…` (si la línea falta, se asume que no cambió y se anota como `[menor]`). El veredicto sigue cubriendo `<base>..HEAD`.
+Al lanzar a los revisores, el coordinador les entrega el **SHA base de la etapa** (el `HEAD` previo), el número de la etapa y las pruebas existentes modificadas o borradas: revisan `git diff <base>..HEAD`, no el árbol de trabajo. Tras un rechazo, cada revisor recibe además sus observaciones anteriores, las observaciones combinadas de todos y el **último SHA revisado**: revisa el diff incremental `<ultimo>..HEAD` y verifica sus observaciones, y solo amplía si se tocan archivos no observados o el encargo informa `Plan cambió: sí — etapas N…` (si la línea falta, se asume que no cambió y se anota como `[menor]`). El veredicto sigue cubriendo `<base>..HEAD`.
 
 Reglas de combinación (las implementa `board.py combine`, pero manda esta tabla; las aplica el coordinador a la etapa, considerando los revisores esperados de la ronda):
 

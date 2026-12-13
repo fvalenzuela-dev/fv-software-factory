@@ -825,3 +825,28 @@ def test_the_request_section_names_the_issue_when_there_is_one():
 
 def test_the_summary_has_no_issue_line_without_issue():
     assert not [line for line in lines(render()) if line.startswith("- Issue")]
+
+
+# ---------------------------------------------------------------- modified existing tests
+
+
+def render_modified(modified):
+    return summary.render_summary(
+        make_request(), ending(), BASE_SHA, [], [], ("pytest",), make_meter(), modified_tests=modified,
+    )
+
+
+def test_render_summary_lists_each_modified_existing_test_before_the_cost():
+    text = render_modified(("tests/test_a.py", "tests/test_b.py"))
+
+    rows = text.splitlines()
+    start = rows.index("## " + summary.HEADING_MODIFIED_TESTS)
+    assert rows[start + 1:start + 3] == ["- `tests/test_a.py`", "- `tests/test_b.py`"]
+    assert start < rows.index("## Costo")
+    assert summary.HEADING_MODIFIED_TESTS == "Pruebas existentes modificadas o borradas"
+
+
+@pytest.mark.parametrize("modified", [None, ()])
+def test_render_summary_has_no_modified_tests_section_without_them(modified):
+    assert summary.HEADING_MODIFIED_TESTS not in render_modified(modified)
+    assert summary.HEADING_MODIFIED_TESTS not in render()

@@ -296,6 +296,7 @@ class FakeGit:
         snapshots: Number of ``snapshot`` calls so far.
         commit_list: What ``commits`` returns.
         changes: What ``changed_paths`` returns.
+        modified_tests: What ``modified_existing_tests`` returns.
         ancestry_result: What ``ancestry`` returns.
         commit_sha: What ``commit_file`` returns; the photo moves to it, as a real commit would.
         version_sha: What ``commit_files`` returns; the photo moves to it too.
@@ -312,6 +313,7 @@ class FakeGit:
         self.snapshots = 0
         self.commit_list: List[git_client.Commit] = []
         self.changes: List[git_client.ChangedPath] = []
+        self.modified_tests: List[str] = []
         self.ancestry_result = git_client.Ancestry(rewritten=(), merges=())
         self.commit_sha = "d" * 40
         self.version_sha = "e" * 40
@@ -351,6 +353,10 @@ class FakeGit:
     def changed_paths(self, root: str, base: str) -> List[git_client.ChangedPath]:
         self._record("changed_paths", root, base)
         return list(self.changes)
+
+    def modified_existing_tests(self, root: str, base: str) -> List[str]:
+        self._record("modified_existing_tests", root, base)
+        return list(self.modified_tests)
 
     def merges(self, root: str, before: str, after: str) -> List[str]:
         self._record("merges", root, before, after)

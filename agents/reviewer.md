@@ -35,6 +35,7 @@ Las dos primeras dimensiones son obligatorias; la tercera aplica siempre que vea
 ## 2. Reglas de código (`coding-standards`)
 - Verifica **cada regla** (`R-01` en adelante) sobre el código nuevo o modificado y cítala en la observación. Incumplirla es **bloqueante**; el código existente que no se tocó solo se informa como `[menor]`.
 - **`R-09` (documentación viva), también sin código:** compara lo que cambió con `README.md`, `AGENTS.md`, los documentos de `docs/` y `stage.docs`, porque lo que falta no aparece en el diff. Documentación faltante, contradictoria o duplicada es `[bloqueante] R-09`; "sin cambios de documentación — <motivo>" vale si el motivo es cierto.
+- **Pruebas existentes modificadas o borradas:** si el encargo trae ese dato, juzga cada archivo de la lista: si el cambio corresponde al comportamiento pedido o debilita la prueba. Una prueba debilitada que el pedido no justifica es `[bloqueante]`.
 
 ## 3. Correctitud general
 Errores evidentes de lógica, casos borde sin manejar, manejo de errores ausente y riesgos de seguridad obvios (credenciales, entradas sin validar, inyecciones). Solo es bloqueante lo que **realmente** produce un fallo o un riesgo; las preferencias personales no bloquean.

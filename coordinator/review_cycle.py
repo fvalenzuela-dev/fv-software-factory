@@ -293,7 +293,9 @@ def check_implementation(
     )
     _gated(
         tools, results, gates.GATE_PATHS, stage, iteration,
-        lambda: gates.check_paths(git.changed_paths(root, review.base_sha), setup.plan_files),
+        lambda: gates.check_paths(
+            git.changed_paths(root, review.base_sha), setup.plan_files, review.request.allow_protected_paths,
+        ),
     )
     mode = review.request.diff_mode
     diffs: List[Dict[str, Any]] = []

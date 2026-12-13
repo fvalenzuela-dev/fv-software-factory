@@ -525,3 +525,59 @@ def test_schema_declares_issue_as_optional_integer_or_null():
     assert ISSUE_FIELD not in schema["required"]
     assert schema["properties"][ISSUE_FIELD]["type"] == ["integer", "null"]
     assert schema["properties"][ISSUE_FIELD]["minimum"] == 1
+
+
+# ---------------------------------------------------------------- allow_protected_paths
+
+
+def test_a_request_without_allow_protected_paths_has_an_empty_tuple(data):
+    assert request.parse_request(data).allow_protected_paths == ()
+
+
+def test_null_allow_protected_paths_is_an_empty_tuple(data):
+    data[request.FIELD_ALLOW_PROTECTED_PATHS] = None
+
+    assert request.parse_request(data).allow_protected_paths == ()
+
+
+def test_allow_protected_paths_is_kept_as_a_tuple_in_order(data):
+    data[request.FIELD_ALLOW_PROTECTED_PATHS] = [".github/workflows/", "tox.ini"]
+
+    assert request.parse_request(data).allow_protected_paths == (".github/workflows/", "tox.ini")
+
+
+@pytest.mark.parametrize("value", ["/etc/tox.ini", "a/../tox.ini", "..", "  ", 7])
+def test_an_invalid_allowed_protected_path_is_rejected_with_a_message(data, value):
+    data[request.FIELD_ALLOW_PROTECTED_PATHS] = [value]
+
+    errors = errors_of(data)
+
+    assert request.FIELD_ALLOW_PROTECTED_PATHS in joined(errors)
+
+
+@pytest.mark.parametrize("value", ["/etc/tox.ini", "a/../tox.ini", "  "])
+def test_the_message_of_an_invalid_allowed_path_is_in_spanish_and_names_the_value(data, value):
+    data[request.FIELD_ALLOW_PROTECTED_PATHS] = [value]
+
+    errors = errors_of(data)
+
+    assert list(errors) == [request.INVALID_ALLOWED_PATH_MESSAGE.format(value=value)]
+    assert "no puede" in errors[0]
+
+
+def test_allow_protected_paths_that_is_not_a_list_is_rejected(data):
+    data[request.FIELD_ALLOW_PROTECTED_PATHS] = "tox.ini"
+
+    errors = errors_of(data)
+
+    assert request.FIELD_ALLOW_PROTECTED_PATHS in joined(errors)
+
+
+def test_the_schema_declares_allow_protected_paths_as_optional_array_of_texts():
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    declared = schema["properties"]["allow_protected_paths"]
+
+    assert declared["type"] == ["array", "null"]
+    assert declared["items"]["minLength"] == 1
+    assert "allow_protected_paths" not in schema["required"]

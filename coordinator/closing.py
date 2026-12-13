@@ -100,6 +100,7 @@ STEP_FAILED_MESSAGE = "Falló {step}: {error}"
 STEP_PHASE = "el aviso de la fase de cierre"
 STEP_COMMITS = "la lectura de los commits"
 STEP_CHANGES = "la lectura de los archivos cambiados"
+STEP_MODIFIED_TESTS = "la lectura de las pruebas existentes modificadas"
 STEP_RENDER = "el armado del resumen"
 STEP_WRITE = "la escritura del resumen"
 STEP_COMMIT = "el commit del resumen"
@@ -587,11 +588,14 @@ def close_run(setup: CloseSetup, ending: summary.RunEnding, tools: CloseTools) -
     version, version_commit = bumped if bumped is not None else (None, None)
     commits = run_step(problems, STEP_COMMITS, tools.git.commits, tools.root, setup.base_sha)
     changes = run_step(problems, STEP_CHANGES, tools.git.changed_paths, tools.root, setup.base_sha)
+    modified_tests = run_step(
+        problems, STEP_MODIFIED_TESTS, tools.git.modified_existing_tests, tools.root, setup.base_sha,
+    )
     files = None
     with tools.trace.step(TRACE_STEP_SUMMARY) as step:
         text = run_step(
             problems, STEP_RENDER, summary.render_summary, request, ending, setup.base_sha, commits, changes,
-            setup.verification, tools.meter, tuple(problems),
+            setup.verification, tools.meter, tuple(problems), modified_tests,
         )
         if text is not None:
             files = run_step(problems, STEP_WRITE, summary.write_summary, tools.root, request, text)

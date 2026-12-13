@@ -199,6 +199,7 @@ def _brief(
     red_green: Optional[evidence.RedGreenReport],
     previous: Optional[RoundResult],
     log: run_log.RunLog,
+    modified_tests: Sequence[str] = (),
 ) -> str:
     """Return the brief of reviewer ``name``."""
     review = _re_review(previous, name)
@@ -206,10 +207,11 @@ def _brief(
         return briefs.test_reviewer_brief(
             setup.request, setup.plan_path, setup.base_sha, head_sha, diff, setup.critical,
             setup.coverage_reference, implementer_text, log, review, name, suite, red_green, setup.previous_failures,
+            modified_tests,
         )
     return briefs.reviewer_brief(
         setup.request, setup.plan_path, setup.base_sha, head_sha, diff, setup.critical,
-        setup.with_test_reviewer, implementer_text, log, review, name,
+        setup.with_test_reviewer, implementer_text, log, review, name, modified_tests,
     )
 
 
@@ -371,9 +373,15 @@ def run_review_round(
     attempt(tools.trace, tools.board.review_start, setup.request.id, iteration, setup.base_sha, setup.reviewers(), stage)
     if stage is not None:
         attempt(tools.trace, tools.board.stage_set, setup.request.id, stage, board.STATUS_REVIEWING)
+    try:
+        modified_tests = tools.git.modified_existing_tests(tools.root, setup.base_sha)
+    except git_client.GitError as error:
+        return RoundResult(iteration, head_sha, (), None, (GIT_FAILED_MESSAGE.format(detail=error),), None)
     answers: List[ReviewerAnswer] = []
     for name in setup.reviewers():
-        brief = _brief(setup, name, head_sha, diff, implementer_text, suite, red_green, previous, tools.log)
+        brief = _brief(
+            setup, name, head_sha, diff, implementer_text, suite, red_green, previous, tools.log, modified_tests,
+        )
         try:
             answer, failure, stop = _review_one(tools, setup, name, iteration, head_sha, brief)
         except git_client.GitError as error:

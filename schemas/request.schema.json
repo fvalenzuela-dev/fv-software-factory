@@ -20,6 +20,11 @@
     },
     "issue": {"type": ["integer", "null"], "minimum": 1, "description": "Número de la issue de GitHub del mismo repositorio que origina el pedido; el PR la cierra con Closes #<n>. Null o ausente si no hay."},
     "path": {"type": ["string", "null"], "enum": ["directo", "completo", null], "description": "Camino de la corrida; si falta o es null va por completo."},
+    "allow_protected_paths": {
+      "type": ["array", "null"],
+      "description": "Rutas o carpetas protegidas (CI y configuración de pruebas) que el pedido autoriza a cambiar; solo si el texto del pedido lo pide de forma explícita. Si falta o es null no se autoriza ninguna.",
+      "items": {"type": "string", "minLength": 1}
+    },
     "limits": {
       "type": "object",
       "additionalProperties": false,

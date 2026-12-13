@@ -892,3 +892,34 @@ def test_a_combine_that_fails_leaves_its_step_failed(tmp_path):
 
     assert harness.trace.steps[-1]["name"] == "combine"
     assert harness.trace.steps[-1]["result"] == "failed"
+
+
+def test_the_modified_existing_tests_reach_both_briefs_and_are_computed_once(tmp_path):
+    harness = Harness(tmp_path, [APPROVED, TEST_APPROVED])
+    harness.git.modified_tests = ["tests/test_a.py"]
+
+    harness.run()
+
+    assert briefs.LABEL_MODIFIED_TESTS in harness.prompt(0)
+    assert "- tests/test_a.py" in harness.prompt(0)
+    assert "- tests/test_a.py" in harness.prompt(1)
+    asked = [call for call in harness.git.calls if call[0] == "modified_existing_tests"]
+    assert asked == [("modified_existing_tests", (harness.root, harness.setup.base_sha))]
+
+
+def test_without_modified_tests_the_briefs_have_no_block(tmp_path):
+    harness = Harness(tmp_path, [APPROVED, TEST_APPROVED])
+
+    harness.run()
+
+    assert briefs.LABEL_MODIFIED_TESTS not in harness.prompt(0)
+    assert briefs.LABEL_MODIFIED_TESTS not in harness.prompt(1)
+
+
+def test_a_git_error_reading_the_modified_tests_is_a_round_failure(tmp_path):
+    harness = Harness(tmp_path, [APPROVED, TEST_APPROVED])
+    harness.git.errors["modified_existing_tests"] = git_client.GitError("fake git failure")
+
+    result = harness.run()
+
+    assert result.failure == (review_round.GIT_FAILED_MESSAGE.format(detail="fake git failure"),)

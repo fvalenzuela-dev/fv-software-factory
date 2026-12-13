@@ -79,6 +79,11 @@ PATHS_HARNESS_MESSAGE = "Se tocó una ruta del harness: {path}."
 PATHS_GIT_MESSAGE = "Se tocó una ruta con un componente .git: {path}."
 PATHS_SECRET_MESSAGE = "Se tocó un archivo que puede contener secretos (S-01): {path}."
 PATHS_LINK_MESSAGE = "Se agregó o cambió un enlace simbólico o un submódulo: {path}."
+PATHS_PROTECTED_MESSAGE = (
+    "Se tocó una ruta protegida sin autorización del pedido: {path}. Deshaz ese cambio: el CI y la "
+    "configuración de pruebas solo se modifican si el pedido lo pide."
+)
+PROTECTED_PATHS = (".github/workflows/", "pytest.ini", ".coveragerc", "tox.ini")
 PATHS_OUTSIDE_PLAN_MESSAGE = "El archivo {path} no está en la lista del plan."
 GIT_COMPONENT = ".git"
 LINK_MODES = ("120000", "160000")
@@ -341,28 +346,54 @@ def _plain_path(path: str) -> str:
     return path[len(CURRENT_DIR_PREFIX):] if path.startswith(CURRENT_DIR_PREFIX) else path
 
 
-def check_paths(changes: Sequence[git_client.ChangedPath], plan_files: Optional[Sequence[str]]) -> GateResult:
-    """Check the changed paths against the forbidden ones and, if given, against the plan.
+def _path_matches(path: str, entry: str) -> bool:
+    """Return whether ``path`` is ``entry`` or inside the folder ``entry``, by whole components from the root.
+
+    The entry may carry a leading ``./`` and a trailing ``/``; matching is case-sensitive, like git.
+    """
+    folder = _plain_path(entry).rstrip(board.PATH_SEPARATOR)
+    return path == folder or path.startswith(folder + board.PATH_SEPARATOR)
+
+
+def _unauthorized_protected(path: str, authorized: Sequence[str]) -> bool:
+    """Return whether ``path`` is a protected path that no entry of ``authorized`` covers."""
+    protected = any(_path_matches(path, entry) for entry in PROTECTED_PATHS)
+    return protected and not any(_path_matches(path, entry) for entry in authorized)
+
+
+def check_paths(
+    changes: Sequence[git_client.ChangedPath],
+    plan_files: Optional[Sequence[str]],
+    allowed_protected: Optional[Sequence[str]] = None,
+) -> GateResult:
+    """Check the changed paths against the forbidden ones, the protected ones and, if given, the plan.
 
     Args:
         changes: Files changed in ``<base>..HEAD`` (a deleted file counts too).
         plan_files: ``stage.files`` paths of the plan, or ``None`` on the direct path.
+        allowed_protected: Protected paths or folders the request authorizes (possibly empty), or ``None``
+            to skip the protected rule (the publication check).
 
     Returns:
         ``fail`` for the harness folder, a ``.git`` component, a secret (``S-01``), a symlink or a
-        submodule; ``friction`` for a change file outside the plan (tests and docs never); else ``pass``.
+        submodule; ``return`` for a protected path (CI and test configuration) that the request does not
+        authorize; ``friction`` for a change file outside the plan (tests and docs never); else ``pass``.
     """
     allowed = None if plan_files is None else {_plain_path(path) for path in plan_files}
     fail: List[str] = []
+    returned: List[str] = []
     friction: List[str] = []
     for change in changes:
         reason = _forbidden_reason(change)
         if reason:
             fail.append(reason)
-        elif allowed is not None and board.classify_path(change.path) == board.KIND_CHANGE:
+            continue
+        if allowed_protected is not None and _unauthorized_protected(change.path, allowed_protected):
+            returned.append(PATHS_PROTECTED_MESSAGE.format(path=change.path))
+        if allowed is not None and board.classify_path(change.path) == board.KIND_CHANGE:
             if change.path not in allowed:
                 friction.append(PATHS_OUTSIDE_PLAN_MESSAGE.format(path=change.path))
-    return _decide(GATE_PATHS, PATHS_CHECKED, fail, [], friction, {"files": len(changes)})
+    return _decide(GATE_PATHS, PATHS_CHECKED, fail, returned, friction, {"files": len(changes)})
 
 
 def check_size(diff_result: Dict[str, Any], mode: str) -> GateResult:
