@@ -6,7 +6,16 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [0.38.0] - 2026-12-13
 
+### Cambiado
+
+- El informe del `explorer` pasa a escribirse para el `planner`: `agents/explorer.md` suma las secciones opcionales `## Archivos a tocar`, `## Pruebas existentes`, `## Documentación` y `## Riesgos y bloqueos`, fija un tamaño de unos 5 000 caracteres y quita `rg` de los comandos de lectura.
+- Se elimina la profundidad del encargo del `explorer`: `coordinator/briefs.py` ya no define `DEPTH_QUICK`, `DEPTH_MEDIUM`, `DEPTH_THOROUGH` ni `FACT_DEPTH`, y `explorer_brief` y `coordinator/planning.py` dejan de pasarla; `AGENTS.md` y `docs/coordinador.md` quedan al día.
+
 ## [0.37.2] - 2026-12-13
+
+### Corregido
+
+- El enlace al PR de la cápsula de estado del visor (`board/traces.js`) se abre en una pestaña nueva (`target="_blank"`); `docs/tablero.md` lo refleja.
 
 ## [0.37.1] - 2026-12-13
 
