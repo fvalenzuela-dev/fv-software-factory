@@ -319,3 +319,37 @@ def test_build_args_builds_the_image_from_the_sandbox_folder(dirs):
     args = docker_command.build_args(config)
 
     assert args == ["docker", "build", "-t", "mi-imagen", "sandbox/"]
+
+
+def test_probe_run_args_publishes_the_app_port_only_on_loopback(dirs):
+    config = make_config(dirs, container_name="fabrica-probar-x")
+
+    args = docker_command.probe_run_args(config, 40000, 8000)
+
+    assert values_after(args, "-p") == ["127.0.0.1:40000:8000"]
+    assert not any("0.0.0.0" in item for item in args)
+    assert args[-1] == config.image
+    assert values_after(args, "--name") == ["fabrica-probar-x"]
+
+
+def test_probe_run_args_keeps_the_limits_of_run_args_and_names_no_token(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.probe_run_args(config, 40000, 8000)
+
+    base = docker_command.run_args(config)
+    assert set(base) <= set(args)
+    assert not any(name in item for item in args for name in TOKEN_NAMES)
+
+
+def test_clone_branch_args_clones_the_given_branch_as_factory(dirs):
+    config = make_config(dirs)
+
+    args = docker_command.clone_branch_args(config, "feature/mi-app")
+
+    assert args[:2] == ["docker", "exec"]
+    assert values_after(args, "-u") == ["factory"]
+    clone = args[args.index("clone") :]
+    assert clone[:4] == ["clone", "--branch", "feature/mi-app", "--single-branch"]
+    assert clone[-2:] == ["/src", "/workspace/repo"]
+    assert not any(name in item for item in args for name in TOKEN_NAMES)

@@ -659,3 +659,19 @@ def test_the_steps_carry_no_host_path_command_or_token(tmp_path, project):
     written = steps_tees(runner)[0].stdin
     for forbidden in (str(tmp_path), str(project), CLAUDE_VALUE, GITHUB_VALUE, "docker exec", "git archive"):
         assert forbidden not in written
+
+
+def test_probar_without_a_target_is_a_usage_error_of_its_own_parser(capsys):
+    with pytest.raises(SystemExit) as stop:
+        launch.main(["probar"], runner=FakeRunner())
+
+    assert stop.value.code == 2
+    assert "launch.py probar" in capsys.readouterr().err
+
+
+def test_detener_without_an_id_is_a_usage_error_of_its_own_parser(capsys):
+    with pytest.raises(SystemExit) as stop:
+        launch.main(["detener"], runner=FakeRunner())
+
+    assert stop.value.code == 2
+    assert "launch.py detener" in capsys.readouterr().err
