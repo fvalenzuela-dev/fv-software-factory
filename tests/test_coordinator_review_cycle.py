@@ -7,11 +7,13 @@ import dataclasses
 import hashlib
 import json
 import os
+import typing
 from pathlib import Path
 
 import pytest
 
 import agent_runner
+import base_suite
 import board
 import claude_command
 import briefs
@@ -1520,3 +1522,9 @@ def test_without_a_background_suite_the_base_is_measured_in_a_step_as_before(tmp
 
     assert cycle.measures.suite_calls[0] == (cycle.root, BASE_SHA, None, MEASURE_TIMEOUT)
     assert cycle.trace.steps[0]["name"] == "suite_base"
+
+
+def test_cycle_tools_type_hints_resolve_the_base_suite_field():
+    hints = typing.get_type_hints(review_cycle.CycleTools)
+
+    assert hints["base_suite"] == typing.Optional[base_suite.BackgroundSuite]
