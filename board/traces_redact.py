@@ -4,7 +4,9 @@ Nothing reaches ``.harness/traces.db`` without passing through this module:
 
 * The body of ``Write``/``Edit``/``MultiEdit``/``NotebookEdit`` and the result of
   ``Read`` are never kept, only the path and a size.
-* Texts are masked for secrets by content and then trimmed to a limit.
+* Texts are masked for secrets by content (keys and tokens of AWS, GitHub, OpenAI,
+  Slack, Stripe, Google, npm and GitLab, JWTs, ``Bearer`` and ``Authorization: Basic``
+  values, passwords, connection strings and private keys) and then trimmed to a limit.
 * The work done per call is bounded for any input (pre-cut texts, linear patterns and a
   total budget per tool input).
 
@@ -57,6 +59,16 @@ SECRET_PATTERNS = (
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}"), REDACTED),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), REDACTED),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"), REDACTED),
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), REDACTED),
+    (re.compile(r"\bxox[bpa]-[A-Za-z0-9\-]{10,}"), REDACTED),
+    (re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"), REDACTED),
+    (re.compile(r"\bAIza[A-Za-z0-9_\-]{35}"), REDACTED),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{36}"), REDACTED),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), REDACTED),
+    (
+        re.compile(r"(\bAuthorization:\s*Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE),
+        r"\g<1>" + REDACTED,
+    ),
     (
         re.compile(r"(\bBearer\s+)[A-Za-z0-9._~+/=\-]+", re.IGNORECASE),
         r"\g<1>" + REDACTED,
