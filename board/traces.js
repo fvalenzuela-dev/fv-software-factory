@@ -185,12 +185,6 @@ const TEXT_STATUS_RETRYING = "Sin conexión con el servidor del tablero; se rein
 const TABLERO_COMMAND = "/fabrica:tablero";
 const URL_PROTOCOL_HTTPS = "https:";
 const TEXT_STATUS_ENDED = "La corrida terminó y el visor se apagó. Para ver la copia rescatada use {command}.";
-const TEXT_END_SUCCESS = "Finalizado con éxito";
-const TEXT_END_REJECTED = "Rechazado";
-const TEXT_END_PULL_REQUEST = "Pull request";
-const CLASS_END_OK = "end-ok";
-const CLASS_END_FAILED = "end-failed";
-const STATUS_APPROVED = "approved";
 const TEXT_RUN_ID_PLACEHOLDER = "<run_id>";
 const TEXT_NO_TRACES = "Todavía no hay trazas guardadas. Se registran cuando el proyecto tiene la carpeta .harness y los hooks del harness están activos.";
 const TEXT_RENDER_FAILED = "No se pudo dibujar la cascada con los datos recibidos; se sigue consultando.";
@@ -250,6 +244,44 @@ const TEXT_TOOL_SUMMARY = "{name} · {status} · {duration}";
 const TEXT_TOOL_INPUT = "Entrada";
 const TEXT_TOOL_RESULT = "Resultado";
 const TEXT_NO_VALUE = "—";
+const LOCALE = "es";
+const CLOCK_INTERVAL_MS = 1000;
+const COMPACT_UNITS = [{ size: 1000000, suffix: " M" }, { size: 1000, suffix: " k" }];
+const COMPACT_DECIMALS = 1;
+const TEXT_STARTED_AT = "inició";
+const TEXT_PULL_REQUEST = "PR";
+const TEXT_COST_PARTIAL = "{value} (parcial)";
+const TEXT_INDICATOR_TITLE = "Corrida";
+const TEXT_INDICATOR_STATUS = "Estado";
+const TEXT_INDICATOR_STARTED = "Inicio de la corrida";
+const TEXT_INDICATOR_COST = "Costo";
+const TEXT_INDICATOR_COST_PARTIAL = "Costo parcial: la corrida sigue en curso";
+const TEXT_INDICATOR_DURATION = "Duración";
+const TEXT_INDICATOR_CACHE_READ = "Caché leída (tokens)";
+const TEXT_INDICATOR_INPUT = "Entrada (tokens)";
+const TEXT_INDICATOR_OUTPUT = "Salida (tokens)";
+const TEXT_INDICATOR_FULL_VALUE = "{label}: {value}";
+const TEXT_INDICATOR_CACHE_WRITE = "{label}: {value}. Escritura en caché: {cache}";
+const STATUS_INDICATORS = {
+  "running": { text: "en curso", variant: "info" },
+  "approved": { text: "aceptada", variant: "ok" },
+  "stopped": { text: "cortada", variant: "bad" }
+};
+const STATUS_INDICATOR_DEFAULT = { text: "rechazada", variant: "bad" };
+const INDICATOR_CLASS = "indicator";
+const INDICATOR_VALUE_CLASS = "indicator-value";
+const INDICATOR_ICON_SIZE = 14;
+const ICON_CIRCLE = "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 1 0 0-11z";
+const ICON_PATHS = {
+  title: ["M3 3h10v10H3z", "M5 6h6", "M5 9h4"],
+  status: [ICON_CIRCLE, "M5.5 8l1.8 1.8L10.8 6"],
+  started: ["M3 4h10v9H3z", "M3 7h10", "M6 2v3", "M10 2v3"],
+  cost: [ICON_CIRCLE, "M8 4.5v7", "M6 6.5h3a1 1 0 0 1 0 2H7a1 1 0 0 0 0 2h3"],
+  duration: [ICON_CIRCLE, "M8 5v3l2 1.5"],
+  cache_read: ["M12.5 8a4.5 4.5 0 0 1-8 2.8", "M3.5 8a4.5 4.5 0 0 1 8-2.8", "M11.5 2.5v3h-3", "M4.5 13.5v-3h3"],
+  input: ["M2.5 3.5h4A1.5 1.5 0 0 1 8 5v8a1.5 1.5 0 0 0-1.5-1.5h-4z", "M13.5 3.5h-4A1.5 1.5 0 0 0 8 5v8a1.5 1.5 0 0 1 1.5-1.5h4z"],
+  output: ["M3 13l.7-3L11 2.7 13.3 5 6 12.3z", "M9.5 4.2l2.3 2.3"]
+};
 const TEXT_LOADING_RUN = "Cargando la corrida…";
 const TEXT_HEADER_PATH = "{project} › {run} › {phase}";
 const TEXT_LIVE = "en vivo";
@@ -285,7 +317,7 @@ const TEXT_MODEL_UNKNOWN = "Modelo sin registrar";
 
 const tracesElements = {
   notice: document.getElementById("traces-notice"),
-  end: document.getElementById("traces-end"),
+  indicators: document.getElementById("run-indicators"),
   status: document.getElementById("traces-status"),
   cards: document.getElementById("runs-cards"),
   chart: document.getElementById("run-chart"),
@@ -302,6 +334,12 @@ const state = {
   agentId: null,
   stepId: null,
   endSeen: false,
+  indicatorsKey: null,
+  clockSource: null,
+  clockBase: null,
+  clockReceivedAt: 0,
+  clockValue: null,
+  clockTimer: null,
   hashApplied: false,
   cache: new Map(),
   loading: new Set(),
@@ -334,6 +372,39 @@ function formatDuration(seconds) {
 /** Formats a token count; the dash stands for a count that was never measured. */
 function formatCount(value) {
   return value === null || value === undefined ? TEXT_NO_VALUE : Number(value).toLocaleString("es");
+}
+
+/** Formats a token count abbreviated with k or M (one decimal, Spanish); the dash stands for a missing count. */
+function formatCompactCount(value) {
+  if (value === null || value === undefined) {
+    return TEXT_NO_VALUE;
+  }
+  const count = Number(value);
+  const unit = COMPACT_UNITS.find((candidate) => Math.abs(count) >= candidate.size);
+  if (unit === undefined) {
+    return count.toLocaleString(LOCALE);
+  }
+  return (count / unit.size).toLocaleString(LOCALE, { maximumFractionDigits: COMPACT_DECIMALS }) + unit.suffix;
+}
+
+/** Formats the start of a run as "inició 12 dic 18:23:46" in local time; the dash stands for a missing or invalid time. */
+function formatStartedAt(value) {
+  const date = new Date(typeof value === "string" ? value : NaN);
+  if (Number.isNaN(date.getTime())) {
+    return TEXT_NO_VALUE;
+  }
+  const day = date.toLocaleDateString(LOCALE, { day: "numeric", month: "short" }).replace(".", "");
+  return TEXT_STARTED_AT + " " + day + " " + date.toLocaleTimeString(LOCALE, { hour12: false });
+}
+
+/** Returns the duration a running job has now: the one of the last poll plus the time elapsed since it arrived. */
+function liveDuration(base, receivedAt, now) {
+  return base + Math.max(0, now - receivedAt) / SECOND_MS;
+}
+
+/** Returns the text and color variant of the status capsule; any closing other than accepted or cut is "rejected". */
+function statusIndicator(status) {
+  return Object.prototype.hasOwnProperty.call(STATUS_INDICATORS, status) ? STATUS_INDICATORS[status] : STATUS_INDICATOR_DEFAULT;
 }
 
 /** Formats an amount in dollars (2 to 4 decimals, Spanish); the dash stands for an unmeasured cost. */
@@ -383,32 +454,134 @@ function safePullRequestUrl(value) {
   }
 }
 
-/** Shows the compact end notice of a job that is not running (green with the pull request link if accepted, red otherwise); hides it otherwise. */
-function paintRunEnd(summary) {
-  const box = tracesElements.end;
-  const ended = Boolean(summary) && summary.status !== STATUS_RUNNING;
-  box.hidden = !ended;
-  box.replaceChildren();
-  box.classList.remove(CLASS_END_OK, CLASS_END_FAILED);
-  if (!ended) {
+/** Builds the inline SVG icon of a capsule from its path list. */
+function indicatorIcon(name) {
+  const icon = svg("svg", {
+    viewBox: "0 0 16 16", width: INDICATOR_ICON_SIZE, height: INDICATOR_ICON_SIZE, fill: "none",
+    stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true"
+  });
+  ICON_PATHS[name].forEach((path) => icon.appendChild(svg("path", { d: path })));
+  return icon;
+}
+
+/** Builds one capsule: icon and monospace value, with the tooltip text and an optional color variant. */
+function indicatorCapsule(name, valueText, tooltip, variant) {
+  const capsule = el("span", INDICATOR_CLASS + " " + INDICATOR_CLASS + "-" + (variant || name));
+  capsule.title = tooltip;
+  capsule.appendChild(indicatorIcon(name));
+  capsule.appendChild(el("span", INDICATOR_VALUE_CLASS, valueText));
+  return capsule;
+}
+
+/** Builds the tooltip of a token capsule: its label and the full, unabbreviated count. */
+function tokenTooltip(template, labelText, value, extra) {
+  return fill(template, { label: labelText, value: formatCount(value), cache: formatCount(extra) });
+}
+
+/** Stops the live clock of the duration capsule. */
+function stopClock() {
+  clearInterval(state.clockTimer);
+  state.clockTimer = null;
+}
+
+/** Writes the live duration into the duration capsule; stops the clock when the page is hidden. */
+function tickClock() {
+  if (document.hidden || state.clockValue === null) {
+    stopClock();
     return;
   }
-  state.endSeen = true;
-  if (summary.status !== STATUS_APPROVED) {
-    box.classList.add(CLASS_END_FAILED);
-    box.appendChild(el("span", "", TEXT_END_REJECTED));
+  state.clockValue.textContent = formatDuration(liveDuration(state.clockBase, state.clockReceivedAt, Date.now()));
+}
+
+/** Runs the one-second clock only while the shown job is running, has a measured duration and the page is visible. */
+function syncClock() {
+  const summary = state.jobSummary;
+  const live = Boolean(summary) && summary.status === STATUS_RUNNING && typeof state.clockBase === "number";
+  if (!live || document.hidden) {
+    stopClock();
     return;
   }
-  box.classList.add(CLASS_END_OK);
-  box.appendChild(el("span", "", TEXT_END_SUCCESS));
-  const pullRequest = typeof summary.pr_url === "string" ? safePullRequestUrl(summary.pr_url) : null;
-  if (pullRequest !== null) {
-    const link = el("a", "", TEXT_END_PULL_REQUEST);
-    link.href = pullRequest.href;
-    link.rel = "noopener noreferrer";
-    box.appendChild(document.createTextNode(" · "));
-    box.appendChild(link);
+  if (state.clockTimer === null) {
+    state.clockTimer = setInterval(tickClock, CLOCK_INTERVAL_MS);
   }
+}
+
+/** Takes the duration of a new running summary as the base of the live clock. */
+function rebaseClock(summary) {
+  if (state.clockSource === summary) {
+    return;
+  }
+  state.clockSource = summary;
+  state.clockBase = summary.duration_seconds;
+  state.clockReceivedAt = Date.now();
+}
+
+/**
+ * Paints the capsules of the selected run in the header (empty without a run): title, status
+ * (with the pull request link if accepted), start, cost, duration and the token counts.
+ * The capsules are only rebuilt when the summary changes (without its running duration), so their
+ * tooltips survive the polling; a running job keeps its duration alive with the live clock.
+ */
+function paintIndicators(summary) {
+  const box = tracesElements.indicators;
+  if (!summary) {
+    stopClock();
+    state.indicatorsKey = null;
+    state.clockValue = null;
+    box.replaceChildren();
+    return;
+  }
+  const running = summary.status === STATUS_RUNNING;
+  if (!running) {
+    state.endSeen = true;
+  }
+  const key = JSON.stringify(Object.assign({}, summary, { duration_seconds: running ? null : summary.duration_seconds }));
+  if (key !== state.indicatorsKey) {
+    stopClock();
+    state.indicatorsKey = key;
+    const tokens = summary.tokens_detail || {};
+    const status = statusIndicator(summary.status);
+    const costText = formatUsd(summary.cost_usd);
+    const duration = indicatorCapsule("duration", formatDuration(summary.duration_seconds), TEXT_INDICATOR_DURATION);
+    state.clockValue = duration.lastChild;
+    const statusCapsule = indicatorCapsule("status", status.text, TEXT_INDICATOR_STATUS, status.variant);
+    const pullRequest = typeof summary.pr_url === "string" ? safePullRequestUrl(summary.pr_url) : null;
+    if (pullRequest !== null) {
+      const link = el("a", "", TEXT_PULL_REQUEST);
+      link.href = pullRequest.href;
+      link.rel = "noopener noreferrer";
+      statusCapsule.appendChild(link);
+    }
+    const title = indicatorCapsule("title", summary.title || TEXT_NO_VALUE, summary.title || TEXT_INDICATOR_TITLE);
+    title.classList.add("indicator-title");
+    box.replaceChildren(
+      title,
+      statusCapsule,
+      indicatorCapsule("started", formatStartedAt(summary.started_at), TEXT_INDICATOR_STARTED),
+      indicatorCapsule(
+        "cost",
+        running && summary.cost_usd !== null && summary.cost_usd !== undefined ? fill(TEXT_COST_PARTIAL, { value: costText }) : costText,
+        running ? TEXT_INDICATOR_COST_PARTIAL : TEXT_INDICATOR_COST
+      ),
+      duration,
+      indicatorCapsule(
+        "cache_read", formatCompactCount(tokens.cache_read),
+        tokenTooltip(TEXT_INDICATOR_FULL_VALUE, TEXT_INDICATOR_CACHE_READ, tokens.cache_read)
+      ),
+      indicatorCapsule(
+        "input", formatCompactCount(tokens.input),
+        tokenTooltip(TEXT_INDICATOR_CACHE_WRITE, TEXT_INDICATOR_INPUT, tokens.input, tokens.cache_creation)
+      ),
+      indicatorCapsule(
+        "output", formatCompactCount(tokens.output),
+        tokenTooltip(TEXT_INDICATOR_FULL_VALUE, TEXT_INDICATOR_OUTPUT, tokens.output)
+      )
+    );
+  }
+  if (running) {
+    rebaseClock(summary);
+  }
+  syncClock();
 }
 
 /**
@@ -1460,7 +1633,7 @@ async function refreshJobs() {
   }
   const current = payload.jobs.find((job) => job.job_id === state.jobId);
   state.jobSummary = current || state.jobSummary;
-  paintRunEnd(state.jobSummary);
+  paintIndicators(state.jobSummary);
   return true;
 }
 
@@ -1575,6 +1748,7 @@ function onVisibilityChange() {
     return;
   }
   startPolling();
+  syncClock();
 }
 
 /** Selects a run: writes the hash and asks for its data right away. */
@@ -1582,7 +1756,7 @@ function selectJob(job) {
   state.jobId = job.job_id;
   state.jobSummary = job;
   state.endSeen = false;
-  paintRunEnd(job);
+  paintIndicators(job);
   state.agentId = null;
   state.stepId = null;
   state.openTools = new Set();

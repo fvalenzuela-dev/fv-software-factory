@@ -372,32 +372,41 @@ def test_format_usd_is_shared_and_shows_the_dash_for_a_missing_value():
 
 
 END_RESULT_KEYS = [board.RESULT_APPROVED, board.RESULT_ESCALATED, board.RESULT_STOPPED]
-END_RESULT_WORDS = {
-    board.RESULT_APPROVED: "aceptada",
-    board.RESULT_ESCALATED: "no aceptada",
-    board.RESULT_STOPPED: "cortada",
-}
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed; the behavior tests run the real JavaScript")
 ENDED_STATUS_PHRASE = "La corrida terminó y el visor se apagó"
 TABLERO_COMMAND = "/fabrica:tablero"
+INDICATOR_COUNT = 8
+INDICATOR_SOURCES = ("statusIndicator", "formatCompactCount", "formatStartedAt", "liveDuration", "fill")
+INDICATOR_CONSTANTS = (
+    "TEXT_NO_VALUE", "STATUS_INDICATORS", "STATUS_INDICATOR_DEFAULT", "TEXT_STARTED_AT", "COMPACT_UNITS",
+    "SECOND_MS", "COMPACT_DECIMALS", "LOCALE",
+)
 
 
-def test_the_end_notice_texts_are_the_compact_success_and_rejected_labels():
+def run_js(expression: str, sources: tuple = INDICATOR_SOURCES, constants: tuple = INDICATOR_CONSTANTS):
+    """Run the given helpers of ``traces.js`` with node and return the JSON of ``expression``."""
+    text = read_traces()
+    declared = []
+    for name in constants:
+        found = re.search(rf"^const {name} = .*?;\n", text, re.MULTILINE | re.DOTALL)
+        if found:
+            declared.append(found.group(0))
+    functions = [function_body(text, name) for name in sources]
+    script = "\n".join(declared + functions + [f"console.log(JSON.stringify({expression}));"])
+    env = {"TZ": "UTC", "PATH": "/usr/bin:/bin"}
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=30, env=env)
+    return json.loads(done.stdout)
+
+
+def test_the_end_notice_is_gone_and_the_indicators_replace_it():
     text = read_traces()
 
-    assert 'const TEXT_END_SUCCESS = "Finalizado con éxito";' in text
-    assert 'const TEXT_END_REJECTED = "Rechazado";' in text
-    assert 'const CLASS_END_OK = "end-ok";' in text
-    assert 'const CLASS_END_FAILED = "end-failed";' in text
-
-
-def test_the_end_notice_no_longer_shows_branch_run_id_nor_command():
-    text = read_traces()
-
-    assert "endSummaryText" not in text
-    assert "TEXT_END_SUMMARY" not in text
-    assert "TEXT_END_COMMAND" not in text
-    assert "END_RESULT_LABELS" not in text
-    assert "rescuedCopyCommand(" not in function_body(text, "paintRunEnd")
+    assert "paintRunEnd" not in text
+    assert "tracesElements.end" not in text
+    assert "traces-end" not in text
+    assert "CLASS_END_" not in text and "TEXT_END_" not in text
+    assert function_body(text, "paintIndicators") != ""
 
 
 def test_the_ended_status_text_says_the_viewer_is_off_and_names_the_rescued_copy_command():
@@ -410,41 +419,79 @@ def test_the_ended_status_text_says_the_viewer_is_off_and_names_the_rescued_copy
     assert TABLERO_COMMAND in text
 
 
-def test_the_end_notice_shows_only_for_a_job_that_is_not_running_and_never_injects_html():
+def test_paint_indicators_builds_the_eight_capsules_without_injecting_html():
     text = read_traces()
-    body = function_body(text, "paintRunEnd")
+    body = function_body(text, "paintIndicators")
 
-    assert body != ""
-    assert "tracesElements.end" in body
-    assert "hidden" in body and "STATUS_RUNNING" in body
+    assert "tracesElements.indicators" in body
     assert "replaceChildren" in body and "el(" in body
-    assert all(api not in body for api in HTML_INJECTION_APIS)
-    assert "TEXT_END_SUCCESS" in body and "TEXT_END_REJECTED" in body
-    assert "RESULT_APPROVED" in body or "STATUS_APPROVED" in body
-    assert "CLASS_END_OK" in body and "CLASS_END_FAILED" in body
-    assert "TABLERO_COMMAND" in text
+    assert all(api not in text for api in HTML_INJECTION_APIS)
+    assert "tokens_detail" in text and "cache_read" in text and "cache_creation" in text
+    assert "svg(" in text
+    assert len(re.findall(r"indicatorCapsule\(", body)) >= INDICATOR_COUNT
 
 
-def test_the_end_notice_links_the_pull_request_only_when_its_protocol_is_https():
+def test_the_status_capsule_links_the_pull_request_only_through_safe_pull_request_url():
     text = read_traces()
-    body = function_body(text, "paintRunEnd")
-    parser = function_body(text, "safePullRequestUrl")
+    body = function_body(text, "paintIndicators") + function_body(text, "statusCapsule")
 
     assert "pr_url" in body and "safePullRequestUrl(" in body
-    assert "new URL(" in parser
-    assert "protocol === URL_PROTOCOL_HTTPS" in parser
-    assert 'const URL_PROTOCOL_HTTPS = "https:";' in text
+    assert "noopener noreferrer" in body
     assert "href" in body
-    assert body.index("TEXT_END_SUCCESS") < body.index("safePullRequestUrl(")
 
 
-def test_end_seen_is_set_when_the_selected_job_is_not_running_and_refresh_jobs_paints_the_end():
+def test_end_seen_is_set_when_the_selected_job_is_not_running_and_the_indicators_are_painted_on_poll_and_select():
     text = read_traces()
 
     assert re.search(r"endSeen:\s*false", text) is not None
     assert "state.endSeen = true" in text
-    assert "paintRunEnd(" in function_body(text, "refreshJobs")
-    assert "paintRunEnd(" in function_body(text, "selectJob")
+    assert "paintIndicators(" in function_body(text, "refreshJobs")
+    assert "paintIndicators(" in function_body(text, "selectJob")
+
+
+def test_the_live_clock_uses_its_own_one_second_timer_that_is_cleared():
+    text = read_traces()
+
+    assert re.search(r"setInterval\([^;]*CLOCK_INTERVAL_MS", text) is not None
+    assert re.search(r"const CLOCK_INTERVAL_MS = 1000;", text) is not None
+    assert "clearInterval(" in function_body(text, "stopClock")
+    assert "stopClock(" in function_body(text, "paintIndicators")
+
+
+@needs_node
+@pytest.mark.parametrize("status, text, variant", [
+    ("approved", "aceptada", "ok"),
+    ("stopped", "cortada", "bad"),
+    ("escalated", "rechazada", "bad"),
+    ("running", "en curso", "info"),
+    ("anything-else", "rechazada", "bad"),
+])
+def test_status_indicator_maps_each_status_to_its_text_and_variant(status, text, variant):
+    result = run_js(f"statusIndicator({json.dumps(status)})")
+
+    assert result == {"text": text, "variant": variant}
+
+
+@needs_node
+@pytest.mark.parametrize("value, expected", [
+    (950, "950"), (12345, "12,3 k"), (3400000, "3,4 M"), (None, "\u2014"), (0, "0"),
+])
+def test_format_compact_count_abbreviates_thousands_and_millions(value, expected):
+    assert run_js(f"formatCompactCount({json.dumps(value)})") == expected
+
+
+@needs_node
+def test_format_started_at_gives_the_day_month_and_time_and_a_dash_when_missing():
+    started = run_js('formatStartedAt("2026-12-12T18:23:46Z")')
+
+    assert re.fullmatch(r"inició 12 \S+ 18:23:46", started) is not None
+    assert run_js("formatStartedAt(null)") == "\u2014"
+
+
+@needs_node
+def test_live_duration_adds_the_time_since_the_last_poll_to_the_reported_duration():
+    assert run_js("liveDuration(60, 1000, 4500)") == 63.5
+    assert run_js("liveDuration(60, 1000, 500)") == 60
 
 
 def test_poll_traces_says_the_viewer_is_off_only_after_seeing_the_end():
@@ -961,7 +1008,6 @@ def test_tooltip_shows_the_context_with_and_without_percent_in_spanish():
     assert "Contexto: {tokens} tokens" in text
 
 
-NODE = shutil.which("node")
 ROUND_SOURCES = ("laneSpan", "roundsOf")
 ROUND_CONSTANTS = ("KIND_AGENT_RUN", "MAIN_AGENT_PREFIX", "SECOND_MS")
 BASE_TIME = "2026-01-01T00:00:00Z"
@@ -996,9 +1042,6 @@ def lane(**fields) -> dict:
 def epoch(text: str) -> int:
     """Return the milliseconds since the epoch of an ISO time."""
     return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * SECOND_MS)
-
-
-needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed; the behavior tests run the real JavaScript")
 
 
 @needs_node

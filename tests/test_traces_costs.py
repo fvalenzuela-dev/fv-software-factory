@@ -336,3 +336,55 @@ def test_overall_stats_with_two_huge_jobs_below_the_limit_still_adds_up(conn):
 
     assert stats["cost_usd"] == 1e308
     assert stats["avg_job_cost_usd"] == 5e307
+
+
+TOKEN_DETAIL_KEYS = {"input", "output", "cache_read", "cache_creation"}
+
+
+def only_job(conn):
+    [job] = traces_query.list_jobs(conn, now="2026-12-03T11:00:00Z")
+    return job
+
+
+def test_list_jobs_sums_the_token_detail_by_key_counting_none_as_zero(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+    add_agent(conn, "a1", "implementer", 1, 2, tokens=(10, 3, 100, 7, 0, 0))
+    add_agent(conn, "a2", "reviewer", 3, 4, tokens=(5, None, 50, 0, 0, 0))
+
+    job = only_job(conn)
+
+    assert job["tokens_detail"] == {"input": 15, "output": 3, "cache_read": 150, "cache_creation": 7}
+    assert job["tokens"] == 175
+
+
+def test_list_jobs_token_detail_is_none_per_key_without_data(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+    add_agent(conn, "a1", "implementer", 1, 2)
+
+    job = only_job(conn)
+
+    assert set(job["tokens_detail"]) == TOKEN_DETAIL_KEYS
+    assert set(job["tokens_detail"].values()) == {None}
+    assert job["tokens"] == 0
+
+
+def test_list_jobs_token_detail_keeps_none_only_for_the_keys_without_data(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+    add_agent(conn, "a1", "implementer", 1, 2, tokens=(4, None, None, None, 0, 0))
+
+    job = only_job(conn)
+
+    assert job["tokens_detail"] == {"input": 4, "output": None, "cache_read": None, "cache_creation": None}
+
+
+def test_list_jobs_token_detail_changes_while_the_job_is_running(conn):
+    add_event(conn, "job_start", 0, JOB, detail={"title": "T"})
+    add_agent(conn, "a1", "implementer", 1, 2, tokens=(1, 1, 1, 1, 0, 0))
+    before = only_job(conn)
+
+    add_agent(conn, "a2", "reviewer", 3, 4, tokens=(2, 2, 2, 2, 0, 0))
+    after = only_job(conn)
+
+    assert before["tokens_detail"]["input"] == 1
+    assert after["tokens_detail"] == {"input": 3, "output": 3, "cache_read": 3, "cache_creation": 3}
+    assert after["status"] == "running"
