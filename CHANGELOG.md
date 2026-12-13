@@ -4,6 +4,12 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.1.0] - 2026-12-13
+
+### Agregado
+
+- Lanzador: `launch.py probar <run_id | rama>` levanta la aplicación de una rama en un contenedor aislado (misma imagen y cortafuegos, sin tokens) y da su URL en `127.0.0.1`, según `.fabrica/probar.json` validado con `schemas/probar.schema.json`; `launch.py detener <id>` la apaga y la borra (solo contenedores `fabrica-probar-*`). Módulo nuevo `sandbox/probar.py` y `docker_command.probe_run_args` y `clone_branch_args`.
+
 ## [1.0.1] - 2026-12-13
 
 ### Corregido

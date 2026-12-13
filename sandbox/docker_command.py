@@ -86,6 +86,25 @@ def run_args(config: SandboxConfig) -> List[str]:
     return args
 
 
+def probe_run_args(config: SandboxConfig, host_port: int, app_port: int) -> List[str]:
+    """Build the ``docker run`` arguments of a probe container: ``run_args`` plus the app port.
+
+    The app port is published only on the loopback of the host (``127.0.0.1``), never on every
+    interface. Like ``run_args`` it receives no token.
+
+    Args:
+        config: Validated sandbox settings (the container name already is the probe one).
+        host_port: Free port of the host.
+        app_port: Port the application listens on inside the container.
+
+    Returns:
+        The argument list, ending with the image name.
+    """
+    args = run_args(config)
+    publish = ["-p", f"{VIEWER_BIND_ADDRESS}:{host_port}:{app_port}"]
+    return args[:-1] + publish + args[-1:]
+
+
 def exec_args(
     config: SandboxConfig,
     command: Sequence[str],
@@ -184,6 +203,33 @@ def clone_args(config: SandboxConfig) -> List[List[str]]:
     )
     make_harness = exec_args(config, ["mkdir", "-p", HARNESS_DIR], user=FACTORY_USER)
     return [clone, make_harness]
+
+
+def clone_branch_args(config: SandboxConfig, branch: str) -> List[str]:
+    """Build the command that clones one branch of the repo inside the container.
+
+    It runs as the unprivileged factory user, with ``safe.directory`` only for the read-only
+    ``/src`` mount, like ``clone_args``.
+
+    Args:
+        config: Validated sandbox settings.
+        branch: Branch to clone (the value of ``--branch``, so it cannot act as an option).
+
+    Returns:
+        The ``docker exec`` argument list.
+    """
+    command = [
+        "git",
+        "-c",
+        SAFE_DIRECTORY_OPTION,
+        "clone",
+        "--branch",
+        branch,
+        "--single-branch",
+        REPO_MOUNT_POINT,
+        WORKSPACE_REPO,
+    ]
+    return exec_args(config, command, user=FACTORY_USER)
 
 
 def build_args(config: SandboxConfig) -> List[str]:
