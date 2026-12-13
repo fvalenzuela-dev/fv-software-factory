@@ -169,7 +169,7 @@ El CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) corre esto mism
 
 ### Versión y CHANGELOG
 
-Claude Code solo detecta una actualización si cambia `version` en `.claude-plugin/plugin.json`. Cuando una corrida se **acepta**, el coordinador sube la versión en un commit propio `chore(<ámbito>): versión X.Y.Z` (PARCHE si es `fix`, MENOR si es `feature`; el MAYOR nunca es automático) y pasa lo de `[Sin publicar]` de [`CHANGELOG.md`](./CHANGELOG.md) a una sección con la fecha de hoy. Si no puede (versión no reconocible, manifiestos que no coinciden o `CHANGELOG.md` sin exactamente un `## [Sin publicar]`), abre el PR igual, lo anota en `docs/tareas/<id>.md` y la versión se sube a mano con SemVer.
+Claude Code solo detecta una actualización si cambia `version` en `.claude-plugin/plugin.json`. Cuando una corrida se **acepta**, el coordinador sube la versión en un commit propio `chore(<ámbito>): versión X.Y.Z` (PARCHE si es `fix`, MENOR si es `feature`; el MAYOR nunca es automático) y pasa lo de `[Sin publicar]` de [`CHANGELOG.md`](./CHANGELOG.md) a una sección con la fecha de hoy. Si no puede (versión no reconocible, manifiestos que no coinciden o `CHANGELOG.md` sin exactamente un `## [Sin publicar]` o con ese apartado sin ninguna entrada), abre el PR igual, lo anota en `docs/tareas/<id>.md` y la versión se sube a mano con SemVer.
 
 ## Contribuir
 

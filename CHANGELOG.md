@@ -8,6 +8,10 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 - Integración continua con GitHub Actions (`.github/workflows/ci.yml`): corre la suite con cobertura en cada PR y en cada push a `main` (Python 3.9 y 3.12) y, en los PR, exige 80 % de cobertura sobre las líneas cambiadas con `diff-cover`.
 
+### Corregido
+
+- El coordinador ya no sube la versión si `## [Sin publicar]` de `CHANGELOG.md` no tiene ninguna entrada (viñeta): antes dejaba una sección de versión vacía; ahora lo trata como los demás problemas de versión (`coordinator/versioning.py`, `NO_ENTRIES_MESSAGE`).
+
 ## [0.38.0] - 2026-12-13
 
 ### Cambiado
