@@ -111,7 +111,7 @@ def run_probar(
     project, runner, target: str = BRANCH, fetch: Optional[Fetch] = None, sleeps=None, extra: Sequence[str] = ()
 ) -> int:
     return launch.main(
-        ["probar", target, "--repo", str(project), *extra],
+        ["probar", target, "--aislado", "--repo", str(project), *extra],
         runner=runner,
         environ=ENVIRON,
         now=lambda: FIXED_NOW,

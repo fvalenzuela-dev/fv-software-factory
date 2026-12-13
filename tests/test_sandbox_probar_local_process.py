@@ -60,5 +60,5 @@ def test_real_server_comes_up_answers_and_terminate_restores_the_branch(project)
     assert on_branch == BRANCH
     assert terminate_code == 0
     assert head_of(project) == "main"
-    assert probar_local.port_is_free(port)
+    assert probar_local.system_port_is_free(port)
     assert not (project / ".harness" / "probar" / "local.json").exists()

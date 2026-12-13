@@ -25,6 +25,10 @@ the rescue fails, the container is kept and the notice gives its name. The token
 name in the ``docker exec`` of ``run.py`` (``Context.run_with_claude_token``); the bundle comes from
 a container where agents ran, so it is never trusted (``bundle verify``, ``transfer.fsckObjects``).
 
+``python3 sandbox/launch.py probar <PR | branch | run_id>`` starts the application of a branch on this machine
+(``probar_local``); ``--aislado`` starts it in an isolated container (``probar``) and ``--terminar`` stops the
+local one.
+
 ``python3 sandbox/launch.py rescatar <run_id>`` runs the same closing (``finish_run``) on a container
 that stayed alive (or stopped) after a failure or a dead host; it needs no token and runs no agent.
 
@@ -42,7 +46,7 @@ import stat
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -64,6 +68,7 @@ import infra_experiments  # noqa: E402
 import launch_steps  # noqa: E402
 import plugin_snapshot  # noqa: E402
 import probar  # noqa: E402
+import probar_local  # noqa: E402
 import publish as publish_module  # noqa: E402
 import rescue  # noqa: E402
 import run_flow  # noqa: E402
@@ -90,7 +95,12 @@ PROBE_COMMAND = "probar"
 STOP_PROBE_COMMAND = "detener"
 RESCUE_DESCRIPTION = "Rescue the branch and traces of a run that stayed alive."
 STATUS_DESCRIPTION = "Show the state of a run, without Docker or a token."
-PROBE_DESCRIPTION = "Start the application of a run or branch in an isolated container and print its URL."
+PROBE_DESCRIPTION = (
+    "Start the application of a pull request, branch or run on this machine (in this same folder) and print "
+    "its URL; --aislado uses an isolated container instead and --terminar stops the local one."
+)
+PROBE_TERMINATE_TARGET_ERROR = "--terminar does not take a target or --aislado"
+PROBE_TARGET_REQUIRED_ERROR = "the following arguments are required: target"
 STOP_PROBE_DESCRIPTION = "Stop and remove a probe container started by probar."
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
 RUN_ID_SEPARATOR = "-"
@@ -436,6 +446,7 @@ class Services:
     pick_port: Callable[[], int]
     spawn: SpawnFunction = spawn_detached
     read_start_token: TokenReader = run_control.read_start_token
+    local: probar_local.LocalBorders = field(default_factory=probar_local.LocalBorders)
 
     def context(self, config: sandbox_config.SandboxConfig) -> experiments.Context:
         """Build the shared context of the experiments machinery for ``config``."""
@@ -1410,17 +1421,40 @@ def parse_status_arguments(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def parse_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
-    """Parse the command line of ``probar`` (arguments after the ``probar`` word)."""
+    """Parse the command line of ``probar`` (arguments after the ``probar`` word).
+
+    Args:
+        argv: Arguments after the command word.
+
+    Returns:
+        The parsed options. ``target`` is required unless ``--terminar`` is given; ``--terminar`` takes
+        neither a target nor ``--aislado`` (a usage error otherwise, exit code ``2``).
+    """
     parser = argparse.ArgumentParser(prog="launch.py " + PROBE_COMMAND, description=PROBE_DESCRIPTION)
-    parser.add_argument("target", help="run id (its folder under .harness/corridas) or a branch of the host repo")
+    parser.add_argument(
+        "target",
+        nargs="?",
+        help="pull request number, branch of the host repo or run id (its folder under .harness/corridas)",
+    )
     parser.add_argument(
         "--contract",
         type=Path,
         default=None,
         help="contract file inside <repo>/.harness/probar/ used instead of .fabrica/probar.json of the branch",
     )
+    parser.add_argument(
+        "--aislado", action="store_true", help="run the application in an isolated Docker container"
+    )
+    parser.add_argument(
+        "--terminar", action="store_true", help="stop the local probe in progress and return to the previous branch"
+    )
     add_repo_option(parser)
-    return parser.parse_args(argv)
+    options = parser.parse_args(argv)
+    if options.terminar and (options.target is not None or options.aislado):
+        parser.error(PROBE_TERMINATE_TARGET_ERROR)
+    if not options.terminar and options.target is None:
+        parser.error(PROBE_TARGET_REQUIRED_ERROR)
+    return options
 
 
 def parse_stop_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
@@ -2188,16 +2222,51 @@ def resolve_probe_branch(options: argparse.Namespace, services: Services) -> str
     return branch
 
 
+def stored_run_branch(options: argparse.Namespace, target: str) -> Optional[str]:
+    """Give the branch of a run id that has a ``resultado.json``, or ``None`` for any other target.
+
+    Args:
+        options: Parsed options of ``probar`` (``repo``, ``output_dir``).
+        target: What the person typed.
+
+    Returns:
+        The branch stored in the result.
+
+    Raises:
+        probar_local.LocalError: If the result exists but is invalid.
+    """
+    repo = options.repo.resolve()
+    output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
+    result_path = output_dir / target / RESULT_FILE_NAME
+    if not (board.is_safe_run_id(target) and os.path.lexists(result_path)):
+        return None
+    try:
+        return read_stored_result(result_path, target)[2]
+    except LaunchError as error:
+        raise probar_local.LocalError(str(error)) from error
+
+
 def probe_run(options: argparse.Namespace, services: Services) -> int:
-    """Run ``probar``: start the app of a run or branch and print its URL.
+    """Run ``probar``: start the app locally (default), in a container (``--aislado``) or stop the local one.
 
     Args:
         options: Parsed options of ``probar``.
         services: Borders of the launcher.
 
     Returns:
-        The exit code of ``probar.run_probe`` (``2`` also if the target cannot be resolved).
+        The exit code of ``probar_local.run_local`` or ``run_terminate``, or of ``probar.run_probe`` with
+        ``--aislado`` (``2`` also if the target cannot be resolved).
     """
+    if options.terminar:
+        return probar_local.run_terminate(options.repo.resolve(), services.local)
+    if not options.aislado:
+        return probar_local.run_local(
+            options.target,
+            options.repo.resolve(),
+            options.contract,
+            services.local,
+            lambda target: stored_run_branch(options, target),
+        )
     try:
         branch = resolve_probe_branch(options, services)
     except LaunchError as error:
@@ -2237,6 +2306,7 @@ def main(
     pick_port: Callable[[], int] = pick_free_port,
     spawn: SpawnFunction = spawn_detached,
     read_start_token: TokenReader = run_control.read_start_token,
+    local: Optional[probar_local.LocalBorders] = None,
 ) -> int:
     """Run ``launch.py [rescatar|estado <run_id>|probar <target>|detener <id>] ...``: a launch by default, a rescue, the state of a run or a probe.
 
@@ -2252,6 +2322,8 @@ def main(
         pick_port: Chooses the host port of the live viewer.
         spawn: Starts the detached process of ``--detach``.
         read_start_token: Gives the start fingerprint of a process (``estado`` checks the launcher with it).
+        local: Borders of the local mode of ``probar``; defaults to the real ones, with ``git``,
+            ``sleep`` and ``read_start_token`` of this call.
 
     Returns:
         The exit code described in the module docstring.
@@ -2268,6 +2340,7 @@ def main(
         pick_port=pick_port,
         spawn=spawn,
         read_start_token=read_start_token,
+        local=local or probar_local.LocalBorders(git=git, sleep=sleep, read_start_token=read_start_token),
     )
     if arguments and arguments[0] == RESCUE_COMMAND:
         return rescue_run(parse_rescue_arguments(arguments[1:]), services)

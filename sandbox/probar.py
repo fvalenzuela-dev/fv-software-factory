@@ -94,13 +94,17 @@ class ProbeError(Exception):
     """A probe request that cannot start; the message says what is wrong."""
 
 
-def read_contract(repo: Path, branch: str, git: GitRunner) -> Dict[str, Any]:
+def read_contract(
+    repo: Path, branch: str, git: GitRunner, reference_template: str = CONTRACT_REF_TEMPLATE
+) -> Dict[str, Any]:
     """Read and validate ``.fabrica/probar.json`` of ``branch`` from the host repo (no Docker).
 
     Args:
         repo: Project folder on the host.
         branch: Branch that exists in the host repo.
         git: Git runner of the host.
+        reference_template: Where the file is read from (``{branch}`` and ``{path}``); by default
+            the local branch, and the local mode also reads ``refs/remotes/origin/<branch>``.
 
     Returns:
         The decoded contract.
@@ -108,7 +112,7 @@ def read_contract(repo: Path, branch: str, git: GitRunner) -> Dict[str, Any]:
     Raises:
         ProbeError: If the file is missing, is not JSON or breaks the schema or the ``ready_path`` rule.
     """
-    reference = CONTRACT_REF_TEMPLATE.format(branch=branch, path=CONTRACT_PATH)
+    reference = reference_template.format(branch=branch, path=CONTRACT_PATH)
     try:
         text = git(str(repo), ["show", reference])
     except board.BoardError as error:
