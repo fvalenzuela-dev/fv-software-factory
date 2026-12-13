@@ -10,6 +10,7 @@ import subprocess
 
 import board
 import e2e_support as support
+import summary
 
 SLUG = "saludo-simple"
 BRANCH = "feature/" + SLUG
@@ -90,8 +91,8 @@ def test_a_reviewer_that_always_rejects_ends_with_three_rejections(tmp_path):
     implementers = [call for call in calls if call["agent"] == "implementer"]
     assert len(implementers) == EXPECTED_RETURNS
     assert [call["resume"] for call in implementers] == [False, True, True]
-    state = (repo / ".harness" / "board.json").read_text(encoding="utf-8")
-    assert board.REASON_THREE_REJECTIONS in state
+    report = (repo / SUMMARY_PATH).read_text(encoding="utf-8")
+    assert summary.REASON_TEXTS[board.REASON_THREE_REJECTIONS] in report
     assert_clean_local_run(repo, bin_dir)
 
 
