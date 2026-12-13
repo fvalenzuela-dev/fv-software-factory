@@ -932,7 +932,7 @@ MARKETPLACE_MANIFEST = ".claude-plugin/marketplace.json"
 MARKETPLACE_SOURCE = "./"
 README_FILE = "README.md"
 README_MARKETPLACE_COMMANDS = [
-    "/plugin marketplace add kuroroluzbell/fv-software-factory",
+    "/plugin marketplace add fvalenzuela-dev/fv-software-factory",
     "/plugin install fabrica@fabrica-marketplace",
 ]
 README_ALIAS_NAMES = ["FABRICA_CLAUDE_TOKEN", "FABRICA_GH_TOKEN"]

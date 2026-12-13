@@ -77,7 +77,7 @@ $env:FABRICA_GH_TOKEN = Get-Secret -Name fabrica-gh-token -AsPlainText
 1. Instale el plugin, dentro de Claude Code:
 
    ```
-   /plugin marketplace add kuroroluzbell/fv-software-factory
+   /plugin marketplace add fvalenzuela-dev/fv-software-factory
    /plugin install fabrica@fabrica-marketplace
    ```
 
