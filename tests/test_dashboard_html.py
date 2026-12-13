@@ -102,31 +102,41 @@ def function_body(text: str, name: str) -> str:
     return block.group(0) if block else ""
 
 
-END_NOTICE_ELEMENT = re.compile(r"<[^>]*id=\"traces-end\"[^>]*>")
+INDICATORS_ELEMENT = re.compile(r"<header>.*?</header>", re.DOTALL)
+INDICATOR_VARIANTS = ("ok", "bad", "info")
 
 
-def test_traces_end_notice_is_a_hidden_status_element_separate_from_the_traces_notice():
+def test_the_header_holds_the_title_and_the_container_of_the_run_indicators():
+    header = INDICATORS_ELEMENT.search(read_dashboard())
+
+    assert header is not None
+    assert "<h1>" in header.group(0)
+    assert 'id="run-indicators"' in header.group(0)
+    assert 'aria-label="Indicadores de la corrida"' in header.group(0)
+
+
+def test_the_old_end_notice_is_gone_from_the_page():
     text = read_dashboard()
 
-    element = END_NOTICE_ELEMENT.search(text)
-
-    assert element is not None
-    assert "hidden" in element.group(0)
-    assert 'role="status"' in element.group(0)
-    assert 'id="traces-notice"' in text
-    assert element.group(0) != re.search(r"<[^>]*id=\"traces-notice\"[^>]*>", text).group(0)
+    assert "traces-end" not in text
+    assert "end-ok" not in text and "end-failed" not in text
 
 
-def test_traces_end_notice_has_its_own_compact_green_and_red_styles_without_the_warning_colors():
+def test_the_indicator_capsules_have_styles_for_each_status_variant_and_a_monospace_value():
     text = read_dashboard()
-    notice = re.search(r"^(#traces-notice[^{\n]*)\{", text, re.MULTILINE)
-    rules = [line for line in text.splitlines() if "#traces-end" in line]
 
-    assert notice is not None and "#traces-end" not in notice.group(1)
-    assert any("#traces-end.end-ok" in line for line in rules)
-    assert any("#traces-end.end-failed" in line for line in rules)
-    assert all("--warn-" not in line for line in rules)
-    assert "--ok-bg" in text and "--bad-bg" in text
+    assert ".indicator" in text
+    for variant in INDICATOR_VARIANTS:
+        assert f".indicator-{variant}" in text
+    value_rules = [line for line in text.splitlines() if ".indicator-value" in line]
+    assert any("monospace" in line for line in value_rules)
+
+
+def test_the_info_colors_exist_in_the_light_and_dark_themes():
+    text = read_dashboard()
+
+    assert len(re.findall(r"--info-bg:", text)) >= 2
+    assert len(re.findall(r"--info-fg:", text)) >= 2
 
 
 SCREEN_IDS = ("runs-cards", "run-cascade", "run-detail")
@@ -172,7 +182,7 @@ def test_statistics_live_in_a_collapsible_section_of_the_same_screen():
     assert text.index('id="stats-section"') > text.index('id="run-detail"')
 
 
-def test_keeps_the_ids_the_scripts_and_the_end_notice_use():
+def test_keeps_the_ids_the_scripts_use():
     text = read_dashboard()
 
     missing = [name for name in ("traces-status", "stats-refresh", "stats-overall", "stats-jobs", "stats-job") if f'id="{name}"' not in text]
@@ -212,7 +222,7 @@ def test_the_page_has_no_notify_button_nor_phase_block_styles_and_keeps_the_stat
     assert "traces-notify" not in text
     assert ".phase-block" not in text
     assert 'id="traces-status"' in text
-    assert 'id="traces-end"' in text
+    assert 'id="run-indicators"' in text
 
 
 def test_the_page_still_declares_the_online_status_text_that_stats_js_uses():
