@@ -1370,13 +1370,13 @@ def test_agent_rows_are_compact_and_their_content_fits_inside_the_row():
     )
     c = number_constants(text, names)
 
-    assert (c["ROW_BOX_HEIGHT"], c["ROUND_HEIGHT"]) == (56, 51)
+    assert (c["ROW_BOX_HEIGHT"], c["ROUND_HEIGHT"]) == (67, 61)
     assert c["ROUND_PADDING"] + c["ROUND_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
     assert c["ROUND_LINE_TITLE"] < c["ROUND_LINE_PHRASE"] < c["ROUND_HEIGHT"]
     assert c["ROUND_MARKS_Y"] - 2 + c["BAR_HEIGHT"] + 4 <= c["ROUND_HEIGHT"]
     assert c["HEADER_NAME_Y"] < c["HEADER_MODEL_Y"] < c["HEADER_CONTEXT_Y"] < c["HEADER_BAR_Y"]
     assert c["HEADER_BAR_Y"] + c["CONTEXT_BAR_HEIGHT"] <= c["ROW_BOX_HEIGHT"]
-    assert c["CODE_ROW_HEIGHT"] == 40
+    assert c["CODE_ROW_HEIGHT"] == 48
     assert c["STEP_PADDING"] + c["STEP_BOX_HEIGHT"] <= c["CODE_ROW_HEIGHT"]
 
 
@@ -1385,11 +1385,11 @@ PREVIOUS_MEASURES = {
     "LABEL_WIDTH": 189, "LOGO_SIZE": 13, "CONTEXT_BAR_WIDTH": 123, "CONTEXT_BAR_HEIGHT": 6,
 }
 COMPACT_MEASURES = {
-    "ROW_BOX_HEIGHT": 56, "ROUND_HEIGHT": 51, "CODE_ROW_HEIGHT": 40, "ROW_HEIGHT": 24, "AXIS_HEIGHT": 24,
+    "ROW_BOX_HEIGHT": 67, "ROUND_HEIGHT": 61, "CODE_ROW_HEIGHT": 48, "ROW_HEIGHT": 29, "AXIS_HEIGHT": 29,
     "LABEL_WIDTH": 208, "LOGO_SIZE": 14, "CONTEXT_BAR_WIDTH": 135, "CONTEXT_BAR_HEIGHT": 7,
-    "ROUND_LINE_TITLE": 13, "ROUND_LINE_PHRASE": 24, "ROUND_MARKS_Y": 34, "BAR_HEIGHT": 14,
+    "ROUND_LINE_TITLE": 13, "ROUND_LINE_PHRASE": 24, "ROUND_MARKS_Y": 34, "BAR_HEIGHT": 17,
     "HEADER_NAME_Y": 14, "HEADER_MODEL_Y": 28, "HEADER_CONTEXT_Y": 40, "HEADER_BAR_Y": 45,
-    "STEP_PADDING": 6, "STEP_BOX_HEIGHT": 29, "STEP_TEXT_Y": 19, "ROUND_CHAR_WIDTH": 8,
+    "STEP_PADDING": 7, "STEP_BOX_HEIGHT": 35, "STEP_TEXT_Y": 19, "ROUND_CHAR_WIDTH": 8,
 }
 
 
@@ -1399,7 +1399,21 @@ def test_the_cascade_measures_are_about_ten_percent_bigger_than_before():
     for name, expected in COMPACT_MEASURES.items():
         assert c[name] == expected, name
     for name, previous in PREVIOUS_MEASURES.items():
-        assert 1.05 <= c[name] / previous <= 1.2, name
+        if name not in GRID_BEFORE_ENLARGING:
+            assert 1.05 <= c[name] / previous <= 1.2, name
+
+
+GRID_BEFORE_ENLARGING = {
+    "ROW_BOX_HEIGHT": 56, "ROUND_HEIGHT": 51, "CODE_ROW_HEIGHT": 40, "ROW_HEIGHT": 24, "AXIS_HEIGHT": 24,
+    "BAR_HEIGHT": 14, "STEP_BOX_HEIGHT": 29,
+}
+
+
+def test_the_cascade_grid_is_between_15_and_30_percent_bigger_than_before_enlarging_it():
+    c = number_constants(read_traces(), tuple(GRID_BEFORE_ENLARGING))
+
+    for name, before in GRID_BEFORE_ENLARGING.items():
+        assert 1.15 <= c[name] / before <= 1.30, name
 
 
 def test_the_cascade_has_no_fixed_logical_width_and_draws_the_svg_in_real_pixels():
