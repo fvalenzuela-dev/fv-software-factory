@@ -190,3 +190,21 @@ def test_an_accepted_feature_leaves_the_version_commit_before_the_summary_and_pu
     assert git(world.root, "status", "--porcelain", "--untracked-files=no") == ""
     assert result.pushed is True
     assert result.problems == ()
+
+
+def test_an_accepted_node_run_commits_package_json_its_lock_and_the_changelog_together(tmp_path):
+    world = World(tmp_path)
+    package = '{\n  "name": "demo",\n  "version": "2.0.0"\n}\n'
+    lock = '{\n  "name": "demo",\n  "version": "2.0.0",\n  "packages": {\n    "": {\n      "version": "2.0.0"\n    }\n  }\n}\n'
+    git(world.root, "rm", "-q", PLUGIN)
+    world.head = write_and_commit(
+        world.root, "chore: node project", {"package.json": package, "package-lock.json": lock},
+    )
+    world.digest = git_client.snapshot(str(world.root)).config_digest
+
+    result = world.close(world.ending())
+
+    assert sorted(git(world.root, "show", "--name-only", "--format=", result.version_commit).splitlines()) == [
+        CHANGELOG, "package-lock.json", "package.json",
+    ]
+    assert git(world.root, "show", f"{BRANCH}:package-lock.json") == lock.replace("2.0.0", "2.1.0")

@@ -1331,6 +1331,66 @@ def test_close_run_keeps_the_result_when_the_version_commit_fails(scene):
     assert ("version_bump", False) in run.gate_results()
 
 
+PYPROJECT_PATH = "pyproject.toml"
+UV_LOCK_PATH = "uv.lock"
+PYPROJECT_TEXT = '[project]\nname = "demo"\nversion = "0.16.0"\n'
+UV_LOCK_TEXT = '[[package]]\nname = "demo"\nversion = "{version}"\nsource = {{ editable = "." }}\n'
+
+
+def python_scene(scene, tmp_path, lock_text):
+    """A scene whose project is a ``pyproject.toml`` with the given ``uv.lock`` text (bytes allowed)."""
+    run = scene(plugin_text=None)
+    (tmp_path / PYPROJECT_PATH).write_text(PYPROJECT_TEXT, encoding="utf-8")
+    if isinstance(lock_text, bytes):
+        (tmp_path / UV_LOCK_PATH).write_bytes(lock_text)
+    else:
+        (tmp_path / UV_LOCK_PATH).write_text(lock_text, encoding="utf-8")
+    return run
+
+
+def test_close_run_commits_the_manifest_the_lockfile_and_the_changelog_together(scene, tmp_path):
+    run = python_scene(scene, tmp_path, UV_LOCK_TEXT.format(version="0.16.0"))
+
+    result = run.close()
+
+    expected = (run.root, (PYPROJECT_PATH, UV_LOCK_PATH, CHANGELOG_PATH), VERSION_MESSAGE)
+    assert [call for call in run.git.calls if call[0] == "commit_files"] == [("commit_files", expected)]
+    assert (tmp_path / UV_LOCK_PATH).read_text(encoding="utf-8") == UV_LOCK_TEXT.format(version="0.17.0")
+    assert result.version_commit == VERSION_SHA
+
+
+def test_close_run_does_not_bump_when_the_lockfile_is_out_of_step(scene, tmp_path):
+    run = python_scene(scene, tmp_path, UV_LOCK_TEXT.format(version="0.15.0"))
+
+    result = run.close()
+
+    assert not [call for call in run.git.calls if call[0] == "commit_files"]
+    assert result.version_commit is None
+    assert result.problems[0].startswith("No se subió la versión: uv.lock: ")
+    assert (tmp_path / PYPROJECT_PATH).read_text(encoding="utf-8") == PYPROJECT_TEXT
+
+
+@pytest.mark.parametrize("kind", ["too_big", "not_utf8", "link"])
+def test_close_run_reports_a_lockfile_it_cannot_read_instead_of_skipping_it(scene, tmp_path, kind):
+    run = python_scene(scene, tmp_path, b"")
+    lock = tmp_path / UV_LOCK_PATH
+    if kind == "too_big":
+        lock.write_text("#" * (closing.MAX_VERSION_FILE_BYTES + 1), encoding="utf-8")
+    elif kind == "not_utf8":
+        lock.write_bytes(b"\xff\xfe")
+    else:
+        target = tmp_path.parent / (tmp_path.name + "-lock")
+        target.write_text(UV_LOCK_TEXT.format(version="0.16.0"), encoding="utf-8")
+        lock.unlink()
+        lock.symlink_to(target)
+
+    result = run.close()
+
+    assert not [call for call in run.git.calls if call[0] == "commit_files"]
+    assert result.version_commit is None
+    assert result.problems[0].startswith("No se subió la versión: uv.lock: ")
+
+
 def test_close_run_does_not_follow_a_link_in_place_of_a_manifest(scene, tmp_path):
     outside = tmp_path.parent / (tmp_path.name + "-outside.json")
     outside.write_text('{"version": "0.16.0"}', encoding="utf-8")
