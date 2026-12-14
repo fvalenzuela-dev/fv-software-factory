@@ -142,7 +142,9 @@ BUNDLE_CONTAINER_PATH = f"{BUNDLE_DIR}/{BUNDLE_FILE_NAME}"
 BRANCH_REF_TEMPLATE = "refs/heads/{branch}"
 REMOTE_BRANCH_REF_TEMPLATE = "refs/remotes/origin/{branch}"
 START_TIP_KEY = "start_tip"
-SUMMARY_FILE_REF_TEMPLATE = "refs/heads/{branch}:docs/tareas/{job_id}.md"
+SUMMARY_PATH_TEMPLATE = "docs/tareas/{job_id}.md"
+SUMMARY_FILE_REF_TEMPLATE = "refs/heads/{branch}:" + SUMMARY_PATH_TEMPLATE
+REASON_SEPARATOR = "; "
 LOCAL_COPY_ARGS_TEMPLATE = ["branch", "--no-track", "{branch}", REMOTE_BRANCH_REF_TEMPLATE]
 BRANCH_ABSENT_CODE = 1
 STOPPED_BY_TIMEOUT = "timeout"
@@ -680,6 +682,15 @@ def ref_tip(repo: Path, ref: str, git: GitRunner) -> Optional[str]:
         return None
 
 
+def summary_exists(repo: Path, branch: str, job_id: str, git: GitRunner) -> bool:
+    """Tell whether ``docs/tareas/<job_id>.md`` exists in the tip of ``branch`` (``cat-file -e``; it is a blob)."""
+    try:
+        git(str(repo), ["cat-file", "-e", SUMMARY_FILE_REF_TEMPLATE.format(branch=branch, job_id=job_id)])
+    except board.BoardError:
+        return False
+    return True
+
+
 def check_continue_branch(repo: Path, branch: str, git: GitRunner, job_id: str) -> Optional[str]:
     """Check, with local git only (no network), that a correction run can continue ``branch``.
 
@@ -713,12 +724,11 @@ def check_continue_branch(repo: Path, branch: str, git: GitRunner, job_id: str) 
         current = None
     if current == branch:
         return CONTINUE_IN_USE_MESSAGE.format(branch=branch, path=repo)
-    summary_ref = SUMMARY_FILE_REF_TEMPLATE.format(branch=branch, job_id=job_id)
-    try:
-        git(str(repo), ["cat-file", "-e", summary_ref])
-    except board.BoardError:
-        return None
-    return CONTINUE_SUMMARY_EXISTS_MESSAGE.format(summary=summary_ref.split(":", 1)[1], branch=branch)
+    if summary_exists(repo, branch, job_id, git):
+        return CONTINUE_SUMMARY_EXISTS_MESSAGE.format(
+            summary=SUMMARY_PATH_TEMPLATE.format(job_id=job_id), branch=branch
+        )
+    return None
 
 
 def check_base_freshness(repo: Path, git: GitRunner) -> Optional[str]:
@@ -2459,7 +2469,7 @@ def correction_exists(repo: Path, branch: str, job_id: str, git: GitRunner) -> b
     request_file = repo / board.HARNESS_DIR_NAME / board.REQUESTS_DIR_NAME / REQUEST_FILE_TEMPLATE.format(id=job_id)
     if request_file.exists():
         return True
-    return ref_tip(repo, SUMMARY_FILE_REF_TEMPLATE.format(branch=branch, job_id=job_id), git) is not None
+    return summary_exists(repo, branch, job_id, git)
 
 
 def write_correction_request(repo: Path, branch: str, observation: str, git: GitRunner) -> Path:
@@ -2495,7 +2505,7 @@ def write_correction_request(repo: Path, branch: str, observation: str, git: Git
     except (board.BoardError, correction.CorrectionError) as error:
         raise LaunchError(str(error)) from error
     except request_module.RequestError as error:
-        raise LaunchError("; ".join(error.errors)) from error
+        raise LaunchError(REASON_SEPARATOR.join(error.errors)) from error
     path = repo / board.HARNESS_DIR_NAME / board.REQUESTS_DIR_NAME / REQUEST_FILE_TEMPLATE.format(id=parsed.id)
     content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     try:
