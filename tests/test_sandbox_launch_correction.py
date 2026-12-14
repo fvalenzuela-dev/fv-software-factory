@@ -439,3 +439,31 @@ def test_parse_probe_arguments_rejects_mal_with_a_target_aislado_or_terminar(arg
         launch.parse_probe_arguments(arguments)
 
     assert caught.value.code == EXIT_USAGE
+
+
+def commit_summary(project, job_id):
+    git_in(project, "switch", "-q", BRANCH)
+    (project / "docs" / "tareas").mkdir(parents=True, exist_ok=True)
+    (project / "docs" / "tareas" / f"{job_id}.md").write_text("# resumen\n", encoding="utf-8")
+    git_in(project, "add", f"docs/tareas/{job_id}.md")
+    git_in(project, "commit", "-q", "-m", f"summary {job_id}")
+    git_in(project, "switch", "-q", "main")
+    git_in(project, "update-ref", REMOTE_REF, rev(project, LOCAL_REF))
+
+
+def test_corregir_skips_a_suffix_whose_summary_is_in_the_tip_even_without_its_request_file(synced, monkeypatch):
+    commit_summary(synced, CORRECTION_ID)
+    assert not pedidos(synced).exists()
+
+    code = run_launcher(synced, "corregir", BRANCH, OBSERVATION, terminate=Terminate(), monkeypatch=monkeypatch)
+
+    assert code == 0
+    assert (pedidos(synced) / f"{JOB_ID}-c2.json").is_file()
+    assert not (pedidos(synced) / f"{CORRECTION_ID}.json").exists()
+
+
+def test_summary_exists_is_true_only_for_a_summary_in_the_tip_of_the_branch(synced):
+    commit_summary(synced, CORRECTION_ID)
+
+    assert launch.summary_exists(synced, BRANCH, CORRECTION_ID, board.run_git) is True
+    assert launch.summary_exists(synced, BRANCH, f"{JOB_ID}-c2", board.run_git) is False
