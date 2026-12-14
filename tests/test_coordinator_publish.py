@@ -942,3 +942,68 @@ def test_publish_sends_closes_to_gh_when_the_request_has_an_issue(scene):
 
     stdin = scene.runner.named("gh")[0]["stdin"]
     assert stdin == SUMMARY_TEXT + "\n\nCloses #42" + closing.PR_FOOTER
+
+
+# ---------------------------------------------------------------- correction run on an existing branch
+
+EXISTING_PR_URL = "https://github.com/owner/repo/pull/7"
+
+
+def correction_scene(tmp_path, **options):
+    run = Scene(tmp_path, **options)
+    run.inputs = dataclasses.replace(
+        run.inputs, request=make_request(slug="campo-telefono-c1", continue_branch=BRANCH),
+    )
+    return run
+
+
+def test_publish_of_a_correction_with_an_open_pull_request_only_pushes(tmp_path):
+    run = correction_scene(tmp_path)
+    run.runner.listing = process_outcome(stdout=EXISTING_PR_URL + "\n")
+
+    report = run.run()
+
+    assert report.pushed is True
+    assert report.pr_url == EXISTING_PR_URL
+    assert report.problems == ()
+    assert run.runner.named("gh") == []
+    assert len(run.runner.named("gh_list")) == 1
+
+
+def test_publish_of_a_correction_without_a_pull_request_opens_one(tmp_path):
+    run = correction_scene(tmp_path)
+
+    report = run.run()
+
+    assert report.pr_url == PR_URL
+    assert len(run.runner.named("gh")) == 1
+
+
+def test_publish_of_a_correction_does_not_open_a_duplicate_when_gh_pr_list_fails(tmp_path):
+    run = correction_scene(tmp_path)
+    run.runner.listing = process_outcome(returncode=1, stderr="boom")
+
+    report = run.run()
+
+    assert report.pushed is True
+    assert report.pr_url is None
+    assert run.runner.named("gh") == []
+    assert len(report.problems) == 1
+
+
+def test_publish_of_a_correction_is_blocked_when_the_history_was_rewritten(tmp_path):
+    run = correction_scene(tmp_path)
+    run.git.ancestry_result = git_client.Ancestry(rewritten=(OTHER_SHA,), merges=())
+
+    report = run.run()
+
+    assert report.pushed is False
+    assert run.runner.calls == []
+
+
+def test_publish_of_a_normal_run_never_calls_gh_pr_list(tmp_path):
+    run = Scene(tmp_path)
+
+    run.run()
+
+    assert run.runner.named("gh_list") == []

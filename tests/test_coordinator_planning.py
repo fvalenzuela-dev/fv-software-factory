@@ -439,7 +439,7 @@ def test_planning_asks_board_for_the_plan_path_with_the_branch_and_the_date(tmp_
 
     phase.run()
 
-    assert phase.board.named("plan_path") == [{"branch": BRANCH, "date": TODAY}]
+    assert phase.board.named("plan_path") == [{"branch": BRANCH, "date": TODAY, "job_id": "campo-telefono"}]
 
 
 def test_planning_gives_the_findings_to_the_planner(tmp_path):

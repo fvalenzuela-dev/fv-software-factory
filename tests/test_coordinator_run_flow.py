@@ -37,6 +37,7 @@ OWN_REF = "refs/heads/" + BRANCH
 MAIN = "main"
 BASE_SHA = "e7fed296efb88aeeaa3f3c6194033c7edf5da91b"
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
+TIP_SHA = "9999999999999999999999999999999999999999"
 PLAN_PATH = "/repo/.harness/planes/campo-telefono-20261208.json"
 DIGEST = "digest-before"
 PLUGIN_DIR = "/factory"
@@ -53,9 +54,11 @@ def quiet_base_suite(monkeypatch):
     monkeypatch.setattr(base_suite, "BackgroundSuite", lambda *args: FakeBackgroundSuite())
 
 
-def make_request(path="completo"):
+def make_request(path="completo", correction=False):
     data = json.loads(REQUEST_FIXTURE.read_text(encoding="utf-8"))
     data["path"] = path
+    if correction:
+        data.update(slug="campo-telefono-c1", continue_branch=BRANCH)
     return request.parse_request(data)
 
 
@@ -98,6 +101,13 @@ class JournalGit(FakeGit):
             raise self.start_error
         return git_client.BranchStart(branch, BASE_SHA)
 
+    def continue_branch(self, root, branch):
+        self.journal.append("continue_branch")
+        self.started.append((root, branch))
+        if self.start_error is not None:
+            raise self.start_error
+        return git_client.BranchStart(branch, TIP_SHA)
+
 
 class JournalControl(FakeControl):
     """Control double with ``begin`` and ``end`` that write in the shared journal."""
@@ -122,10 +132,10 @@ class Flow:
     """``run_flow`` with doubles for every border and for the three big pieces."""
 
     def __init__(self, tmp_path, path="completo", plan=CRITICAL_PLAN, planning_ending=None, cycle_outcome=APPROVED_CYCLE,
-                 publish=True):
+                 publish=True, correction=False):
         self.journal = []
         self.root = str(tmp_path / "repo")
-        self.request = make_request(path)
+        self.request = make_request(path, correction)
         self.setup = run_flow.FlowSetup(self.request, self.root, publish)
         self.planning_calls = []
         self.cycle_calls = []
@@ -707,3 +717,47 @@ def test_the_direct_path_creates_no_base_suite(tmp_path, background):
     assert background["args"] == []
     assert "base_suite_start" not in flow.journal
     assert flow.cycle_calls[0][1].base_suite is None
+
+
+# ---------------------------------------------------------------- correction run
+
+
+def test_a_correction_run_continues_the_branch_instead_of_creating_one(tmp_path):
+    flow = Flow(tmp_path, correction=True)
+
+    flow.run()
+
+    assert flow.journal == [
+        "snapshot", "continue_branch", "job_start", "begin", "planning", "cycle", "close", "end",
+    ]
+    assert flow.git.started == [(flow.root, BRANCH)]
+
+
+def test_a_correction_run_uses_the_tip_of_the_branch_as_the_base_sha(tmp_path):
+    flow = Flow(tmp_path, correction=True)
+
+    flow.run()
+
+    assert flow.planning_calls[0][1] == TIP_SHA
+    assert flow.close_setup().base_sha == TIP_SHA
+
+
+def test_a_correction_run_that_cannot_continue_is_raised_without_job_close_or_end(tmp_path):
+    flow = Flow(tmp_path, correction=True)
+    flow.git.start_error = git_client.GitError("rama inexistente")
+
+    with pytest.raises(git_client.GitError, match="rama inexistente"):
+        flow.run()
+
+    assert flow.journal == ["snapshot", "continue_branch"]
+    assert flow.board.calls == []
+    assert flow.control.ends == 0
+
+
+def test_a_run_without_continue_branch_still_creates_the_branch(tmp_path):
+    flow = Flow(tmp_path)
+
+    flow.run()
+
+    assert "continue_branch" not in flow.journal
+    assert flow.planning_calls[0][1] == BASE_SHA

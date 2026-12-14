@@ -8,6 +8,8 @@ import subprocess
 
 import pytest
 
+import board
+
 from board_support import board_path, run
 
 SUCCESS_EXIT_CODE = 0
@@ -169,3 +171,36 @@ def test_works_outside_a_git_repository(tmp_path):
     assert exit_code == SUCCESS_EXIT_CODE
     assert not (tmp_path / ".git").exists()
     assert not (tmp_path / ".gitignore").exists()
+
+
+def plan_path_with_id(root, branch, job_id, date=DATE):
+    return run(root, "plan-path", "--branch", branch, "--id", job_id, "--date", date)
+
+
+def test_id_option_replaces_the_id_derived_from_the_branch(tmp_path, capsys):
+    exit_code = plan_path_with_id(tmp_path, "feature/x", "x-c1")
+
+    assert exit_code == SUCCESS_EXIT_CODE
+    assert capsys.readouterr().out.strip() == str(planes_dir(tmp_path) / "x-c1-20261129.json")
+
+
+def test_id_option_returns_the_existing_plan_of_that_id_and_not_the_one_of_the_branch(tmp_path, capsys):
+    planes_dir(tmp_path).mkdir(parents=True)
+    (planes_dir(tmp_path) / "x-20261120.json").write_text("plan", encoding="utf-8")
+    existing = planes_dir(tmp_path) / "x-c1-20261121.json"
+    existing.write_text("plan", encoding="utf-8")
+
+    plan_path_with_id(tmp_path, "feature/x", "x-c1")
+
+    assert capsys.readouterr().out.strip() == str(existing)
+
+
+@pytest.mark.parametrize("job_id", ["../x", "a/b", "", ".", "..", "x y"])
+def test_id_option_rejects_an_invalid_id(tmp_path, capsys, job_id):
+    exit_code = plan_path_with_id(tmp_path, "feature/x", job_id)
+
+    captured = capsys.readouterr()
+    assert exit_code == INVALID_USAGE_EXIT_CODE
+    assert captured.out == ""
+    assert board.INVALID_JOB_ID_MESSAGE in captured.err
+    assert not (tmp_path / ".harness").exists()

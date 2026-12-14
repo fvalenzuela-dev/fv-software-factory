@@ -164,3 +164,30 @@ def test_outcome_problem_reports_a_negative_code_from_a_signal():
 def test_outcome_messages_are_frozen():
     with pytest.raises(Exception):
         MESSAGES.timeout = "other"
+
+
+# ---------------------------------------------------------------- gh pr list
+
+
+def test_check_arguments_accepts_gh_pr_list():
+    command_guard.check_arguments(["gh", "pr", "list", "--head=feature/x", "--state=open", "--json=url", "--limit=1"])
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["gh", "pr", "merge", "12"],
+        ["gh", "api", "repos/o/r"],
+        ["gh", "pr", "view", "12"],
+        ["gh", "pr"],
+        ["gh", "issue", "list"],
+    ],
+)
+def test_check_arguments_still_rejects_any_other_gh_command(args):
+    with pytest.raises(ValueError):
+        command_guard.check_arguments(args)
+
+
+def test_check_arguments_still_rejects_a_forbidden_token_in_gh_pr_list():
+    with pytest.raises(ValueError):
+        command_guard.check_arguments(["gh", "pr", "list", "--force"])

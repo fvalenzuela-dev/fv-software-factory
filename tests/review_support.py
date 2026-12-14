@@ -245,8 +245,8 @@ class FakeBoard:
         """Return the arguments of every call to ``method``."""
         return [arguments for name, arguments in self.calls if name == method]
 
-    def plan_path(self, branch, date) -> str:
-        self._record("plan_path", branch=branch, date=date)
+    def plan_path(self, branch, date, job_id=None) -> str:
+        self._record("plan_path", branch=branch, date=date, job_id=job_id)
         return self.plan_file
 
     def job_start(self, job_id, title, path, branch, plan=None, stages=()) -> None:
@@ -362,6 +362,10 @@ class FakeGit:
         self._record("merges", root, before, after)
         return list(self.ancestry_result.merges)
 
+    def rewritten(self, root: str, before: str, after: str) -> List[str]:
+        self._record("rewritten", root, before, after)
+        return list(self.ancestry_result.rewritten)
+
     def commit_file(self, root: str, relative_path: str, message: str) -> str:
         self._record("commit_file", root, relative_path, message)
         self.move_head(self.commit_sha)
@@ -379,6 +383,7 @@ class PublishRunner:
     Attributes:
         push: Outcome of the push.
         gh: Outcome of ``gh pr create``.
+        listing: Outcome of ``gh pr list`` (empty output means there is no open pull request).
         errors: Exception to raise by kind (``push`` or ``gh``).
         journal: Shared list where ``push`` and ``gh`` are appended in call order, if given.
         calls: Every call, as ``{"args": [...], **kwargs}``.
@@ -390,7 +395,9 @@ class PublishRunner:
         gh: Optional[process_runner.ProcessOutcome] = None,
         errors: Optional[Dict[str, BaseException]] = None,
         journal: Optional[List[str]] = None,
+        listing: Optional[process_runner.ProcessOutcome] = None,
     ) -> None:
+        self.listing = listing or process_outcome()
         self.push = push or process_outcome()
         self.gh = gh or process_outcome(stdout="https://github.com/owner/repo/pull/12\n")
         self.errors = errors or {}
@@ -398,7 +405,9 @@ class PublishRunner:
         self.calls: List[Dict[str, Any]] = []
 
     def kind(self, args: Sequence[str]) -> str:
-        """Return ``gh`` for a ``gh`` command and ``push`` for anything else."""
+        """Return ``gh_list`` for ``gh pr list``, ``gh`` for other ``gh`` commands and ``push`` for anything else."""
+        if list(args[:3]) == ["gh", "pr", "list"]:
+            return "gh_list"
         return "gh" if args and args[0] == "gh" else "push"
 
     def named(self, kind: str) -> List[Dict[str, Any]]:
@@ -412,6 +421,8 @@ class PublishRunner:
             self.journal.append(kind)
         if kind in self.errors:
             raise self.errors[kind]
+        if kind == "gh_list":
+            return self.listing
         return self.gh if kind == "gh" else self.push
 
 

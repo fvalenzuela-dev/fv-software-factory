@@ -581,3 +581,81 @@ def test_the_schema_declares_allow_protected_paths_as_optional_array_of_texts():
     assert declared["type"] == ["array", "null"]
     assert declared["items"]["minLength"] == 1
     assert "allow_protected_paths" not in schema["required"]
+
+
+# continue_branch (correction run on an existing branch)
+
+CONTINUE_BRANCH = "feature/campo-telefono"
+CORRECTION_SLUG = "campo-telefono-c1"
+
+
+def correction(data, branch=CONTINUE_BRANCH, **overrides):
+    data.update(slug=CORRECTION_SLUG, ticket=None, continue_branch=branch)
+    data.update(overrides)
+    return data
+
+
+def test_request_without_continue_branch_keeps_the_derived_branch(data):
+    parsed = request.parse_request(data)
+
+    assert parsed.branch == f"{data['kind']}/{parsed.id}"
+    assert parsed.continue_branch is None
+    assert parsed.is_correction is False
+
+
+def test_continue_branch_becomes_the_branch_and_the_id_comes_from_the_slug(data):
+    parsed = request.parse_request(correction(data))
+
+    assert parsed.branch == CONTINUE_BRANCH
+    assert parsed.id == CORRECTION_SLUG
+    assert parsed.continue_branch == CONTINUE_BRANCH
+    assert parsed.is_correction is True
+
+
+def test_continue_branch_null_is_the_same_as_absent(data):
+    data["continue_branch"] = None
+
+    parsed = request.parse_request(data)
+
+    assert parsed.is_correction is False
+    assert parsed.branch == f"{data['kind']}/{parsed.id}"
+
+
+def test_continue_branch_with_a_ticket_derives_the_id_from_ticket_and_slug(data):
+    parsed = request.parse_request(correction(data, ticket=TICKET, slug="x-c1"))
+
+    assert parsed.id == f"{TICKET}-x-c1"
+    assert parsed.branch == CONTINUE_BRANCH
+
+
+@pytest.mark.parametrize("branch", ["main", "develop", "qa", "master"])
+def test_continue_branch_rejects_a_protected_branch(data, branch):
+    errors = errors_of(correction(data, branch=branch))
+
+    assert any("continue_branch" in error and "protegida" in error for error in errors)
+
+
+@pytest.mark.parametrize("branch", ["feature/a..b", "-x", "feature/a b"])
+def test_continue_branch_rejects_a_bad_shape(data, branch):
+    errors = errors_of(correction(data, branch=branch))
+
+    assert any("continue_branch" in error and "forma" in error for error in errors)
+
+
+@pytest.mark.parametrize("branch", ["otra/x", "sin-prefijo"])
+def test_continue_branch_rejects_a_branch_without_the_work_prefix(data, branch):
+    errors = errors_of(correction(data, branch=branch))
+
+    assert any("continue_branch" in error and "feature/ o fix/" in error for error in errors)
+
+
+def test_continue_branch_rejects_a_prefix_that_differs_from_kind(data):
+    errors = errors_of(correction(data, branch="fix/campo-telefono", kind="feature"))
+
+    assert any("continue_branch" in error and "kind" in error for error in errors)
+
+
+def test_continue_branch_rejects_an_id_equal_to_the_one_of_the_branch(data):
+    errors = errors_of(correction(data, slug="campo-telefono"))
+
+    assert any("continue_branch" in error and "distinto" in error for error in errors)
