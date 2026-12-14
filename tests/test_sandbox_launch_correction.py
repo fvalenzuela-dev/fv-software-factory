@@ -358,7 +358,7 @@ def write_probe(project, branch=STATE_BRANCH):
     probar_local.write_state(
         project,
         {
-            "branch": branch, "previous": "main", "detached": False, "pid": 4242, "pgid": 4242,
+            "branch": branch, "worktree": "worktree-of-the-probe", "pid": 4242, "pgid": 4242,
             "start": "s", "port": 8123, "log": "local.log", "url": "http://127.0.0.1:8123",
         },
     )

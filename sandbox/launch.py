@@ -1579,7 +1579,7 @@ def parse_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
         "--aislado", action="store_true", help="run the application in an isolated Docker container"
     )
     parser.add_argument(
-        "--terminar", action="store_true", help="stop the local probe in progress and return to the previous branch"
+        "--terminar", action="store_true", help="stop the local probe in progress and remove its worktree"
     )
     parser.add_argument("--mal", default=None, metavar="OBSERVATION", help=PROBE_MAL_DESCRIPTION)
     add_repo_option(parser)
