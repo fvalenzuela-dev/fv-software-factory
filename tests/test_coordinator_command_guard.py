@@ -94,7 +94,7 @@ def test_check_arguments_messages_are_the_expected_texts():
         command_guard.check_arguments(["gh", "pr", "view", "12", "extra"])
 
     assert str(forbidden.value) == "forbidden argument: --admin"
-    assert str(wrong_command.value) == "only 'gh pr create' is allowed, got: gh pr view"
+    assert str(wrong_command.value) == "only 'gh pr create' and 'gh pr list' are allowed, got: gh pr view"
 
 
 def test_gh_command_prefix_is_gh_pr_create():

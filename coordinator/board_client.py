@@ -236,9 +236,9 @@ class BoardClient:
         ]
         self._call(board.COMMAND_VERDICT, options)
 
-    def plan_path(self, branch: str, date: str) -> str:
-        """Return the absolute path of the plan of ``branch`` (``plan-path``)."""
-        options = [_option("branch", branch), _option("date", date)]
+    def plan_path(self, branch: str, date: str, job_id: Optional[str] = None) -> str:
+        """Return the absolute path of the plan of ``branch`` (``plan-path``); ``job_id`` replaces the id of the branch."""
+        options = [_option("branch", branch), _option("date", date), *_optional("id", job_id)]
         return self._read_path(
             board.COMMAND_PLAN_PATH, self._call(board.COMMAND_PLAN_PATH, options)
         )

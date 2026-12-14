@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import board
+import git_client
 import schema_check
 from sandbox_config import check_positive_number
 
@@ -43,6 +44,7 @@ FIELD_ACCEPTANCE = "acceptance"
 FIELD_PATH = "path"
 FIELD_ISSUE = "issue"
 FIELD_ALLOW_PROTECTED_PATHS = "allow_protected_paths"
+FIELD_CONTINUE_BRANCH = "continue_branch"
 FIELD_LIMITS = "limits"
 FIELD_BUDGET = "budget_usd"
 FIELD_AGENT_TIMEOUT = "agent_timeout_s"
@@ -57,6 +59,14 @@ INVALID_SLUG_MESSAGE = (
 )
 INVALID_ALLOWED_PATH_MESSAGE = (
     "allow_protected_paths: '{value}' no puede estar en blanco, ser una ruta absoluta ni tener un componente '..'"
+)
+CONTINUE_PROTECTED_MESSAGE = "continue_branch: '{value}' es una rama protegida; solo se continúa una rama de trabajo"
+CONTINUE_BAD_SHAPE_MESSAGE = "continue_branch: '{value}' tiene una forma inválida o un id protegido; no es una rama de trabajo"
+CONTINUE_BAD_PREFIX_MESSAGE = "continue_branch: '{value}' debe empezar por feature/ o fix/"
+CONTINUE_KIND_MISMATCH_MESSAGE = "continue_branch: el prefijo de '{value}' no coincide con kind ('{kind}')"
+CONTINUE_SAME_ID_MESSAGE = (
+    "continue_branch: el id del pedido ('{job_id}') debe ser distinto del de la rama continuada; "
+    "use otro slug para no pisar el resumen y el trabajo originales"
 )
 INVALID_LIMIT_MESSAGE = "limits.{name}: debe ser un número finito mayor que 0"
 AGENT_TIMEOUT_TOO_LONG_MESSAGE = (
@@ -111,6 +121,8 @@ class Request:
         limits: Caps, with the defaults applied.
         issue: Number of the GitHub issue that originated the request, or ``None``.
         allow_protected_paths: Protected paths or folders the request allows to change; empty if none.
+        continue_branch: Existing branch that a correction run continues (then ``branch`` is that branch),
+            or ``None`` when the run creates its own branch.
     """
 
     id: str
@@ -126,6 +138,12 @@ class Request:
     limits: Limits
     issue: Optional[int] = None
     allow_protected_paths: Tuple[str, ...] = ()
+    continue_branch: Optional[str] = None
+
+    @property
+    def is_correction(self) -> bool:
+        """Whether the run continues an existing branch instead of creating one."""
+        return self.continue_branch is not None
 
     @property
     def diff_mode(self) -> str:
@@ -212,17 +230,55 @@ def resolve_limits(data: Dict[str, Any], errors: List[str]) -> Limits:
     return Limits(values[FIELD_BUDGET], values[FIELD_AGENT_TIMEOUT], values[FIELD_TOTAL_TIMEOUT])
 
 
+def check_continue_branch(branch: str, kind: str, job_id: str) -> List[str]:
+    """Return why ``branch`` cannot be continued by a request of ``kind`` and ``job_id`` (pure; no git).
+
+    Args:
+        branch: The ``continue_branch`` of the request.
+        kind: ``feature`` or ``fix``.
+        job_id: Id derived from the ticket and the slug of the request.
+
+    Returns:
+        One reason in Spanish per problem; empty when the branch can be continued.
+    """
+    try:
+        git_client.check_branch_name(branch)
+    except git_client.GitError:
+        return [CONTINUE_BAD_SHAPE_MESSAGE.format(value=branch)]
+    if branch in board.PROTECTED_BRANCHES:
+        return [CONTINUE_PROTECTED_MESSAGE.format(value=branch)]
+    if not branch.startswith(board.BRANCH_PREFIXES):
+        return [CONTINUE_BAD_PREFIX_MESSAGE.format(value=branch)]
+    try:
+        branch_id = board.plan_job_id(branch)
+    except board.BoardError:
+        return [CONTINUE_BAD_SHAPE_MESSAGE.format(value=branch)]
+    if not branch.startswith(f"{kind}/"):
+        return [CONTINUE_KIND_MISMATCH_MESSAGE.format(value=branch, kind=kind)]
+    if job_id == branch_id:
+        return [CONTINUE_SAME_ID_MESSAGE.format(job_id=job_id)]
+    return []
+
+
 def derive_ids(data: Dict[str, Any]) -> Tuple[str, str]:
     """Return ``(id, branch)`` of a request already checked by the schema and the name rules.
 
+    With ``continue_branch`` the branch is that existing branch and the id still comes from ticket and slug.
+
     Raises:
-        RequestError: If the branch is protected or the id is not valid for ``board.py``.
+        RequestError: If the branch is protected, the id is not valid for ``board.py`` or the
+            ``continue_branch`` cannot be continued (``check_continue_branch``).
     """
     ticket = data.get(FIELD_TICKET)
     job_id = data[FIELD_SLUG] if ticket is None else f"{ticket}-{data[FIELD_SLUG]}"
-    branch = f"{data[FIELD_KIND]}/{job_id}"
+    continued = data.get(FIELD_CONTINUE_BRANCH)
+    if continued is not None:
+        reasons = check_continue_branch(continued, data[FIELD_KIND], job_id)
+        if reasons:
+            raise RequestError(reasons)
+    own_branch = f"{data[FIELD_KIND]}/{job_id}"
     try:
-        return board.plan_job_id(branch), branch
+        return board.plan_job_id(own_branch), own_branch if continued is None else continued
     except board.BoardError as error:
         raise RequestError([str(error)]) from error
 
@@ -267,6 +323,7 @@ def parse_request(data: Any, schema: Optional[Any] = None) -> Request:
         limits=limits,
         issue=data.get(FIELD_ISSUE),
         allow_protected_paths=tuple(data.get(FIELD_ALLOW_PROTECTED_PATHS) or ()),
+        continue_branch=data.get(FIELD_CONTINUE_BRANCH),
     )
 
 

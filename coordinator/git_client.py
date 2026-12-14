@@ -46,6 +46,8 @@ COMMIT_ARGUMENTS = ["-c", "commit.gpgsign=false", "commit", "--only"]
 BRANCH_FORBIDDEN_PATTERN = re.compile(r"\.\.|[:*^~?\[\\\s\x00-\x1f\x7f]|@\{")
 OPTION_PREFIX = "-"
 REMOTE_NAME = "origin"
+REMOTES_PREFIX = "refs/remotes/"
+BRANCH_MISSING_MESSAGE = "La rama '{branch}' no existe, ni local ni en origin; no hay nada que continuar."
 PUSH_OPTIONS = ("-c", "push.followTags=false", "-c", "protocol.ext.allow=never", "push", "--porcelain", "--no-verify")
 BRANCH_REFSPEC = "{prefix}{branch}:{prefix}{branch}"
 PUSH_ERROR_LIMIT = 300
@@ -276,6 +278,62 @@ def start_branch(root: str, branch: str) -> BranchStart:
     return BranchStart(branch=branch, base_sha=base_sha)
 
 
+def _ref_exists(root: str, ref: str) -> bool:
+    """Return whether the full ref name ``ref`` exists in the repository."""
+    return ref in parse_refs(_git(root, ["for-each-ref", f"--format={REF_FORMAT}", ref]))
+
+
+def _current_ref(root: str) -> str:
+    """Return the full ref ``HEAD`` points to, or an empty text when ``HEAD`` is detached."""
+    try:
+        return _git(root, ["symbolic-ref", "--quiet", "HEAD"]).strip()
+    except GitError:
+        return ""
+
+
+def continue_branch(root: str, branch: str) -> BranchStart:
+    """Switch to an existing working branch and return its tip as the base sha of a correction run.
+
+    Nothing is created except, when the branch only exists as ``origin/<branch>``, its local copy at that
+    same commit (without upstream); an existing branch is never moved.
+
+    Args:
+        root: Repository root.
+        branch: Existing working branch (``feature/<id>`` or ``fix/<id>``; never a protected one).
+
+    Returns:
+        The branch and its tip.
+
+    Raises:
+        GitError: If the branch is protected or malformed, tracked files have uncommitted changes, the
+            branch exists neither locally nor in ``origin``, or git fails.
+    """
+    check_work_branch(branch)
+    dirty = dirty_paths(root)
+    if dirty:
+        raise GitError(DIRTY_TREE_MESSAGE.format(paths=PATH_LIST_SEPARATOR.join(dirty)))
+    local_ref = HEADS_PREFIX + branch
+    remote_ref = f"{REMOTES_PREFIX}{REMOTE_NAME}/{branch}"
+    if _ref_exists(root, local_ref):
+        if _current_ref(root) != local_ref:
+            _git(root, ["switch", branch])
+    elif _ref_exists(root, remote_ref):
+        _git(root, ["switch", "-c", branch, "--no-track", f"{REMOTE_NAME}/{branch}"])
+    else:
+        raise GitError(BRANCH_MISSING_MESSAGE.format(branch=branch))
+    return BranchStart(branch=branch, base_sha=_git(root, ["rev-parse", "--verify", local_ref]).strip())
+
+
+def is_ancestor(root: str, older: str, newer: str) -> bool:
+    """Return whether ``older`` is an ancestor of (or the same commit as) ``newer``."""
+    older_sha, newer_sha = _resolve(root, older), _resolve(root, newer)
+    try:
+        board.run_git(root, ["merge-base", "--is-ancestor", older_sha, newer_sha])
+    except board.BoardError:
+        return False
+    return True
+
+
 def commits(root: str, base: str) -> List[Commit]:
     """List the commits of ``<base>..HEAD``, oldest first, with their subjects and files."""
     base_sha = _resolve(root, base)
@@ -377,6 +435,21 @@ def check_branch_name(branch: str) -> None:
         raise GitError(INVALID_BRANCH_MESSAGE.format(branch=branch))
 
 
+def check_work_branch(branch: str) -> None:
+    """Check that ``branch`` is a well-formed, unprotected ``feature/`` or ``fix/`` working branch.
+
+    Raises:
+        GitError: If the branch is protected, empty, malformed or has no ``feature/`` or ``fix/`` prefix.
+    """
+    check_branch_name(branch)
+    try:
+        board.plan_job_id(branch)
+    except board.BoardError:
+        raise GitError(PROTECTED_BRANCH_MESSAGE.format(branch=branch))
+    if not branch.startswith(board.BRANCH_PREFIXES):
+        raise GitError(PROTECTED_BRANCH_MESSAGE.format(branch=branch))
+
+
 def push_args(root: str, branch: str) -> List[str]:
     """Return the command that publishes ``branch`` to ``origin`` and nothing else (pure; launches nothing).
 
@@ -394,13 +467,7 @@ def push_args(root: str, branch: str) -> List[str]:
     Raises:
         GitError: If the branch is protected, empty, malformed or has no ``feature/`` or ``fix/`` prefix.
     """
-    check_branch_name(branch)
-    try:
-        board.plan_job_id(branch)
-    except board.BoardError:
-        raise GitError(PROTECTED_BRANCH_MESSAGE.format(branch=branch))
-    if not branch.startswith(board.BRANCH_PREFIXES):
-        raise GitError(PROTECTED_BRANCH_MESSAGE.format(branch=branch))
+    check_work_branch(branch)
     refspec = BRANCH_REFSPEC.format(prefix=HEADS_PREFIX, branch=branch)
     return ["git", "-C", root, *board.GIT_HARDENING_ARGS, *PUSH_OPTIONS, REMOTE_NAME, refspec]
 

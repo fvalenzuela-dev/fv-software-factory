@@ -198,7 +198,8 @@ def run_flow(setup: FlowSetup, tools: FlowTools) -> closing.CloseOutcome:
     request = setup.request
     before = tools.git.snapshot(setup.root)
     with tools.trace.step(STEP_CREATE_BRANCH, record_errors=False):
-        base_sha = tools.git.start_branch(setup.root, request.branch).base_sha
+        begin = tools.git.continue_branch if request.is_correction else tools.git.start_branch
+        base_sha = begin(setup.root, request.branch).base_sha
     interruption: Optional[BaseException] = None
     try:
         try:
