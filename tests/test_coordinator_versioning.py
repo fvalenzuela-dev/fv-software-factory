@@ -351,3 +351,155 @@ def test_the_last_duplicated_version_key_is_the_one_that_counts():
     text = '{"version": "1.0.0", "version": "2.0.0"}'
 
     assert versioning.read_json_version(text) == "2.0.0"
+
+
+# ---------------------------------------------------------------- lockfiles
+
+UV_LOCK = "uv.lock"
+PACKAGE_LOCK = "package-lock.json"
+APP_PYPROJECT = '[project]\nname = "mi-app"\nversion = "1.2.3"\n'
+
+
+def uv_lock_text(name="mi-app", version="1.2.3", source='{ editable = "." }'):
+    return (
+        'version = 1\nrequires-python = ">=3.9"\n\n'
+        f'[[package]]\nname = "requests"\nversion = "2.0.0"\nsource = {{ registry = "https://pypi.org/simple" }}\n\n'
+        f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = {source}\ndependencies = [\n'
+        '    { name = "requests" },\n]\n\n'
+        '[[package]]\nname = "zed"\nversion = "3.0.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+    )
+
+
+def package_lock_text(root="2.0.0", inner="2.0.0"):
+    return (
+        '{\n  "name": "demo",\n  "version": "' + root + '",\n  "lockfileVersion": 3,\n  "packages": {\n'
+        '    "": {\n      "name": "demo",\n      "version": "' + inner + '"\n    },\n'
+        '    "node_modules/dep": {\n      "version": "2.0.0"\n    }\n  }\n}\n'
+    )
+
+
+def test_plan_bump_changes_only_the_version_line_of_the_editable_project_block_in_uv_lock():
+    files = {PYPROJECT: APP_PYPROJECT, UV_LOCK: uv_lock_text()}
+
+    result = versioning.plan_bump(files, "fix", DATE)
+
+    assert result.files.get(UV_LOCK) == uv_lock_text(version="1.2.4")
+    assert list(result.files) == [PYPROJECT, UV_LOCK]
+
+
+def test_plan_bump_bumps_a_virtual_project_block_in_uv_lock():
+    files = {PYPROJECT: APP_PYPROJECT, UV_LOCK: uv_lock_text(source='{ virtual = "." }')}
+
+    result = versioning.plan_bump(files, "fix", DATE)
+
+    assert result.files.get(UV_LOCK) == uv_lock_text(version="1.2.4", source='{ virtual = "." }')
+
+
+def test_plan_bump_matches_the_uv_lock_block_by_the_pep_503_normalized_name():
+    files = {PYPROJECT: '[project]\nname = "Mi_App.Core"\nversion = "1.2.3"\n', UV_LOCK: uv_lock_text("mi-app-core")}
+
+    result = versioning.plan_bump(files, "fix", DATE)
+
+    assert result.files.get(UV_LOCK) == uv_lock_text("mi-app-core", "1.2.4")
+
+
+def test_plan_bump_ignores_a_registry_dependency_named_like_the_project():
+    lock = (
+        '[[package]]\nname = "mi-app"\nversion = "1.2.3"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+        '[[package]]\nname = "mi-app"\nversion = "1.2.3"\nsource = { editable = "." }\n'
+    )
+    files = {PYPROJECT: APP_PYPROJECT, UV_LOCK: lock}
+
+    result = versioning.plan_bump(files, "fix", DATE)
+
+    assert result.files.get(UV_LOCK) == lock.replace('version = "1.2.3"\nsource = { editable', 'version = "1.2.4"\nsource = { editable')
+
+
+def test_plan_bump_rejects_a_uv_lock_without_the_project_block():
+    files = {PYPROJECT: APP_PYPROJECT, UV_LOCK: uv_lock_text(name="other")}
+
+    reason = problem_of(versioning.plan_bump(files, "fix", DATE))
+
+    assert reason.startswith("uv.lock: ")
+
+
+def test_plan_bump_rejects_a_uv_lock_with_another_version_than_the_manifest():
+    files = {PYPROJECT: APP_PYPROJECT, UV_LOCK: uv_lock_text(version="1.2.2")}
+
+    reason = problem_of(versioning.plan_bump(files, "fix", DATE))
+
+    assert reason.startswith("uv.lock: ")
+    assert "1.2.2" in reason
+
+
+def test_plan_bump_rejects_a_uv_lock_when_the_pyproject_has_no_name():
+    files = {PYPROJECT: '[project]\nversion = "1.2.3"\n', UV_LOCK: uv_lock_text()}
+
+    reason = problem_of(versioning.plan_bump(files, "fix", DATE))
+
+    assert reason.startswith("uv.lock: ")
+    assert "[project].name" in reason
+
+
+def test_plan_bump_changes_both_versions_of_package_lock_and_nothing_else():
+    files = {PACKAGE: '{"name": "demo", "version": "2.0.0"}\n', PACKAGE_LOCK: package_lock_text()}
+
+    result = versioning.plan_bump(files, "feature", DATE)
+
+    assert result.version == "2.1.0"
+    assert result.files.get(PACKAGE_LOCK) == package_lock_text("2.1.0", "2.1.0")
+    assert list(result.files) == [PACKAGE, PACKAGE_LOCK]
+
+
+def test_plan_bump_bumps_a_package_lock_v1_that_has_only_the_root_version():
+    lock = '{\n  "name": "demo",\n  "version": "2.0.0",\n  "lockfileVersion": 1\n}\n'
+    files = {PACKAGE: '{"version": "2.0.0"}', PACKAGE_LOCK: lock}
+
+    result = versioning.plan_bump(files, "fix", DATE)
+
+    assert result.files.get(PACKAGE_LOCK) == lock.replace('"2.0.0"', '"2.0.1"')
+
+
+@pytest.mark.parametrize("root, inner", [("2.0.1", "2.0.0"), ("2.0.0", "2.0.1")])
+def test_plan_bump_rejects_a_package_lock_with_another_version_than_the_manifest(root, inner):
+    files = {PACKAGE: '{"version": "2.0.0"}', PACKAGE_LOCK: package_lock_text(root, inner)}
+
+    reason = problem_of(versioning.plan_bump(files, "fix", DATE))
+
+    assert reason.startswith("package-lock.json: ")
+
+
+def test_plan_bump_rejects_a_package_lock_without_the_project_version():
+    files = {PACKAGE: '{"version": "2.0.0"}', PACKAGE_LOCK: '{"lockfileVersion": 3, "packages": {"": {}}}'}
+
+    reason = problem_of(versioning.plan_bump(files, "fix", DATE))
+
+    assert reason.startswith("package-lock.json: ")
+
+
+def test_plan_bump_rejects_a_package_lock_that_is_not_json():
+    files = {PACKAGE: '{"version": "2.0.0"}', PACKAGE_LOCK: "{nope"}
+
+    reason = problem_of(versioning.plan_bump(files, "fix", DATE))
+
+    assert reason == "package-lock.json: no es un JSON válido"
+
+
+def test_plan_bump_without_lockfiles_gives_the_same_result():
+    files = {PYPROJECT: APP_PYPROJECT, UV_LOCK: None, PACKAGE_LOCK: None, CHANGELOG: CHANGELOG_TEXT}
+
+    result = versioning.plan_bump(files, "fix", DATE)
+
+    assert list(result.files) == [PYPROJECT, CHANGELOG]
+
+
+def test_plan_bump_ignores_a_uv_lock_when_only_the_plugin_manifest_has_a_version():
+    files = {PLUGIN: PLUGIN_TEXT, UV_LOCK: "not even toml"}
+
+    result = versioning.plan_bump(files, "fix", DATE)
+
+    assert list(result.files) == [PLUGIN]
+
+
+def test_lockfiles_lists_both_supported_lockfiles():
+    assert versioning.LOCKFILES == (UV_LOCK, PACKAGE_LOCK)

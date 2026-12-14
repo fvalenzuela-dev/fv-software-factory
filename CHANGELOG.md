@@ -4,6 +4,12 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.5.1] - 2026-12-14
+
+### Corregido
+
+- La subida de versión del cierre también actualiza el lockfile del proyecto (`uv.lock` junto a `pyproject.toml`, `package-lock.json` junto a `package.json`) en el mismo commit que el manifiesto y `CHANGELOG.md`, para que `uv lock --check`, `uv sync --locked` y `npm ci` no fallen en CI por la versión vieja del propio proyecto. La edición es por texto; si el lock no trae el proyecto, trae otra versión que el manifiesto o no se puede leer, no se sube la versión y queda el problema del cierre.
+
 ## [1.5.0] - 2026-12-14
 
 ### Cambiado

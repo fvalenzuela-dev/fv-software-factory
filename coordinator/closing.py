@@ -95,6 +95,7 @@ GATE_VERSION_BUMP = "version_bump"
 VERSION_BUMP_CHECKED = "versión del manifiesto y CHANGELOG.md al día en la rama de trabajo"
 VERSION_COMMIT_TEMPLATE = "chore{scope}: versión {version}"
 VERSION_NOT_BUMPED_MESSAGE = "No se subió la versión: {reason}"
+UNREADABLE_LOCKFILE_MESSAGE = "no se pudo leer con confianza (enlace, demasiado grande o no UTF-8)"
 MAX_VERSION_FILE_BYTES = 1_000_000
 DATE_FORMAT = "%Y-%m-%d"
 REPORT_VERSION = "Versión: {version}"
@@ -560,9 +561,18 @@ def _read_project_file(root: str, relative: str) -> Optional[str]:
 def _plan_version(
     root: str, kind: str, date: str,
 ) -> Union[versioning.VersionBump, versioning.VersionProblem]:
-    """Read the manifests and ``CHANGELOG.md`` of the project and return ``versioning.plan_bump`` of them."""
-    paths = (*versioning.MANIFESTS, versioning.CHANGELOG_PATH)
+    """Read the manifests, their lockfiles and ``CHANGELOG.md`` and return ``versioning.plan_bump`` of them.
+
+    A lockfile that exists but cannot be trusted (a link, too big, not UTF-8) is a ``VersionProblem``: it is never
+    skipped, so the bump cannot leave it out of step with the manifest.
+    """
+    paths = (*versioning.MANIFESTS, *versioning.LOCKFILES, versioning.CHANGELOG_PATH)
     files: Dict[str, Optional[str]] = {path: _read_project_file(root, path) for path in paths}
+    for path in versioning.LOCKFILES:
+        if files[path] is None and os.path.lexists(os.path.join(root, path)):
+            return versioning.VersionProblem(
+                versioning.FILE_PROBLEM_MESSAGE.format(path=path, reason=UNREADABLE_LOCKFILE_MESSAGE),
+            )
     return versioning.plan_bump(files, kind, date)
 
 
