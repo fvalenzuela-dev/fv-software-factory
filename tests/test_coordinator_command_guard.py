@@ -94,7 +94,7 @@ def test_check_arguments_messages_are_the_expected_texts():
         command_guard.check_arguments(["gh", "pr", "view", "12", "extra"])
 
     assert str(forbidden.value) == "forbidden argument: --admin"
-    assert str(wrong_command.value) == "only 'gh pr create' is allowed, got: gh pr view"
+    assert str(wrong_command.value) == "only 'gh pr create' and 'gh pr list' are allowed, got: gh pr view"
 
 
 def test_gh_command_prefix_is_gh_pr_create():
@@ -164,3 +164,30 @@ def test_outcome_problem_reports_a_negative_code_from_a_signal():
 def test_outcome_messages_are_frozen():
     with pytest.raises(Exception):
         MESSAGES.timeout = "other"
+
+
+# ---------------------------------------------------------------- gh pr list
+
+
+def test_check_arguments_accepts_gh_pr_list():
+    command_guard.check_arguments(["gh", "pr", "list", "--head=feature/x", "--state=open", "--json=url", "--limit=1"])
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["gh", "pr", "merge", "12"],
+        ["gh", "api", "repos/o/r"],
+        ["gh", "pr", "view", "12"],
+        ["gh", "pr"],
+        ["gh", "issue", "list"],
+    ],
+)
+def test_check_arguments_still_rejects_any_other_gh_command(args):
+    with pytest.raises(ValueError):
+        command_guard.check_arguments(args)
+
+
+def test_check_arguments_still_rejects_a_forbidden_token_in_gh_pr_list():
+    with pytest.raises(ValueError):
+        command_guard.check_arguments(["gh", "pr", "list", "--force"])

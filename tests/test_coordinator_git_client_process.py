@@ -628,3 +628,95 @@ def test_modified_existing_tests_keeps_paths_with_spaces_and_non_ascii(repo):
 def test_modified_existing_tests_rejects_an_invalid_base(repo):
     with pytest.raises(git_client.GitError):
         git_client.modified_existing_tests(str(repo), "zzzz")
+
+
+# ---------------------------------------------------------------- continue_branch
+
+
+def test_continue_branch_switches_to_a_local_branch_and_returns_its_tip(repo):
+    git(repo, "switch", "-q", "-c", BRANCH)
+    tip = commit(repo, "feat: work")
+    git(repo, "switch", "-q", DEFAULT_BRANCH)
+    refs_before = git(repo, "for-each-ref", "--format=%(refname)")
+
+    started = git_client.continue_branch(str(repo), BRANCH)
+
+    assert started == git_client.BranchStart(branch=BRANCH, base_sha=tip)
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
+    assert git(repo, "for-each-ref", "--format=%(refname)") == refs_before
+
+
+def test_continue_branch_keeps_the_branch_when_already_on_it(repo):
+    git(repo, "switch", "-q", "-c", BRANCH)
+    tip = commit(repo, "feat: work")
+
+    started = git_client.continue_branch(str(repo), BRANCH)
+
+    assert started.base_sha == tip
+    assert git(repo, "rev-parse", "HEAD") == tip
+
+
+def test_continue_branch_creates_a_local_copy_of_a_remote_only_branch(repo, tmp_path_factory):
+    remote = tmp_path_factory.mktemp("remote")
+    git(remote, "init", "-q", "--bare", "-b", DEFAULT_BRANCH)
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "switch", "-q", "-c", BRANCH)
+    tip = commit(repo, "feat: work")
+    git(repo, "push", "-q", "origin", BRANCH)
+    git(repo, "switch", "-q", DEFAULT_BRANCH)
+    git(repo, "branch", "-q", "-D", BRANCH)
+    git(repo, "fetch", "-q", "origin")
+
+    started = git_client.continue_branch(str(repo), BRANCH)
+
+    assert started == git_client.BranchStart(branch=BRANCH, base_sha=tip)
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
+    assert git(repo, "rev-parse", "refs/heads/" + BRANCH) == tip
+    assert subprocess.run(
+        ["git", "-C", str(repo), "config", "--get", f"branch.{BRANCH}.remote"], capture_output=True,
+    ).returncode != 0
+
+
+def test_continue_branch_fails_when_the_branch_exists_nowhere(repo):
+    with pytest.raises(git_client.GitError):
+        git_client.continue_branch(str(repo), BRANCH)
+
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == DEFAULT_BRANCH
+
+
+def test_continue_branch_refuses_tracked_changes(repo):
+    git(repo, "branch", BRANCH)
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+
+    with pytest.raises(git_client.GitError) as caught:
+        git_client.continue_branch(str(repo), BRANCH)
+
+    assert "src/a.py" in str(caught.value)
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == DEFAULT_BRANCH
+
+
+@pytest.mark.parametrize("branch", ["main", "master", "develop", "qa"])
+def test_continue_branch_refuses_a_protected_branch(repo, branch):
+    with pytest.raises(git_client.GitError):
+        git_client.continue_branch(str(repo), branch)
+
+
+def test_continue_branch_refuses_a_branch_without_the_work_prefix(repo):
+    git(repo, "branch", "otra/x")
+
+    with pytest.raises(git_client.GitError):
+        git_client.continue_branch(str(repo), "otra/x")
+
+
+# ---------------------------------------------------------------- is_ancestor
+
+
+def test_is_ancestor_is_true_for_an_older_commit_and_false_otherwise(repo):
+    old = git(repo, "rev-parse", "HEAD")
+    new = commit(repo, "feat: next")
+    git(repo, "switch", "-q", "-c", "feature/side", old)
+    side = commit(repo, "feat: side")
+
+    assert git_client.is_ancestor(str(repo), old, new) is True
+    assert git_client.is_ancestor(str(repo), new, old) is False
+    assert git_client.is_ancestor(str(repo), side, new) is False

@@ -25,6 +25,7 @@
       "description": "Rutas o carpetas protegidas (CI y configuración de pruebas) que el pedido autoriza a cambiar; solo si el texto del pedido lo pide de forma explícita. Si falta o es null no se autoriza ninguna.",
       "items": {"type": "string", "minLength": 1}
     },
+    "continue_branch": {"type": ["string", "null"], "description": "Rama feature/ o fix/ existente que la corrida continúa desde su punta, sin crearla ni abrir otro PR (corrida de corrección). Su prefijo debe coincidir con kind y el id del pedido (ticket y slug) debe ser distinto del de esa rama. Null o ausente si la corrida crea su rama."},
     "limits": {
       "type": "object",
       "additionalProperties": false,

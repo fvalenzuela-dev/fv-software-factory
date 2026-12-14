@@ -49,6 +49,7 @@ PR_TITLE_TEMPLATE = "{job_id}: {title}"
 OPTION_TEMPLATE = "--{name}={value}"
 BODY_FROM_STDIN = ["--body-file", "-"]
 LAST_LINE_INDEX = -1
+LIST_URL_QUERY = ".[].url"
 
 BRANCH_MISMATCH_MESSAGE = "La rama actual es '{current}' y la del pedido es '{expected}'."
 BRANCH_PROTECTED_MESSAGE = "La rama actual '{branch}' es protegida."
@@ -59,6 +60,12 @@ MERGES_MESSAGE = "La rama tiene commits de merge: {shas}."
 GIT_UNREADABLE_MESSAGE = "No se pudo leer git: {error}"
 SHA_SEPARATOR = ", "
 INVALID_BASE_MESSAGE = "invalid base branch: {error}"
+REWRITTEN_MESSAGE = "La punta inicial de la rama continuada ya no es ancestro de HEAD (historia reescrita): {shas}."
+LIST_NOT_RUN_MESSAGE = "No se pudo buscar el PR abierto: {error}"
+LIST_TIMEOUT_MESSAGE = "Se agotó el tiempo de gh pr list."
+LIST_FAILED_MESSAGE = "gh pr list falló (código {code}): {detail}"
+LIST_NO_URL_MESSAGE = "gh pr list no devolvió la URL de un PR."
+SAME_BRANCH_MESSAGE = "El PR apuntaría a la propia rama '{branch}'; no se abre ninguno."
 PR_NOT_OPENED_MESSAGE = "No se pudo abrir el PR: {error}"
 PR_UNAVAILABLE_MESSAGE = "gh no está disponible."
 PR_TIMEOUT_MESSAGE = "Se agotó el tiempo de gh pr create."
@@ -66,6 +73,9 @@ PR_FAILED_MESSAGE = "gh pr create falló (código {code}): {detail}"
 NO_URL_MESSAGE = "gh pr create no devolvió la URL del PR."
 PR_OUTCOME_MESSAGES = command_guard.OutcomeMessages(
     timeout=PR_TIMEOUT_MESSAGE, unavailable=PR_UNAVAILABLE_MESSAGE, failed=PR_FAILED_MESSAGE,
+)
+LIST_OUTCOME_MESSAGES = command_guard.OutcomeMessages(
+    timeout=LIST_TIMEOUT_MESSAGE, unavailable=PR_UNAVAILABLE_MESSAGE, failed=LIST_FAILED_MESSAGE,
 )
 
 PHASE_CLOSING = "closing"
@@ -173,7 +183,8 @@ def publish_checks(
     It fails, with every reason, if the current branch is not the one of the request or is protected, the git
     configuration differs from the photo taken before the run (or there is none), ``<base>..HEAD`` changes a
     forbidden path (``.harness/``, ``.git``, a secret of ``S-01``, a link or a submodule) or has a merge,
-    ``HEAD`` is not ``expected_head`` or git cannot be read. A git error never passes.
+    ``HEAD`` is not ``expected_head`` or git cannot be read. In a correction run it also fails if ``base_sha``
+    (the tip of the continued branch) is no longer an ancestor of ``expected_head``. A git error never passes.
 
     Args:
         request: The validated request.
@@ -181,7 +192,8 @@ def publish_checks(
         start_config_digest: Digest of the git configuration before the run, or ``None`` if there is none.
         root: Repository root.
         expected_head: The commit that must be published (the summary commit, or the last one reviewed).
-        git: Module with ``snapshot``, ``changed_paths`` and ``merges`` (replaced in tests).
+        git: Module with ``snapshot``, ``changed_paths``, ``merges`` and, for a correction run, ``rewritten``
+            (replaced in tests).
 
     Returns:
         A ``publish_checks`` gate: ``pass`` or ``fail``.
@@ -196,6 +208,10 @@ def publish_checks(
     merges = _attempt(reasons, git.merges, root, base_sha, expected_head)
     if merges:
         reasons.append(MERGES_MESSAGE.format(shas=SHA_SEPARATOR.join(sha[:gates.SHORT_SHA_LENGTH] for sha in merges)))
+    if request.is_correction:
+        lost = _attempt(reasons, git.rewritten, root, base_sha, expected_head)
+        if lost:
+            reasons.append(REWRITTEN_MESSAGE.format(shas=SHA_SEPARATOR.join(sha[:gates.SHORT_SHA_LENGTH] for sha in lost)))
     outcome = gates.OUTCOME_FAIL if reasons else gates.OUTCOME_PASS
     return gates.GateResult(
         name=GATE_PUBLISH_CHECKS, outcome=outcome, reasons=tuple(reasons), checked=PUBLISH_CHECKED,
@@ -292,6 +308,88 @@ def open_pull_request(
     if url is None:
         return None, (NO_URL_MESSAGE,)
     return url, ()
+
+
+def pull_request_list_args(branch: str) -> List[str]:
+    """Return the ``gh pr list`` command that prints the URL of the open pull request of ``branch``, if any."""
+    return [
+        *command_guard.GH_PR_LIST_PREFIX,
+        OPTION_TEMPLATE.format(name="head", value=branch),
+        OPTION_TEMPLATE.format(name="state", value="open"),
+        OPTION_TEMPLATE.format(name="json", value="url"),
+        OPTION_TEMPLATE.format(name="jq", value=LIST_URL_QUERY),
+        OPTION_TEMPLATE.format(name="limit", value="1"),
+    ]
+
+
+def open_pull_request_url(
+    branch: str,
+    root: str,
+    timeout_s: float,
+    runner: process_runner.ProcessRunner = process_runner.run_process,
+) -> Tuple[Optional[str], Tuple[str, ...]]:
+    """Look for the open pull request of ``branch`` with ``gh pr list``; it changes nothing.
+
+    Args:
+        branch: Working branch (the ``--head`` of the pull request).
+        root: Repository root, where ``gh`` runs.
+        timeout_s: Seconds before ``gh`` is stopped.
+        runner: Process runner (replaced in tests).
+
+    Returns:
+        ``(url, ())`` when there is an open pull request, ``(None, ())`` when there is none, or
+        ``(None, (reason,))`` when ``gh`` failed or printed something that is not a pull request URL.
+    """
+    try:
+        args = pull_request_list_args(branch)
+        check_arguments(args)
+        outcome = runner(args, cwd=root, stdin=None, timeout_s=timeout_s, env=None)
+    except ValueError as error:
+        return None, (LIST_NOT_RUN_MESSAGE.format(error=run_log.one_line(error, PR_ERROR_LIMIT)),)
+    problem = command_guard.outcome_problem(outcome, LIST_OUTCOME_MESSAGES, _clean_pr_error)
+    if problem is not None:
+        return None, (problem,)
+    if not outcome.stdout.strip():
+        return None, ()
+    url = _pull_request_url(outcome.stdout)
+    if url is None:
+        return None, (LIST_NO_URL_MESSAGE,)
+    return url, ()
+
+
+def resolve_pull_request(
+    request: request_module.Request,
+    base_branch: str,
+    body: str,
+    root: str,
+    timeout_s: float,
+    runner: process_runner.ProcessRunner = process_runner.run_process,
+) -> Tuple[Optional[str], Tuple[str, ...]]:
+    """Return the pull request of the run: open it, or reuse the open one of a correction run.
+
+    A normal run opens its pull request with ``open_pull_request``. A correction run (``continue_branch``)
+    first looks for the open pull request of the branch: with one, its URL is the result and nothing is
+    opened; without one, it is opened as usual unless the base branch is the branch itself; if the lookup
+    fails there is a problem and no pull request is opened, so none is duplicated.
+
+    Args:
+        request: The validated request.
+        base_branch: Branch the pull request targets.
+        body: The summary text.
+        root: Repository root, where ``gh`` runs.
+        timeout_s: Seconds before each ``gh`` call is stopped.
+        runner: Process runner (replaced in tests).
+
+    Returns:
+        ``(url, ())`` or ``(None, reasons)``, as ``open_pull_request``; ``(None, ())`` never happens.
+    """
+    if request.is_correction:
+        existing, reasons = open_pull_request_url(request.branch, root, timeout_s, runner)
+        if existing is not None or reasons:
+            return existing, reasons
+        if base_branch == request.branch:
+            return None, (SAME_BRANCH_MESSAGE.format(branch=request.branch),)
+    return open_pull_request(request, base_branch, body, root, timeout_s, runner)
 
 
 @dataclass(frozen=True)
@@ -536,7 +634,7 @@ def _pull_request(problems: List[str], setup: CloseSetup, tools: CloseTools, bod
         return None
     with tools.trace.step(TRACE_STEP_PULL_REQUEST) as step:
         opened = run_step(
-            problems, STEP_PULL_REQUEST, open_pull_request, setup.request, setup.base_branch, body, tools.root,
+            problems, STEP_PULL_REQUEST, resolve_pull_request, setup.request, setup.base_branch, body, tools.root,
             setup.publish_timeout_s, tools.runner,
         )
         if opened is None:

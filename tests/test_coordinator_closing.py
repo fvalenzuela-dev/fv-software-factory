@@ -1526,3 +1526,149 @@ def test_a_git_error_reading_the_modified_tests_is_a_problem_and_the_close_goes_
     assert any("git roto" in problem for problem in result.problems)
     assert result.board_closed is True
     assert (Path(run.root) / TRACKED).exists()
+
+
+# ---------------------------------------------------------------- correction run on an existing branch
+
+CORRECTION_BRANCH = "feature/campo-telefono"
+LIST_PREFIX = ["gh", "pr", "list"]
+EXISTING_PR_URL = "https://github.com/owner/repo/pull/7"
+
+
+def correction_request(**overrides):
+    return make_request(slug="campo-telefono-c1", continue_branch=CORRECTION_BRANCH, **overrides)
+
+
+def test_publish_checks_of_a_correction_fails_when_the_initial_tip_is_not_an_ancestor():
+    git = make_git()
+    git.ancestry_result = git_client.Ancestry(rewritten=(OTHER_SHA,), merges=())
+
+    result = checks(git, req=correction_request())
+
+    assert result.outcome == gates.OUTCOME_FAIL
+    assert closing.REWRITTEN_MESSAGE.format(shas=OTHER_SHA[:gates.SHORT_SHA_LENGTH]) in result.reasons
+    assert ("rewritten", (REPO, BASE_SHA, HEAD_SHA)) in git.calls
+
+
+def test_publish_checks_of_a_correction_passes_when_the_history_only_grew():
+    git = make_git()
+
+    result = checks(git, req=correction_request())
+
+    assert result.outcome == gates.OUTCOME_PASS
+
+
+def test_publish_checks_of_a_normal_run_does_not_look_for_rewritten_commits():
+    git = make_git()
+
+    checks(git)
+
+    assert "rewritten" not in [name for name, _ in git.calls]
+
+
+def test_open_pull_request_url_asks_gh_for_the_open_pull_request_of_the_branch():
+    runner = review_support.FakeRunner(outcome(stdout=EXISTING_PR_URL + "\n"))
+
+    url, problems = closing.open_pull_request_url(CORRECTION_BRANCH, REPO, 45, runner=runner)
+
+    assert (url, problems) == (EXISTING_PR_URL, ())
+    call = runner.calls[0]
+    assert call["args"][:3] == LIST_PREFIX
+    assert f"--head={CORRECTION_BRANCH}" in call["args"]
+    assert "--state=open" in call["args"]
+    assert call["cwd"] == REPO
+    assert call["timeout_s"] == 45
+
+
+@pytest.mark.parametrize("stdout", ["", "\n"])
+def test_open_pull_request_url_is_none_without_problems_when_there_is_no_pull_request(stdout):
+    runner = review_support.FakeRunner(outcome(stdout=stdout))
+
+    assert closing.open_pull_request_url(CORRECTION_BRANCH, REPO, 45, runner=runner) == (None, ())
+
+
+@pytest.mark.parametrize("stdout", ["null", "no es una url", "https://evil.example/x"])
+def test_open_pull_request_url_reports_an_output_that_is_not_a_pull_request_url(stdout):
+    runner = review_support.FakeRunner(outcome(stdout=stdout))
+
+    url, problems = closing.open_pull_request_url(CORRECTION_BRANCH, REPO, 45, runner=runner)
+
+    assert url is None
+    assert problems == (closing.LIST_NO_URL_MESSAGE,)
+
+
+def test_open_pull_request_url_reports_a_failed_gh_with_a_masked_reason():
+    runner = review_support.FakeRunner(outcome(returncode=1, stderr="fatal " + SECRET))
+
+    url, problems = closing.open_pull_request_url(CORRECTION_BRANCH, REPO, 45, runner=runner)
+
+    assert url is None
+    assert len(problems) == 1
+    assert SECRET not in problems[0]
+    assert "gh pr list" in problems[0]
+
+
+def test_open_pull_request_url_reports_a_timeout_and_a_missing_gh():
+    timeout = review_support.FakeRunner(outcome(timed_out=True))
+    missing = review_support.FakeRunner(outcome(returncode=process_runner.COMMAND_NOT_FOUND_CODE))
+
+    assert closing.open_pull_request_url(CORRECTION_BRANCH, REPO, 45, runner=timeout)[1] == (
+        closing.LIST_TIMEOUT_MESSAGE,
+    )
+    assert closing.open_pull_request_url(CORRECTION_BRANCH, REPO, 45, runner=missing)[1] == (
+        closing.PR_UNAVAILABLE_MESSAGE,
+    )
+
+
+def test_close_run_of_a_correction_with_an_open_pull_request_only_pushes(scene):
+    run = scene(req=correction_request(), listing=outcome(stdout=EXISTING_PR_URL + "\n"))
+
+    result = run.close()
+
+    assert result.pushed is True
+    assert result.pr_url == EXISTING_PR_URL
+    assert result.problems == ()
+    assert run.runner.named("gh") == []
+    assert len(run.runner.named("gh_list")) == 1
+    assert run.journal.index("push") < run.journal.index("gh_list")
+
+
+def test_close_run_of_a_correction_without_a_pull_request_opens_one(scene):
+    run = scene(req=correction_request(), listing=outcome(stdout=""))
+
+    result = run.close()
+
+    assert result.pr_url == PR_URL
+    assert len(run.runner.named("gh")) == 1
+    assert result.problems == ()
+
+
+def test_close_run_of_a_correction_whose_base_branch_is_the_same_branch_opens_nothing(scene):
+    run = scene(req=correction_request(), base_branch=CORRECTION_BRANCH)
+
+    result = run.close()
+
+    assert result.pushed is True
+    assert result.pr_url is None
+    assert run.runner.named("gh") == []
+    assert result.problems == (closing.SAME_BRANCH_MESSAGE.format(branch=CORRECTION_BRANCH),)
+
+
+@pytest.mark.parametrize("listing", [outcome(returncode=1, stderr="boom"), outcome(stdout="basura")])
+def test_close_run_of_a_correction_does_not_open_a_duplicate_when_gh_pr_list_fails(scene, listing):
+    run = scene(req=correction_request(), listing=listing)
+
+    result = run.close()
+
+    assert result.pushed is True
+    assert result.pr_url is None
+    assert run.runner.named("gh") == []
+    assert len(result.problems) == 1
+
+
+def test_close_run_of_a_normal_run_never_calls_gh_pr_list(scene):
+    run = scene()
+
+    run.close()
+
+    assert run.runner.named("gh_list") == []

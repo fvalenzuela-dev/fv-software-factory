@@ -17,9 +17,11 @@ FORBIDDEN_OPTIONS = ("--force", "-f", "--auto", "--admin", "--mirror", "--all", 
 GH_COMMAND = "gh"
 GH_SUBCOMMANDS = ["pr", "create"]
 GH_COMMAND_PREFIX = [GH_COMMAND, *GH_SUBCOMMANDS]
+GH_PR_LIST_PREFIX = [GH_COMMAND, "pr", "list"]
+ALLOWED_GH_PREFIXES = (GH_COMMAND_PREFIX, GH_PR_LIST_PREFIX)
 COMMAND_PREVIEW_TOKENS = 3
 FORBIDDEN_TOKEN_MESSAGE = "forbidden argument: {token}"
-NOT_PR_CREATE_MESSAGE = "only 'gh pr create' is allowed, got: {command}"
+NOT_PR_CREATE_MESSAGE = "only 'gh pr create' and 'gh pr list' are allowed, got: {command}"
 
 
 def check_arguments(args: Sequence[str]) -> None:
@@ -27,18 +29,18 @@ def check_arguments(args: Sequence[str]) -> None:
 
     A token fails if it is exactly ``merge`` or is, or starts with, a forbidden option. The words inside a
     value are fine: ``--title=fusionar merge`` and ``--head=feature/merge-x`` are accepted. A ``gh``
-    command must be ``gh pr create``.
+    command must be ``gh pr create`` or ``gh pr list`` (to look for the open pull request of a branch).
 
     Args:
         args: The command that is about to be launched.
 
     Raises:
-        ValueError: If a token is forbidden or a ``gh`` command is not ``gh pr create``.
+        ValueError: If a token is forbidden or a ``gh`` command is neither ``gh pr create`` nor ``gh pr list``.
     """
     for token in args:
         if token == MERGE_TOKEN or token.startswith(FORBIDDEN_OPTIONS):
             raise ValueError(FORBIDDEN_TOKEN_MESSAGE.format(token=token))
-    if args and args[0] == GH_COMMAND and list(args[:len(GH_COMMAND_PREFIX)]) != GH_COMMAND_PREFIX:
+    if args and args[0] == GH_COMMAND and not any(list(args[:len(prefix)]) == prefix for prefix in ALLOWED_GH_PREFIXES):
         raise ValueError(NOT_PR_CREATE_MESSAGE.format(command=" ".join(args[:COMMAND_PREVIEW_TOKENS])))
 
 

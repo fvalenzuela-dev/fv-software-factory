@@ -379,7 +379,7 @@ def publish(inputs: PublishInputs, tools: PublishTools) -> PublishReport:
             problems.append(closing.NO_BASE_BRANCH_MESSAGE)
         elif inputs.pull_request:
             opened = closing.run_step(
-                problems, STEP_PULL_REQUEST, closing.open_pull_request, inputs.request, inputs.base_branch,
+                problems, STEP_PULL_REQUEST, closing.resolve_pull_request, inputs.request, inputs.base_branch,
                 _summary_body(repo, inputs, tools), repo, closing.PUBLISH_TIMEOUT_S, tools.runner,
             )
             if opened is not None:

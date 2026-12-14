@@ -324,7 +324,7 @@ def _judge_plan(
 def _plan(phase: _Phase, today: str, findings: Optional[str]) -> Tuple[Plan, str]:
     """Run the ``planner`` (one retry if the plan is invalid) and return the valid plan and its path."""
     request, tools = phase.request, phase.tools
-    done, path = review_round.attempt(tools.trace, tools.board.plan_path, request.branch, today)
+    done, path = review_round.attempt(tools.trace, tools.board.plan_path, request.branch, today, request.id)
     if not done:
         phase.not_accepted(summary.REASON_BOARD_FAILED, (PLAN_PATH_FAILED_MESSAGE,))
     digest = file_digest(path)

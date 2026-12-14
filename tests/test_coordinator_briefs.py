@@ -1,5 +1,6 @@
 """Unit tests for ``coordinator/briefs.py``: the briefs of each agent and the fenced data blocks."""
 
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -1201,3 +1202,48 @@ def test_a_brief_without_modified_tests_is_the_same_as_before(agent):
     assert without == default
     assert briefs.LABEL_MODIFIED_TESTS not in without
     assert briefs.FACT_MODIFIED_TESTS not in without
+
+
+# ---------------------------------------------------------------- correction run
+
+CORRECTION_FACT = "Corrida de corrección"
+CORRECTION_BRANCH = "feature/campo-telefono"
+
+
+def make_correction():
+    return make_request(slug="campo-telefono-c1", continue_branch=CORRECTION_BRANCH)
+
+
+def all_briefs(req):
+    return {
+        "explorer": briefs.explorer_brief(req),
+        "planner": planner_text(req),
+        "implementer": briefs.implementer_brief(req, PLAN_PATH, SHA_BASE, True, run_log.RunLog()),
+        "direct": briefs.implementer_brief(
+            dataclasses.replace(req, path="directo"), None, SHA_BASE, None, run_log.RunLog(),
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", ["explorer", "planner", "implementer", "direct"])
+def test_a_correction_run_brief_says_which_branch_continues_and_that_only_new_commits_are_reviewed(name):
+    text = all_briefs(make_correction())[name]
+
+    line = next(line for line in text.split("\n") if CORRECTION_FACT in line)
+    assert CORRECTION_BRANCH in line
+    assert "solo se revisan los commits nuevos" in line
+
+
+def test_the_implementer_brief_of_a_correction_names_the_short_base_sha():
+    line = next(
+        line for line in all_briefs(make_correction())["implementer"].split("\n") if CORRECTION_FACT in line
+    )
+
+    assert SHA_BASE[:7] in line
+
+
+@pytest.mark.parametrize("name", ["explorer", "planner", "implementer", "direct"])
+def test_a_normal_run_brief_has_no_correction_fact(name):
+    text = all_briefs(make_request())[name]
+
+    assert CORRECTION_FACT not in text

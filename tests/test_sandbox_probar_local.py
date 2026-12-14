@@ -527,3 +527,34 @@ def test_no_command_names_a_protected_file_or_changes_history(project, tmp_path)
         assert protect_secrets.find_secret_in_command(" ".join(command)) is None
         assert command[1] not in FORBIDDEN_VERBS
     assert all(call[0] != "gh" or call[1] == "pr" for call in commands)
+
+
+# ---------------------------------------------------------------- probe_branch
+
+
+def write_probe_state(project: Path, branch: str = BRANCH) -> None:
+    probar_local.write_state(
+        project,
+        {
+            "branch": branch, "previous": "main", "detached": False, "pid": SPAWN_PID, "pgid": SPAWN_PID,
+            "start": START_TOKEN, "port": APP_PORT, "log": "local.log", "url": "http://127.0.0.1:8123",
+        },
+    )
+
+
+def test_probe_branch_gives_the_branch_of_the_probe_in_progress(project):
+    write_probe_state(project)
+
+    assert probar_local.probe_branch(project) == BRANCH
+
+
+def test_probe_branch_is_none_without_a_probe_in_progress(project):
+    assert probar_local.probe_branch(project) is None
+
+
+def test_probe_branch_raises_local_error_when_the_state_is_unreadable(project):
+    state_path(project).parent.mkdir(parents=True)
+    state_path(project).write_text("{no es json", encoding="utf-8")
+
+    with pytest.raises(probar_local.LocalError):
+        probar_local.probe_branch(project)

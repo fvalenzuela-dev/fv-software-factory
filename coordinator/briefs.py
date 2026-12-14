@@ -107,6 +107,9 @@ DATA_NOTICE = (
 )
 
 FACT_BRANCH = "Rama"
+FACT_CORRECTION = "Corrida de corrección"
+CORRECTION_TEMPLATE = "continúa la rama {branch}{since}; solo se revisan los commits nuevos"
+CORRECTION_SINCE_TEMPLATE = " desde {sha}"
 FACT_PLAN_PATH = "Ruta del plan"
 FACT_SCHEMA_PATH = "Esquema del plan"
 FACT_VALIDATOR_PATH = "Validador del plan"
@@ -362,7 +365,7 @@ def explorer_brief(request: request_module.Request) -> str:
     Returns:
         The brief; the explorer is the first agent, so it has no log.
     """
-    return _render(EXPLORER_TITLE, [], _request_blocks(request), _explorer_closing())
+    return _render(EXPLORER_TITLE, _correction_facts(request), _request_blocks(request), _explorer_closing())
 
 
 def explorer_retry_brief(problems: Sequence[str]) -> str:
@@ -377,6 +380,19 @@ def explorer_retry_brief(problems: Sequence[str]) -> str:
     return _render(
         EXPLORER_RETRY_TITLE, [], [_list_block(LABEL_EXPLORER_PROBLEMS, problems)], _explorer_closing()
     )
+
+
+def _correction_facts(request: request_module.Request, base_sha: Optional[str] = None) -> List[Tuple[str, str]]:
+    """Return the fact that says a correction run continues an existing branch, or no facts for a normal run.
+
+    Args:
+        request: The validated request.
+        base_sha: Tip of the continued branch, when the brief knows it.
+    """
+    if not request.is_correction:
+        return []
+    since = "" if base_sha is None else CORRECTION_SINCE_TEMPLATE.format(sha=base_sha[:gates.SHORT_SHA_LENGTH])
+    return [(FACT_CORRECTION, CORRECTION_TEMPLATE.format(branch=request.continue_branch, since=since))]
 
 
 def _plan_path_facts(plan_path: str, schema_path: str, validator_path: str) -> List[Tuple[str, str]]:
@@ -410,6 +426,7 @@ def planner_brief(
         The brief; without findings it says the planner must investigate by itself.
     """
     facts = [(FACT_BRANCH, request.branch)] + _plan_path_facts(plan_path, schema_path, validator_path)
+    facts.extend(_correction_facts(request))
     blocks = _request_and_criteria_blocks(request)
     closing = PLANNER_CLOSING
     if explorer_text is None:
@@ -493,6 +510,7 @@ def implementer_brief(
     else:
         facts = [(FACT_PLAN_PATH, plan_path)] + common + [(FACT_TDD, _flag(tdd))]
         blocks = []
+    facts.extend(_correction_facts(request, base_sha))
     previous_facts, previous_blocks = _previous_failures_parts(previous_failures)
     facts.extend(previous_facts)
     blocks.extend(previous_blocks)

@@ -967,12 +967,15 @@ def plan_path(root: str, args: argparse.Namespace) -> None:
 
     Args:
         root: Project root.
-        args: Parsed options of ``plan-path``.
+        args: Parsed options of ``plan-path``; ``id`` (optional) replaces the id derived from the branch,
+            so a correction run on an existing branch gets its own plan file.
 
     Raises:
-        BoardError: On a protected or invalid branch, an invalid date or an unwritable folder.
+        BoardError: On a protected or invalid branch, an invalid id or date or an unwritable folder.
     """
     job_id = plan_job_id(args.branch)
+    if args.id is not None:
+        job_id = check_job_id(args.id)
     date = check_plan_date(args.date)
     folder = os.path.join(root, HARNESS_DIR_NAME, PLANS_DIR_NAME)
     ensure_dir(folder)
@@ -1591,6 +1594,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan = subparsers.add_parser(COMMAND_PLAN_PATH, help="Imprime la ruta del plan de una rama.")
     plan.add_argument("--branch", required=True)
     plan.add_argument("--date", required=True)
+    plan.add_argument("--id", default=None)
 
     end = subparsers.add_parser(COMMAND_RUN_END, help="Deja el aviso de fin de la corrida para el visor.")
     end.add_argument("--id", required=True)

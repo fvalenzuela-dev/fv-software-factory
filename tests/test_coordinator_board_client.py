@@ -399,3 +399,16 @@ def test_the_spanish_reasons_a_person_reads_are_stable():
     assert detail_of(lambda: exceeded.diff_check("abc", "stage")) == (
         "salida ilegible: exceeded debe ser una lista de textos"
     )
+
+
+def test_plan_path_passes_the_id_only_when_given():
+    client, runner = client_with(outcome("/abs/plan.json\n"))
+
+    client.plan_path("feature/x", "20261206", job_id="x-c1")
+    client.plan_path("feature/x", "20261206")
+
+    tails = [call["args"][4:] for call in runner.calls]
+    assert tails == [
+        ["plan-path", "--branch=feature/x", "--date=20261206", "--id=x-c1"],
+        ["plan-path", "--branch=feature/x", "--date=20261206"],
+    ]
