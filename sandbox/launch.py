@@ -29,6 +29,11 @@ a container where agents ran, so it is never trusted (``bundle verify``, ``trans
 (``probar_local``); ``--aislado`` starts it in an isolated container (``probar``) and ``--terminar`` stops the
 local one.
 
+``python3 sandbox/launch.py corregir <PR | branch | run_id> "<observation>"`` (and ``probar --mal "<observation>"``,
+for the branch of the local probe in progress) ends the local probe and writes ``.harness/pedidos/<id>.json``, the
+request of a correction run: with ``continue_branch`` the coordinator continues that existing branch from its tip
+(``check_continue_branch`` checks it on the host before Docker) and the publication does not open a second pull request.
+
 ``python3 sandbox/launch.py rescatar <run_id>`` runs the same closing (``finish_run``) on a container
 that stayed alive (or stopped) after a failure or a dead host; it needs no token and runs no agent.
 
@@ -60,6 +65,7 @@ for _folder in (SANDBOX_DIR, ROOT_DIR / "board", ROOT_DIR / "coordinator", ROOT_
 import board  # noqa: E402
 import claude_command  # noqa: E402
 import closing  # noqa: E402
+import correction  # noqa: E402
 import docker_command  # noqa: E402
 import experiments  # noqa: E402
 import factory_experiments  # noqa: E402
@@ -92,6 +98,7 @@ MAX_RUN_EXIT_CODE = run_flow.EXIT_PROBLEMS
 RESCUE_COMMAND = "rescatar"
 STATUS_COMMAND = "estado"
 PROBE_COMMAND = "probar"
+CORRECT_COMMAND = "corregir"
 STOP_PROBE_COMMAND = "detener"
 RESCUE_DESCRIPTION = "Rescue the branch and traces of a run that stayed alive."
 STATUS_DESCRIPTION = "Show the state of a run, without Docker or a token."
@@ -99,7 +106,15 @@ PROBE_DESCRIPTION = (
     "Start the application of a pull request, branch or run on this machine (in this same folder) and print "
     "its URL; --aislado uses an isolated container instead and --terminar stops the local one."
 )
+CORRECT_DESCRIPTION = (
+    "Write the request of a correction run for the branch of a pull request, branch or run: it continues "
+    "that branch instead of creating one (it ends the local probe in progress first)."
+)
+PROBE_MAL_DESCRIPTION = (
+    "end the local probe in progress and write the correction request of its branch, with this observation"
+)
 PROBE_TERMINATE_TARGET_ERROR = "--terminar does not take a target or --aislado"
+PROBE_MAL_ERROR = "--mal does not take a target, --aislado or --terminar"
 PROBE_TARGET_REQUIRED_ERROR = "the following arguments are required: target"
 STOP_PROBE_DESCRIPTION = "Stop and remove a probe container started by probar."
 CONTAINER_NAME_TEMPLATE = "fabrica-{run_id}"
@@ -117,6 +132,7 @@ STATE_UNKNOWN = "estado desconocido"
 PYTHON_COMMAND = "python3"
 ISOLATED_FLAG = "-I"
 RESULT_TEMP_PREFIX = "resultado-"
+REQUEST_TEMP_PREFIX = "pedido-"
 STATUS_RUNNING = "running"
 STATUS_FINISHED = "finished"
 RESCUED_BY_RESCUE = RESCUE_COMMAND
@@ -124,6 +140,10 @@ BUNDLE_FILE_NAME = "rama.bundle"
 BUNDLE_DIR = "/tmp/rescue"
 BUNDLE_CONTAINER_PATH = f"{BUNDLE_DIR}/{BUNDLE_FILE_NAME}"
 BRANCH_REF_TEMPLATE = "refs/heads/{branch}"
+REMOTE_BRANCH_REF_TEMPLATE = "refs/remotes/origin/{branch}"
+START_TIP_KEY = "start_tip"
+SUMMARY_FILE_REF_TEMPLATE = "refs/heads/{branch}:docs/tareas/{job_id}.md"
+LOCAL_COPY_ARGS_TEMPLATE = ["branch", "--no-track", "{branch}", REMOTE_BRANCH_REF_TEMPLATE]
 BRANCH_ABSENT_CODE = 1
 STOPPED_BY_TIMEOUT = "timeout"
 STOPPED_BY_INTERRUPT = "interrupt"
@@ -180,6 +200,29 @@ COPIED_RESULT_TYPES = {
 }
 
 BRANCH_EXISTS_MESSAGE = "la rama {branch} ya existe en {path}; elija otro slug o bórrela antes de lanzar"
+CONTINUE_NO_REMOTE_MESSAGE = (
+    "la rama {branch} no está en origin de {path} (según el último fetch); haga git fetch o suba la rama "
+    "antes de corregirla"
+)
+CONTINUE_NO_LOCAL_MESSAGE = (
+    "la rama {branch} no tiene copia local en {path}; créela con git branch {branch} origin/{branch} "
+    "o use launch.py corregir, que la crea"
+)
+CONTINUE_DIFFERENT_MESSAGE = (
+    "la copia local de {branch} es distinta de origin/{branch} en {path} (atrasada, adelantada o divergente); "
+    "sincronícela (git pull o git push) antes de corregirla"
+)
+CONTINUE_IN_USE_MESSAGE = (
+    "la rama {branch} es la rama actual de {path}: git no puede traer el resultado a una rama en uso; "
+    "cambie de rama (por ejemplo git switch main) y vuelva a lanzar"
+)
+CONTINUE_SUMMARY_EXISTS_MESSAGE = (
+    "{summary} ya existe en la punta de {branch}: el resumen de esta corrida lo pisaría; use otro slug"
+)
+CORRECT_BRANCH_MISSING_MESSAGE = "la rama {branch} no existe ni en {path} ni en origin"
+NO_PROBE_FOR_MAL_MESSAGE = (
+    "no hay una prueba local en curso: use launch.py corregir <PR | rama | run_id> \"<observación>\""
+)
 NOT_A_REPO_MESSAGE = "{path} no es un repositorio git con commits"
 NOT_TOPLEVEL_MESSAGE = "{path} no es la raíz de su repositorio git (la raíz es {top}); use --repo con la raíz"
 NOT_A_FOLDER_ERROR = "{path} no es una carpeta"
@@ -468,6 +511,7 @@ class RunRecord:
         branch: Work branch of the request.
         base: Fixed part of ``resultado.json``.
         publish: What to publish after the run, or ``None`` without ``--publish``.
+        start_tip: Tip of the branch when a correction run was launched, or ``None`` for any other run.
     """
 
     ctx: experiments.Context
@@ -478,6 +522,7 @@ class RunRecord:
     branch: str
     base: Dict[str, Any]
     publish: Optional[PublishPlan] = None
+    start_tip: Optional[str] = None
 
     @property
     def container(self) -> str:
@@ -599,6 +644,22 @@ def check_host_repo(repo: Path, branch: str, git: GitRunner) -> Optional[str]:
     Returns:
         The reason to stop, or ``None`` if the project can be launched.
     """
+    problem = check_repo_root(repo, git)
+    if problem is None and branch_exists(repo, branch, git):
+        return BRANCH_EXISTS_MESSAGE.format(branch=branch, path=repo)
+    return problem
+
+
+def check_repo_root(repo: Path, git: GitRunner) -> Optional[str]:
+    """Check that ``repo`` is the root of a git repo with commits.
+
+    Args:
+        repo: Project folder on the host.
+        git: Git runner of the host.
+
+    Returns:
+        The reason to stop, or ``None`` if it is.
+    """
     if not repo.is_dir():
         return NOT_A_FOLDER_ERROR.format(path=repo)
     try:
@@ -608,9 +669,56 @@ def check_host_repo(repo: Path, branch: str, git: GitRunner) -> Optional[str]:
         return NOT_A_REPO_MESSAGE.format(path=repo)
     if Path(top).resolve() != repo:
         return NOT_TOPLEVEL_MESSAGE.format(path=repo, top=top)
-    if branch_exists(repo, branch, git):
-        return BRANCH_EXISTS_MESSAGE.format(branch=branch, path=repo)
     return None
+
+
+def ref_tip(repo: Path, ref: str, git: GitRunner) -> Optional[str]:
+    """Return the commit that the full ref name ``ref`` points to in the host repo, or ``None`` if it does not exist."""
+    try:
+        return git(str(repo), ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]).strip()
+    except board.BoardError:
+        return None
+
+
+def check_continue_branch(repo: Path, branch: str, git: GitRunner, job_id: str) -> Optional[str]:
+    """Check, with local git only (no network), that a correction run can continue ``branch``.
+
+    The branch must be in ``origin`` (as of the last fetch), have a local copy equal to ``origin/<branch>``,
+    not be the branch checked out in the host (git cannot fetch a bundle into the current branch) and not
+    already have the summary ``docs/tareas/<job_id>.md`` that this run would write.
+
+    Args:
+        repo: Project folder on the host.
+        branch: Branch of the request (its ``continue_branch``).
+        git: Git runner of the host.
+        job_id: Id of the correction request.
+
+    Returns:
+        The reason to stop, or ``None`` if the run can continue the branch.
+    """
+    problem = check_repo_root(repo, git)
+    if problem:
+        return problem
+    remote_tip = ref_tip(repo, REMOTE_BRANCH_REF_TEMPLATE.format(branch=branch), git)
+    if remote_tip is None:
+        return CONTINUE_NO_REMOTE_MESSAGE.format(branch=branch, path=repo)
+    local_tip = ref_tip(repo, BRANCH_REF_TEMPLATE.format(branch=branch), git)
+    if local_tip is None:
+        return CONTINUE_NO_LOCAL_MESSAGE.format(branch=branch, path=repo)
+    if local_tip != remote_tip:
+        return CONTINUE_DIFFERENT_MESSAGE.format(branch=branch, path=repo)
+    try:
+        current = git(str(repo), BASE_BRANCH_ARGS).strip()
+    except board.BoardError:
+        current = None
+    if current == branch:
+        return CONTINUE_IN_USE_MESSAGE.format(branch=branch, path=repo)
+    summary_ref = SUMMARY_FILE_REF_TEMPLATE.format(branch=branch, job_id=job_id)
+    try:
+        git(str(repo), ["cat-file", "-e", summary_ref])
+    except board.BoardError:
+        return None
+    return CONTINUE_SUMMARY_EXISTS_MESSAGE.format(summary=summary_ref.split(":", 1)[1], branch=branch)
 
 
 def check_base_freshness(repo: Path, git: GitRunner) -> Optional[str]:
@@ -643,7 +751,9 @@ def missing_token_message(name: str) -> str:
     return MISSING_TOKEN_MESSAGE.format(name=name, alias=experiments.TOKEN_ALIASES[name])
 
 
-def build_publish_plan(repo: Path, environ: Mapping[str, str], git: GitRunner) -> PublishPlan:
+def build_publish_plan(
+    repo: Path, environ: Mapping[str, str], git: GitRunner, continued_branch: Optional[str] = None
+) -> PublishPlan:
     """Read, before Docker, what ``--publish`` needs: the token, the origin and the base of the host repo.
 
     Args:
@@ -651,6 +761,8 @@ def build_publish_plan(repo: Path, environ: Mapping[str, str], git: GitRunner) -
         environ: Environment already resolved by ``experiments.with_token_aliases`` (only checked for
             ``GH_TOKEN``, never copied).
         git: Git runner of the host.
+        continued_branch: Branch that a correction run continues; its tip is then the base sha, since
+            only the commits after it are the run's own. ``None`` takes the ``HEAD`` of the host.
 
     Returns:
         The plan; the URL is normalized by ``publish.github_remote_url`` (the only validation of it).
@@ -672,7 +784,10 @@ def build_publish_plan(repo: Path, environ: Mapping[str, str], git: GitRunner) -
         base_branch = git(str(repo), BASE_BRANCH_ARGS).strip()
     except board.BoardError as error:
         raise LaunchError(DETACHED_HEAD_MESSAGE) from error
-    return PublishPlan(git(str(repo), BASE_SHA_ARGS).strip(), base_branch, remote_url)
+    base_args = BASE_SHA_ARGS if continued_branch is None else [
+        argument.format(branch=continued_branch) for argument in TIP_ARGS_TEMPLATE
+    ]
+    return PublishPlan(git(str(repo), base_args).strip(), base_branch, remote_url)
 
 
 def check_image(ctx: experiments.Context) -> Optional[str]:
@@ -747,6 +862,9 @@ def bring_branch_home(
 def recover_branch(record: RunRecord, git: GitRunner) -> BranchHome:
     """Bring the branch home unless it is already there; an unexpected error is a problem, not a crash.
 
+    In a correction run the branch always exists in the host, so it counts as home only once its tip is no
+    longer the one of the launch; otherwise the bundle is brought (a fetch without ``+``: only a fast-forward).
+
     Args:
         record: The run.
         git: Git runner of the host.
@@ -754,8 +872,13 @@ def recover_branch(record: RunRecord, git: GitRunner) -> BranchHome:
     Returns:
         What happened to the branch; its ``problem`` is masked.
     """
-    if branch_exists(record.repo, record.branch, git):
-        return BranchHome(exists=True, fetched=True)
+    if record.start_tip is None:
+        if branch_exists(record.repo, record.branch, git):
+            return BranchHome(exists=True, fetched=True)
+    else:
+        tip = ref_tip(record.repo, BRANCH_REF_TEMPLATE.format(branch=record.branch), git)
+        if tip is not None and tip != record.start_tip:
+            return BranchHome(exists=True, fetched=True)
     try:
         home = bring_branch_home(record.ctx, git, record.repo, record.run_folder, record.branch)
     except Exception as error:  # noqa: BLE001 - the rescue must still run
@@ -1448,13 +1571,25 @@ def parse_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument(
         "--terminar", action="store_true", help="stop the local probe in progress and return to the previous branch"
     )
+    parser.add_argument("--mal", default=None, metavar="OBSERVATION", help=PROBE_MAL_DESCRIPTION)
     add_repo_option(parser)
     options = parser.parse_args(argv)
+    if options.mal is not None and (options.target is not None or options.aislado or options.terminar):
+        parser.error(PROBE_MAL_ERROR)
     if options.terminar and (options.target is not None or options.aislado):
         parser.error(PROBE_TERMINATE_TARGET_ERROR)
-    if not options.terminar and options.target is None:
+    if not options.terminar and options.mal is None and options.target is None:
         parser.error(PROBE_TARGET_REQUIRED_ERROR)
     return options
+
+
+def parse_correct_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line of ``corregir`` (arguments after the ``corregir`` word)."""
+    parser = argparse.ArgumentParser(prog="launch.py " + CORRECT_COMMAND, description=CORRECT_DESCRIPTION)
+    parser.add_argument("target", help="pull request number, branch of the host repo or run id")
+    parser.add_argument("observation", help="what is wrong and must be corrected")
+    add_repo_option(parser)
+    return parser.parse_args(argv)
 
 
 def parse_stop_probe_arguments(argv: Sequence[str]) -> argparse.Namespace:
@@ -1661,10 +1796,14 @@ def validate_launch(options: argparse.Namespace, services: Services, check_docke
         ) from error
     repo = options.repo.resolve()
     git = services.git
-    problem = check_host_repo(repo, parsed.branch, git) or check_base_freshness(repo, git)
+    if parsed.is_correction:
+        problem = check_continue_branch(repo, parsed.branch, git, parsed.id)
+    else:
+        problem = check_host_repo(repo, parsed.branch, git)
+    problem = problem or check_base_freshness(repo, git)
     if problem:
         raise LaunchError(problem)
-    plan = build_publish_plan(repo, services.environ, git) if options.publish else None
+    plan = build_publish_plan(repo, services.environ, git, parsed.continue_branch) if options.publish else None
     output_dir = options.output_dir or repo / sandbox_config.RESCUE_SUBDIR
     if options.run_id is None:
         run_id = run_id_for(parsed.id, services.now())
@@ -1733,7 +1872,10 @@ def launch_run(options: argparse.Namespace, services: Services) -> int:
         "viewer_url": viewer_url,
         LAUNCHER_KEY: {"pid": os.getpid(), "start": services.read_start_token(os.getpid())},
     }
-    record = RunRecord(ctx, repo, run_folder, run_id, parsed.id, parsed.branch, base, plan)
+    start_tip = ref_tip(repo, BRANCH_REF_TEMPLATE.format(branch=parsed.branch), git) if parsed.is_correction else None
+    if start_tip is not None:
+        base = {**base, START_TIP_KEY: start_tip}
+    record = RunRecord(ctx, repo, run_folder, run_id, parsed.id, parsed.branch, base, plan, start_tip)
     save_result(record, {**base, "status": STATUS_RUNNING, "exit_code": None})
     print(START_MESSAGE.format(run_id=run_id, container=container, repo=repo))
     if viewer_url:
@@ -1872,7 +2014,11 @@ def rescue_run(options: argparse.Namespace, services: Services) -> int:
         **{key: typed_value(ctx, stored.get(key), kind) for key, kind in COPIED_RESULT_TYPES.items()},
         "report": ctx.mask(report) if isinstance(report, str) else "",
     }
-    record = RunRecord(ctx, repo, run_folder, run_id, job_id, branch, base)
+    start_tip = stored.get(START_TIP_KEY)
+    start_tip = start_tip if isinstance(start_tip, str) else None
+    if start_tip is not None:
+        base = {**base, START_TIP_KEY: start_tip}
+    record = RunRecord(ctx, repo, run_folder, run_id, job_id, branch, base, None, start_tip)
     finish = finish_or_cut(record, services.git, True)
     if finish is None:
         return EXIT_STOPPED
@@ -2257,6 +2403,8 @@ def probe_run(options: argparse.Namespace, services: Services) -> int:
         The exit code of ``probar_local.run_local`` or ``run_terminate``, or of ``probar.run_probe`` with
         ``--aislado`` (``2`` also if the target cannot be resolved).
     """
+    if options.mal is not None:
+        return correct_probe(options, services)
     if options.terminar:
         return probar_local.run_terminate(options.repo.resolve(), services.local)
     if not options.aislado:
@@ -2277,6 +2425,170 @@ def probe_run(options: argparse.Namespace, services: Services) -> int:
     return probar.run_probe(
         branch, repo, output_dir, services.context, services.git, services.now, services.pick_port, options.contract
     )
+
+
+def ensure_local_branch(repo: Path, branch: str, git: GitRunner) -> None:
+    """Make sure ``branch`` has a local copy: create it from ``origin/<branch>`` without checkout or upstream.
+
+    It is the only write of ``corregir`` in the repo of the host and it never moves an existing branch.
+
+    Args:
+        repo: Project folder on the host.
+        branch: Branch to correct.
+        git: Git runner of the host.
+
+    Raises:
+        LaunchError: If the name is not a working branch or the branch exists neither locally nor in origin.
+    """
+    try:
+        git_client.check_work_branch(branch)
+    except git_client.GitError as error:
+        raise LaunchError(str(error)) from error
+    if ref_tip(repo, BRANCH_REF_TEMPLATE.format(branch=branch), git) is not None:
+        return
+    if ref_tip(repo, REMOTE_BRANCH_REF_TEMPLATE.format(branch=branch), git) is None:
+        raise LaunchError(CORRECT_BRANCH_MISSING_MESSAGE.format(branch=branch, path=repo))
+    try:
+        git(str(repo), [part.format(branch=branch) for part in LOCAL_COPY_ARGS_TEMPLATE])
+    except board.BoardError as error:
+        raise LaunchError(str(error)) from error
+
+
+def correction_exists(repo: Path, branch: str, job_id: str, git: GitRunner) -> bool:
+    """Tell whether the request file or the summary of the correction ``job_id`` already exists."""
+    request_file = repo / board.HARNESS_DIR_NAME / board.REQUESTS_DIR_NAME / REQUEST_FILE_TEMPLATE.format(id=job_id)
+    if request_file.exists():
+        return True
+    return ref_tip(repo, SUMMARY_FILE_REF_TEMPLATE.format(branch=branch, job_id=job_id), git) is not None
+
+
+def write_correction_request(repo: Path, branch: str, observation: str, git: GitRunner) -> Path:
+    """Build the correction request of ``branch``, validate it and save it in ``.harness/pedidos/<id>.json``.
+
+    Args:
+        repo: Project folder on the host.
+        branch: Branch to correct.
+        observation: What is wrong.
+        git: Git runner of the host.
+
+    Returns:
+        The path of the saved request.
+
+    Raises:
+        LaunchError: If the branch cannot be corrected, the observation is blank or the request is invalid.
+    """
+    ensure_local_branch(repo, branch, git)
+    try:
+        original_id = board.plan_job_id(branch)
+        original = correction.original_request(repo, original_id, branch, git)
+        ticket = None if original is None else original.ticket
+        base = original_id if original is None or original.slug is None else original.slug
+
+        def taken(slug: str) -> bool:
+            job_id = slug if ticket is None else f"{ticket}-{slug}"
+            return correction_exists(repo, branch, job_id, git)
+
+        data = correction.build_correction_request(
+            branch, observation, original, correction.correction_slug(base, taken)
+        )
+        parsed = request_module.parse_request(data)
+    except (board.BoardError, correction.CorrectionError) as error:
+        raise LaunchError(str(error)) from error
+    except request_module.RequestError as error:
+        raise LaunchError("; ".join(error.errors)) from error
+    path = repo / board.HARNESS_DIR_NAME / board.REQUESTS_DIR_NAME / REQUEST_FILE_TEMPLATE.format(id=parsed.id)
+    content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    try:
+        board.write_file_atomically(str(repo), str(path), content, REQUEST_TEMP_PREFIX)
+    except board.BoardError as error:
+        raise LaunchError(str(error)) from error
+    return path
+
+
+def finish_correction(repo: Path, services: Services, branch: str, observation: str) -> int:
+    """Write the correction request of ``branch`` and print its path.
+
+    Args:
+        repo: Project folder on the host.
+        services: Borders of the launcher.
+        branch: Branch to correct.
+        observation: What is wrong (already checked as not blank).
+
+    Returns:
+        ``0`` with the request written (its path is the only line printed), or ``2`` with the reason.
+    """
+    try:
+        path = write_correction_request(repo, branch, observation, services.git)
+    except LaunchError as error:
+        print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
+        return EXIT_USAGE
+    print(path)
+    return 0
+
+
+def checked_observation(observation: str) -> Optional[str]:
+    """Return the observation without surrounding whitespace, or ``None`` after printing why it is blank."""
+    try:
+        return correction.check_observation(observation)
+    except correction.CorrectionError as error:
+        print(ERROR_MESSAGE.format(detail=error), file=sys.stderr)
+        return None
+
+
+def correct_run(options: argparse.Namespace, services: Services) -> int:
+    """Run ``corregir``: end the local probe and write the correction request of a PR, branch or run.
+
+    Args:
+        options: Parsed options of ``corregir`` (``target``, ``observation``, ``repo``, ``output_dir``).
+        services: Borders of the launcher.
+
+    Returns:
+        ``0`` with the path of the request printed, or the code of ``finish_correction`` / ``2``.
+    """
+    observation = checked_observation(options.observation)
+    if observation is None:
+        return EXIT_USAGE
+    repo = options.repo.resolve()
+    code = probar_local.run_terminate(repo, services.local)
+    if code:
+        return code
+    try:
+        branch = probar_local.resolve_local_branch(
+            options.target, repo, services.local, lambda target: stored_run_branch(options, target)
+        )
+    except probar_local.LocalError as error:
+        probar_local.print_error(error)
+        return EXIT_USAGE
+    return finish_correction(repo, services, branch, observation)
+
+
+def correct_probe(options: argparse.Namespace, services: Services) -> int:
+    """Run ``probar --mal``: correct the branch of the local probe in progress.
+
+    Args:
+        options: Parsed options of ``probar`` (``mal``, ``repo``).
+        services: Borders of the launcher.
+
+    Returns:
+        ``0`` with the path of the request printed, or ``2`` if there is no probe, its state is unreadable or
+        the observation is blank (nothing changes), or the code of ``run_terminate`` if it failed.
+    """
+    observation = checked_observation(options.mal)
+    if observation is None:
+        return EXIT_USAGE
+    try:
+        branch = probar_local.probe_branch(options.repo.resolve())
+    except probar_local.LocalError as error:
+        probar_local.print_error(error)
+        return EXIT_USAGE
+    if branch is None:
+        print(ERROR_MESSAGE.format(detail=NO_PROBE_FOR_MAL_MESSAGE), file=sys.stderr)
+        return EXIT_USAGE
+    repo = options.repo.resolve()
+    code = probar_local.run_terminate(repo, services.local)
+    if code:
+        return code
+    return finish_correction(repo, services, branch, observation)
 
 
 def probe_stop(options: argparse.Namespace, services: Services) -> int:
@@ -2348,6 +2660,8 @@ def main(
         return status_run(parse_status_arguments(arguments[1:]), services)
     if arguments and arguments[0] == PROBE_COMMAND:
         return probe_run(parse_probe_arguments(arguments[1:]), services)
+    if arguments and arguments[0] == CORRECT_COMMAND:
+        return correct_run(parse_correct_arguments(arguments[1:]), services)
     if arguments and arguments[0] == STOP_PROBE_COMMAND:
         return probe_stop(parse_stop_probe_arguments(arguments[1:]), services)
     options = parse_arguments(arguments)

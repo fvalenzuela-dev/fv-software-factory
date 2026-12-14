@@ -290,6 +290,17 @@ def read_state(repo: Path) -> Dict[str, Any]:
     return state
 
 
+def probe_branch(repo: Path) -> Optional[str]:
+    """Return the branch of the local probe in progress, or ``None`` when there is no probe.
+
+    Raises:
+        LocalError: If the state file exists but is unreadable.
+    """
+    if not state_path(repo).exists():
+        return None
+    return str(read_state(repo)["branch"])
+
+
 def check_name(name: str, detached: bool) -> None:
     """Check the shape of a branch name (or of a SHA when ``detached``) before it goes into a command.
 
