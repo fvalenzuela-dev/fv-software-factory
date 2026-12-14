@@ -207,4 +207,4 @@ def test_an_accepted_node_run_commits_package_json_its_lock_and_the_changelog_to
     assert sorted(git(world.root, "show", "--name-only", "--format=", result.version_commit).splitlines()) == [
         CHANGELOG, "package-lock.json", "package.json",
     ]
-    assert git(world.root, "show", f"{BRANCH}:package-lock.json") == lock.replace("2.0.0", "2.1.0")
+    assert git(world.root, "show", f"{BRANCH}:package-lock.json") == lock.replace("2.0.0", "2.1.0").rstrip("\n")

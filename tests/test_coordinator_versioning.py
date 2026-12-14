@@ -437,7 +437,8 @@ def test_plan_bump_rejects_a_uv_lock_when_the_pyproject_has_no_name():
 
     reason = problem_of(versioning.plan_bump(files, "fix", DATE))
 
-    assert reason.startswith("pyproject.toml: ")
+    assert reason.startswith("uv.lock: ")
+    assert "[project].name" in reason
 
 
 def test_plan_bump_changes_both_versions_of_package_lock_and_nothing_else():
