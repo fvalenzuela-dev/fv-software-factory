@@ -4,6 +4,12 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.5.0] - 2026-12-14
+
+### Cambiado
+
+- La prueba local de `launch.py probar` (y `/fabrica:probar`) usa un `git worktree` desechable en `../<repo>.probar/<rama>` en lugar de cambiar de rama en la carpeta de la persona: ya no exige árbol limpio, enlaza los archivos ignorados de la raíz del repo (sin abrirlos ni nombrarlos) y `--terminar` borra el worktree. El estado `.harness/probar/local.json` guarda `worktree` en lugar de `previous` y `detached`.
+
 ## [1.4.0] - 2026-12-14
 
 ### Agregado

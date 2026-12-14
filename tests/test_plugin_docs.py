@@ -1432,10 +1432,10 @@ def test_probar_command_never_names_a_token_with_a_dollar_sign():
 PROBAR_LOCAL_REQUIRED_PHRASES = [
     "--terminar",
     "--aislado",
-    "árbol limpio",
+    "worktree",
     "sin aislamiento",
     "credenciales",
-    "misma carpeta",
+    "archivos ignorados",
 ]
 
 

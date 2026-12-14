@@ -4,6 +4,7 @@ The host repository is a real temporary git repo whose branch carries ``.fabrica
 """
 
 import json
+from datetime import datetime
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -476,3 +477,23 @@ def test_an_invalid_local_contract_exits_2_naming_the_failing_field_without_dock
     assert code == USAGE
     assert runner.argument_lists == []
     assert field in capsys.readouterr().err
+
+
+def test_branch_slug_replaces_invalid_characters_with_one_separator_and_trims_the_ends():
+    slug = probar.branch_slug("feature/mi app:x")
+
+    assert slug == "feature-mi-app-x"
+
+
+def test_branch_slug_is_cut_to_the_maximum_length():
+    slug = probar.branch_slug("a" * (probar.ID_SLUG_MAX_LENGTH + 20))
+
+    assert slug == "a" * probar.ID_SLUG_MAX_LENGTH
+
+
+def test_probe_id_uses_the_branch_slug():
+    now = datetime(2026, 12, 14, 10, 30, 0)
+
+    name = probar.probe_id("feature/x", now)
+
+    assert probar.branch_slug("feature/x") in name

@@ -1,16 +1,18 @@
 """See the branch of a run working on the machine of the person: ``launch.py probar`` (local mode).
 
-The local mode is the default of ``probar``. It switches the person's own folder to the branch (the
-tree must have no uncommitted changes in versioned files), runs ``install`` and starts ``command``
-in the background in its own process group, with its output in ``.harness/probar/local.log``, and
-waits until ``ready_path`` answers on ``127.0.0.1``. The app reads its own environment: no command
-names the environment file of the person. Nothing runs in isolation: the code of the branch runs
-with the credentials of the person, which the command says before it starts.
+The local mode is the default of ``probar``. It never touches the folder of the person: it adds a
+detached git worktree of the branch in ``../<repo>.probar/<safe-branch>``, links there the ignored
+regular files of the repo root (never opened, never named), runs ``install`` and starts ``command``
+in the background in that folder, in its own process group, with its output in
+``.harness/probar/local.log``, and waits until ``ready_path`` answers on ``127.0.0.1``. The app reads
+its own environment: no command names the environment file of the person. Nothing runs in
+isolation: the code of the branch runs with the access of the person, which the command says
+before it starts.
 
 The state of the running probe lives in ``.harness/probar/local.json`` (written only by this
 module). ``--terminar`` (``run_terminate``) stops that process group, after checking that the PID
-still has the start fingerprint saved, and returns to the previous branch. Neither mode ever makes
-a commit, merge, push, stash or reset, nor discards changes.
+still has the start fingerprint saved, and removes the worktree. Neither mode ever makes a commit,
+merge, push, stash or reset, nor changes the branch or the files of the folder of the person.
 
 Exit codes: ``0`` the app answered (or ``--terminar`` finished), ``2`` usage or invalid contract
 (nothing started), ``5`` the install failed or the app never answered (everything is undone).
@@ -19,6 +21,7 @@ Exit codes: ``0`` the app answered (or ``--terminar`` finished), ``2`` usage or 
 import json
 import os
 import re
+import stat
 import signal
 import socket
 import subprocess
@@ -45,11 +48,9 @@ STATE_FILE_NAME = "local.json"
 LOG_FILE_NAME = "local.log"
 STATE_TEMP_PREFIX = "local-"
 ORIGIN = "origin"
-HEAD_NAME = "HEAD"
 LOCAL_REF_TEMPLATE = "refs/heads/{branch}"
 REMOTE_REF_TEMPLATE = "refs/remotes/origin/{branch}"
 REMOTE_CONTRACT_REF_TEMPLATE = "refs/remotes/origin/{branch}:{path}"
-SHA_PATTERN = re.compile(r"[0-9a-f]{40,64}")
 LOOPBACK = "127.0.0.1"
 GH_TIMEOUT_S = 60.0
 INSTALL_TIMEOUT_S = 1800.0
@@ -61,53 +62,52 @@ LOG_TAIL_LINES = probar.LOG_TAIL_LINES
 TERMINATE_ATTEMPTS = 20
 TERMINATE_POLL_S = 0.5
 PR_HEAD_KEY = "headRefName"
-STATE_KEYS = ("branch", "previous", "detached", "pid", "pgid", "start", "port", "log", "url")
+WORKTREE_FOLDER_SUFFIX = ".probar"
+WORKTREE_LIST_PREFIX = "worktree "
+PATH_SEPARATOR = "/"
+STATE_KEYS = ("branch", "worktree", "pid", "pgid", "start", "port", "log", "url")
 
 ERROR_MESSAGE = probar.ERROR_MESSAGE
 PROBE_RUNNING_MESSAGE = (
     "ya hay una prueba local en curso ({path}); termínela con: python3 sandbox/launch.py probar --terminar"
-)
-DIRTY_TREE_MESSAGE = (
-    "hay cambios sin commitear en archivos versionados; haga commit o guárdelos usted antes de probar "
-    "(no se cambió nada)"
 )
 BRANCH_NOT_FOUND_MESSAGE = "la rama {branch} no existe ni en este repo ni en {origin}"
 PR_FAILED_MESSAGE = "no se pudo resolver el PR {number} con gh: {detail}"
 PR_NO_BRANCH_MESSAGE = "gh no devolvió la rama del PR {number}"
 BAD_BRANCH_MESSAGE = "{detail}"
 PORT_BUSY_MESSAGE = "el puerto {port} de 127.0.0.1 ya está ocupado; libérelo o cambie port en el contrato"
-SWITCH_FAILED_MESSAGE = "no se pudo cambiar a la rama {branch}: {detail}"
-INSTALL_FAILED_MESSAGE = "el paso 'install' falló con el código {code}; se volvió a la rama anterior"
-NOT_READY_MESSAGE = (
-    "la aplicación no respondió en {url} tras {attempts} intentos; se apagó y se volvió a la rama anterior"
+INSTALL_FAILED_MESSAGE = "el paso 'install' falló con el código {code}; se borró el worktree"
+NOT_READY_MESSAGE = "la aplicación no respondió en {url} tras {attempts} intentos; se apagó y se borró el worktree"
+WORKTREE_FAILED_MESSAGE = "no se pudo crear el worktree en {path}: {detail}"
+WORKTREE_FOREIGN_MESSAGE = (
+    "la carpeta {path} no es un worktree de probar; muévala o bórrela y repita (no se tocó nada)"
 )
-RESTORE_FAILED_MESSAGE = (
-    "no se volvió a la rama {previous} porque hay cambios sin commitear en archivos versionados; "
-    "se queda en la rama actual"
+WORKTREE_REMOVE_FAILED_MESSAGE = (
+    "no se pudo borrar el worktree {path}: {detail}; bórrelo con 'git worktree remove --force' y repita --terminar"
 )
-TERMINATE_DIRTY_MESSAGE = (
-    "la aplicación se apagó, pero hay cambios sin commitear en archivos versionados y no se cambió de "
-    "rama; resuélvalos, vuelva a la rama {previous} y repita --terminar o borre {path}"
+WORKTREE_MISMATCH_MESSAGE = (
+    "el estado apunta a {path}, que no es el worktree de la rama {branch}; no se borró nada, revise {state}"
 )
 STATE_UNREADABLE_MESSAGE = "no se pudo leer el estado de la prueba local ({path}): {detail}; bórrelo si ya no hay prueba"
 STATE_WRITE_MESSAGE = "no se pudo guardar el estado de la prueba local: {detail}"
 GH_FAILED_DETAIL = "gh terminó con error o no está disponible"
 LOG_HEADER_LINE = probar.LOG_HEADER_LINE
 LOG_TEXT_LINE = probar.LOG_TEXT_LINE
-READY_LINE = "Prueba local lista en la rama {branch}"
+READY_LINE = "Prueba local lista en la rama {branch} (worktree: {worktree})"
 URL_LINE = probar.URL_LINE
 LOG_PATH_LINE = "Registro: {log}"
 WARNING_LINE = (
     "Atención: la aplicación corre en su equipo sin aislamiento y con sus credenciales; "
     "el código de la rama no es de confianza."
 )
-TERMINATE_HINT_LINE = "Para apagarla y volver a la rama anterior: python3 sandbox/launch.py probar --terminar"
+LINKED_LINE = "Archivos ignorados enlazados en el worktree: {count}"
+TERMINATE_HINT_LINE = "Para apagarla y borrar el worktree: python3 sandbox/launch.py probar --terminar"
 NO_PROBE_LINE = "No hay una prueba local en curso."
 STOPPED_LINE = "Prueba local detenida (rama {branch})."
 NOT_KILLED_LINE = (
     "El proceso {pid} ya no es el de la prueba (o no se pudo verificar); no se apagó nada."
 )
-RETURNED_LINE = "Se volvió a {previous}."
+REMOVED_LINE = "Se borró el worktree {path}."
 
 
 class LocalError(Exception):
@@ -234,6 +234,7 @@ class LocalBorders:
     group_alive: Callable[[int], bool] = system_group_alive
     sleep: Callable[[float], None] = time.sleep
     read_start_token: Callable[[int], Optional[str]] = run_control.read_start_token
+    symlink: Callable[[str, str], None] = os.symlink
 
 
 def probe_folder(repo: Path) -> Path:
@@ -283,7 +284,7 @@ def read_state(repo: Path) -> Dict[str, Any]:
         and all(key in state for key in STATE_KEYS)
         and isinstance(state["pid"], int)
         and isinstance(state["pgid"], int)
-        and isinstance(state["previous"], str)
+        and isinstance(state["worktree"], str)
     )
     if not valid:
         raise LocalError(STATE_UNREADABLE_MESSAGE.format(path=path, detail=STATE_KEYS))
@@ -301,16 +302,12 @@ def probe_branch(repo: Path) -> Optional[str]:
     return str(read_state(repo)["branch"])
 
 
-def check_name(name: str, detached: bool) -> None:
-    """Check the shape of a branch name (or of a SHA when ``detached``) before it goes into a command.
+def check_name(name: str) -> None:
+    """Check the shape of a branch name before it goes into a command.
 
     Raises:
         LocalError: If it is malformed.
     """
-    if detached:
-        if SHA_PATTERN.fullmatch(name) is None:
-            raise LocalError(BAD_BRANCH_MESSAGE.format(detail=name))
-        return
     try:
         git_client.check_branch_name(name)
     except git_client.GitError as error:
@@ -354,22 +351,8 @@ def resolve_local_branch(target: str, repo: Path, borders: LocalBorders, run_bra
     branch = run_branch_of(target)
     if branch is None:
         branch = resolve_pr_branch(target, repo, borders) if target.isdigit() else target
-    check_name(branch, detached=False)
+    check_name(branch)
     return branch
-
-
-def check_clean_tree(repo: Path, git: GitRunner) -> None:
-    """Require no uncommitted change in versioned files (untracked files do not count).
-
-    Raises:
-        LocalError: If there are changes or git fails.
-    """
-    try:
-        changes = git(str(repo), ["status", "--porcelain", "--untracked-files=no"])
-    except board.BoardError as error:
-        raise LocalError(str(error)) from error
-    if changes.strip():
-        raise LocalError(DIRTY_TREE_MESSAGE)
 
 
 def ref_exists(repo: Path, reference: str, git: GitRunner) -> bool:
@@ -425,44 +408,123 @@ def read_branch_contract(
         raise LocalError(str(error)) from error
 
 
-def current_position(repo: Path, git: GitRunner) -> Dict[str, Any]:
-    """Return the branch the folder is on (or its SHA when ``HEAD`` is detached) and whether it is a SHA."""
-    name = git(str(repo), ["rev-parse", "--abbrev-ref", HEAD_NAME]).strip()
-    if name != HEAD_NAME:
-        return {"previous": name, "detached": False}
-    return {"previous": git(str(repo), ["rev-parse", HEAD_NAME]).strip(), "detached": True}
+def worktree_folder(repo: Path) -> Path:
+    """Return ``<parent of repo>/<repo name>.probar``, the folder that holds the worktrees of the probes."""
+    return repo.parent / f"{repo.name}{WORKTREE_FOLDER_SUFFIX}"
 
 
-def switch_to(repo: Path, name: str, detached: bool, only_remote: bool, git: GitRunner) -> None:
-    """Switch the folder to a branch (creating it from origin if needed) or to a detached SHA.
+def worktree_path(repo: Path, branch: str) -> Path:
+    """Return the folder of the worktree of ``branch``: one level under ``worktree_folder``.
+
+    Raises:
+        LocalError: If the branch leaves no safe folder name.
+    """
+    slug = probar.branch_slug(branch)
+    if not slug:
+        raise LocalError(BAD_BRANCH_MESSAGE.format(detail=branch))
+    return worktree_folder(repo) / slug
+
+
+def registered_worktrees(repo: Path, git: GitRunner) -> List[Path]:
+    """Return the resolved paths that ``git worktree list`` reports for the repo (the repo included)."""
+    output = git(str(repo), ["worktree", "list", "--porcelain"])
+    return [
+        Path(line[len(WORKTREE_LIST_PREFIX) :]).resolve()
+        for line in output.splitlines()
+        if line.startswith(WORKTREE_LIST_PREFIX)
+    ]
+
+
+def remove_worktree(repo: Path, path: Path, git: GitRunner) -> None:
+    """Remove the worktree at ``path`` (its folder may already be gone) and prune the stale entries.
 
     Raises:
         LocalError: If git refuses.
     """
-    if detached:
-        arguments = ["switch", "--detach", name]
-    elif only_remote:
-        arguments = ["switch", "-c", name, "--track", f"{ORIGIN}/{name}"]
-    else:
-        arguments = ["switch", name]
     try:
-        git(str(repo), arguments)
+        if path.exists():
+            git(str(repo), ["worktree", "remove", "--force", str(path)])
+        git(str(repo), ["worktree", "prune"])
     except board.BoardError as error:
-        raise LocalError(SWITCH_FAILED_MESSAGE.format(branch=name, detail=error)) from error
+        raise LocalError(WORKTREE_REMOVE_FAILED_MESSAGE.format(path=path, detail=error)) from error
 
 
-def restore_previous(repo: Path, previous: str, detached: bool, git: GitRunner) -> None:
-    """Go back to the previous branch unless versioned files have changes (never discards anything).
+def prepare_worktree_folder(repo: Path, path: Path, git: GitRunner) -> None:
+    """Free ``path`` for a new worktree: a worktree of this repo left there is removed, anything else is kept.
 
     Raises:
-        LocalError: If the tree is dirty or git refuses.
+        LocalError: With code 2 if the folder exists and is not a worktree of this repo under the
+            ``.probar`` folder, or if git refuses.
     """
-    check_name(previous, detached)
     try:
-        check_clean_tree(repo, git)
-    except LocalError as error:
-        raise LocalError(RESTORE_FAILED_MESSAGE.format(previous=previous)) from error
-    switch_to(repo, previous, detached, False, git)
+        git(str(repo), ["worktree", "prune"])
+    except board.BoardError as error:
+        raise LocalError(WORKTREE_FAILED_MESSAGE.format(path=path, detail=error)) from error
+    if not os.path.lexists(path):
+        return
+    own = (
+        not path.is_symlink()
+        and path.parent.resolve() == worktree_folder(repo).resolve()
+        and path.resolve() in registered_worktrees(repo, git)
+    )
+    if not own:
+        raise LocalError(WORKTREE_FOREIGN_MESSAGE.format(path=path))
+    remove_worktree(repo, path, git)
+
+
+def create_worktree(repo: Path, path: Path, branch: str, only_remote: bool, git: GitRunner) -> None:
+    """Add a detached worktree at ``path`` on the tip of the branch (of ``origin`` if it exists only there).
+
+    Raises:
+        LocalError: If git refuses (for example, the parent folder is not writable).
+    """
+    reference = f"{ORIGIN}/{branch}" if only_remote else branch
+    try:
+        git(str(repo), ["worktree", "add", "--detach", str(path), reference])
+    except board.BoardError as error:
+        raise LocalError(WORKTREE_FAILED_MESSAGE.format(path=path, detail=error)) from error
+
+
+def ignored_root_files(repo: Path, git: GitRunner) -> List[str]:
+    """Return the names of the regular files in the repo root that git ignores.
+
+    Folders, nested paths, links and special files are left out. Only ``git`` and ``lstat`` are used:
+    no file is opened.
+    """
+    try:
+        output = git(str(repo), ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"])
+    except board.BoardError:
+        return []
+    names = []
+    for entry in output.splitlines():
+        if not entry or PATH_SEPARATOR in entry:
+            continue
+        try:
+            mode = os.lstat(repo / entry).st_mode
+        except OSError:
+            continue
+        if stat.S_ISREG(mode):
+            names.append(entry)
+    return names
+
+
+def link_ignored_files(repo: Path, path: Path, git: GitRunner, borders: "LocalBorders") -> int:
+    """Link in the root of the worktree each ignored root file of the repo that the branch does not bring.
+
+    Returns:
+        How many links were made (the names are never printed).
+    """
+    count = 0
+    for name in ignored_root_files(repo, git):
+        link = path / name
+        if os.path.lexists(link):
+            continue
+        try:
+            borders.symlink(str(repo / name), str(link))
+        except OSError:
+            continue
+        count += 1
+    return count
 
 
 def stop_group(pgid: int, borders: LocalBorders) -> None:
@@ -517,18 +579,18 @@ def print_log_tail(log: Path) -> None:
             print(LOG_TEXT_LINE.format(line=line), file=sys.stderr)
 
 
-def restore_or_report(repo: Path, position: Dict[str, Any], borders: LocalBorders) -> None:
-    """Go back to the previous position; if the tree does not allow it, say so and stay."""
+def discard_worktree(repo: Path, path: Path, git: GitRunner) -> None:
+    """Remove the worktree; if git refuses, say so and go on."""
     try:
-        restore_previous(repo, position["previous"], position["detached"], borders.git)
+        remove_worktree(repo, path, git)
     except LocalError as error:
         print_error(error)
 
 
 def undo_start(repo: Path, state: Dict[str, Any], borders: LocalBorders, log: Path) -> None:
-    """Stop the app, go back to the previous branch (if the tree allows it), show the log and drop the state."""
+    """Stop the app, remove the worktree, show the log and drop the state."""
     stop_group(state["pgid"], borders)
-    restore_or_report(repo, state, borders)
+    discard_worktree(repo, Path(state["worktree"]), borders.git)
     remove_state(repo)
     print_log_tail(log)
 
@@ -536,7 +598,7 @@ def undo_start(repo: Path, state: Dict[str, Any], borders: LocalBorders, log: Pa
 def start_local(
     target: str, repo: Path, contract_path: Optional[Path], borders: LocalBorders, run_branch_of: RunBranchOf
 ) -> int:
-    """Check, switch, install, start and wait; see ``run_local``.
+    """Check, add the worktree, install, start and wait; see ``run_local``.
 
     Raises:
         LocalError: With the exit code to return.
@@ -544,30 +606,31 @@ def start_local(
     if state_path(repo).exists():
         raise LocalError(PROBE_RUNNING_MESSAGE.format(path=state_path(repo)))
     branch = resolve_local_branch(target, repo, borders, run_branch_of)
-    check_clean_tree(repo, borders.git)
     only_remote = locate_branch(repo, branch, borders.git)
     contract = read_branch_contract(repo, branch, only_remote, contract_path, borders.git)
     port = contract[probar.PORT_KEY]
     if not borders.port_is_free(port):
         raise LocalError(PORT_BUSY_MESSAGE.format(port=port))
     board.ensure_git_exclude(str(repo))
-    position = current_position(repo, borders.git)
-    switch_to(repo, branch, False, only_remote, borders.git)
+    worktree = worktree_path(repo, branch)
+    prepare_worktree_folder(repo, worktree, borders.git)
+    create_worktree(repo, worktree, branch, only_remote, borders.git)
+    linked = link_ignored_files(repo, worktree, borders.git, borders)
     log = probe_folder(repo) / LOG_FILE_NAME
     probe_folder(repo).mkdir(parents=True, exist_ok=True)
     log.write_bytes(b"")
     install = contract.get(probar.INSTALL_KEY)
     if install:
-        code = borders.run_install(install, str(repo), log)
+        code = borders.run_install(install, str(worktree), log)
         if code != EXIT_OK:
-            restore_or_report(repo, position, borders)
+            discard_worktree(repo, worktree, borders.git)
             print_log_tail(log)
             raise LocalError(INSTALL_FAILED_MESSAGE.format(code=code), EXIT_INFRA)
-    pid = borders.spawn(contract[probar.COMMAND_KEY], str(repo), log)
+    pid = borders.spawn(contract[probar.COMMAND_KEY], str(worktree), log)
     url = probar.URL_TEMPLATE.format(port=port, path=contract.get(probar.READY_PATH_KEY, probar.DEFAULT_READY_PATH))
     state = {
         "branch": branch,
-        **position,
+        "worktree": str(worktree),
         "pid": pid,
         "pgid": pid,
         "start": borders.read_start_token(pid),
@@ -583,7 +646,8 @@ def start_local(
     if not wait_ready(url, pid, borders):
         undo_start(repo, state, borders, log)
         raise LocalError(NOT_READY_MESSAGE.format(url=url, attempts=READY_ATTEMPTS), EXIT_INFRA)
-    print(READY_LINE.format(branch=branch))
+    print(READY_LINE.format(branch=branch, worktree=worktree))
+    print(LINKED_LINE.format(count=linked))
     print(URL_LINE.format(url=url))
     print(LOG_PATH_LINE.format(log=log))
     print(WARNING_LINE)
@@ -598,7 +662,7 @@ def run_local(
 
     Args:
         target: Pull request number, branch name or run id.
-        repo: Project folder (the folder itself is switched to the branch).
+        repo: Project folder (it is never switched: the branch runs in a worktree next to it).
         contract_path: Contract file inside ``<repo>/.harness/probar/`` that replaces the
             ``.fabrica/probar.json`` of the branch; ``None`` reads the one of the branch.
         borders: Borders of the local mode.
@@ -606,8 +670,7 @@ def run_local(
 
     Returns:
         ``0`` if the app answered, ``2`` for a usage or contract error (nothing changed), ``5`` if
-        the install failed or the app never answered (the process is stopped and the previous
-        branch restored when the tree allows it).
+        the install failed or the app never answered (the process is stopped and the worktree removed).
     """
     try:
         return start_local(target, repo, contract_path, borders, run_branch_of)
@@ -617,19 +680,19 @@ def run_local(
 
 
 def run_terminate(repo: Path, borders: LocalBorders) -> int:
-    """Stop the local probe in progress and return to the previous branch.
+    """Stop the local probe in progress and remove its worktree.
 
     Only the process group saved in the state is signalled, and only if the PID still has the
-    start fingerprint saved. Never discards changes: with uncommitted changes in versioned files
-    the branch is not changed.
+    start fingerprint saved. Only the worktree of the branch (``worktree_path``) is removed, never
+    another path; the folder of the person is not touched.
 
     Args:
         repo: Project folder.
         borders: Borders of the local mode.
 
     Returns:
-        ``0`` when done or when there was no probe, ``2`` if the state is unreadable or the branch
-        could not be restored.
+        ``0`` when done or when there was no probe, ``2`` if the state is unreadable or the
+        worktree could not be removed (the state is kept).
     """
     if not state_path(repo).exists():
         print(NO_PROBE_LINE)
@@ -644,21 +707,16 @@ def run_terminate(repo: Path, borders: LocalBorders) -> int:
         print(STOPPED_LINE.format(branch=state["branch"]))
     else:
         print(NOT_KILLED_LINE.format(pid=state["pid"]))
+    worktree = Path(state["worktree"])
     try:
-        check_name(state["previous"], state["detached"])
-    except LocalError as error:
-        print_error(error)
-        return error.code
-    try:
-        check_clean_tree(repo, borders.git)
-    except LocalError as error:
-        print_error(TERMINATE_DIRTY_MESSAGE.format(previous=state["previous"], path=state_path(repo)))
-        return error.code
-    try:
-        switch_to(repo, state["previous"], state["detached"], False, borders.git)
+        if worktree != worktree_path(repo, str(state["branch"])):
+            raise LocalError(
+                WORKTREE_MISMATCH_MESSAGE.format(path=worktree, branch=state["branch"], state=state_path(repo))
+            )
+        remove_worktree(repo, worktree, borders.git)
     except LocalError as error:
         print_error(error)
         return error.code
     remove_state(repo)
-    print(RETURNED_LINE.format(previous=state["previous"]))
+    print(REMOVED_LINE.format(path=worktree))
     return EXIT_OK

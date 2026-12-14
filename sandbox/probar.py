@@ -183,6 +183,19 @@ def read_local_contract(repo: Path, path: Path) -> Dict[str, Any]:
     return contract
 
 
+def branch_slug(branch: str) -> str:
+    """Make a branch name safe for a container name or a folder name (one level, no separators).
+
+    Args:
+        branch: Branch name, possibly with ``/`` or other characters that are not safe.
+
+    Returns:
+        The branch with each run of unsafe characters replaced by one separator, trimmed and cut to
+        ``ID_SLUG_MAX_LENGTH`` characters.
+    """
+    return ID_CHARACTERS.sub(ID_SEPARATOR, branch).strip(ID_SEPARATOR + ".")[:ID_SLUG_MAX_LENGTH]
+
+
 def probe_id(branch: str, now: datetime) -> str:
     """Build the container name of a probe: prefix, the branch made safe and a timestamp.
 
@@ -193,7 +206,7 @@ def probe_id(branch: str, now: datetime) -> str:
     Returns:
         A name that is valid for Docker and starts with ``PROBE_CONTAINER_PREFIX``.
     """
-    slug = ID_CHARACTERS.sub(ID_SEPARATOR, branch).strip(ID_SEPARATOR + ".")[:ID_SLUG_MAX_LENGTH]
+    slug = branch_slug(branch)
     return f"{PROBE_CONTAINER_PREFIX}{slug}{ID_SEPARATOR}{now.strftime(ID_TIME_FORMAT)}"
 
 
