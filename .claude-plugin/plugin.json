@@ -1,6 +1,6 @@
 {
   "name": "fabrica",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Fábrica de software: sub-agentes, coordinador, reglas de código y pruebas, lanzador en contenedor y hooks de seguridad.",
   "author": {
     "name": "Fernando Valenzuela"
