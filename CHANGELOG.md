@@ -4,6 +4,8 @@ Todos los cambios relevantes del harness se registran aquí. El formato sigue [K
 
 ## [Sin publicar]
 
+## [1.4.0] - 2026-12-14
+
 ### Agregado
 
 - Corrida de corrección: el pedido admite `continue_branch` y el coordinador continúa esa rama existente desde su punta (`git_client.continue_branch`), mide solo los commits nuevos, hace push a la misma rama sin force y no abre otro PR si ya hay uno (`gh pr list`). Comando `/fabrica:corregir <n.º de PR | rama | run_id> "<observación>"` y opción `/fabrica:probar --mal "<observación>"` (`launch.py corregir` y `probar --mal`), módulo `sandbox/correction.py` y `board.py plan-path --id`.
